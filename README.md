@@ -8,12 +8,10 @@ workflows. The coupling implementation uses MUI through the local
 ## Repository layout
 
 - `lammps/` — bundled LAMMPS source tree and local multiscale coupling fix.
-- `md_dpd_coupling/` — bulk CPU-MD/GPU-DPD calibration workflow.
-- `md_dpd_couette/` — CPU-MD/GPU-DPD Couette-flow workflow.
-- `md_dpd_poiseuille/` — CPU-MD/GPU-DPD pressure-gradient workflow.
+- `example_couette/` — CPU-MD/GPU-DPD Couette-flow workflow.
 - `sph_sph_coupling/` — CPU-SPH/GPU-SPH ideal-line preservation workflow.
 
-- `example_couette/` — standalone example cases.
+- `example_couette/` — CPU-MD/GPU-DPD Couette-flow workflow.
 
 Build directories and generated logs, profiles, and analysis outputs are local
 artifacts and are not intended to be committed.
@@ -42,30 +40,9 @@ If a Kokkos/CUDA build has already been configured, rebuild it with:
 cmake --build lammps/build_kk -j "$(nproc)"
 ```
 
-Check machine-specific CUDA settings before using `sim/remake.sh`,
-`remake.sh`, or `remake_cluster.sh`.
+Check machine-specific CUDA settings before using `build.sh`.
 
 ## Run workflows
-
-Run a short CPU-only smoke test for the bulk coupling case:
-
-```bash
-DPD_DEVICE=cpu CYCLES=2 OUTPUT_DIR=results/smoke_cpu \
-  bash md_dpd_coupling/run.sh
-```
-
-Run the default Couette case:
-
-```bash
-OUTPUT_DIR=results/couette_atom_gpu bash md_dpd_couette/run.sh
-```
-
-Run the Poiseuille reference protocol:
-
-```bash
-MD_RANKS=4 EQUIL_CYCLES=1000 WARMUP_CYCLES=4000 CYCLES=2000 \
-  OUTPUT_DIR=results/poiseuille_reference bash md_dpd_poiseuille/run.sh
-```
 
 Run the SPH ideal-line case:
 
