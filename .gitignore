@@ -1,0 +1,10 @@
+# Local build products and generated CMake state.
+lammps/build/
+lammps/build_kk/
+
+# Python cache files.
+__pycache__/
+*.py[cod]
+
+# Local editor settings.
+.vscode/

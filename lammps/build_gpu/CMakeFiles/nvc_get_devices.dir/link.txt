@@ -1,0 +1,1 @@
+/usr/bin/mpicxx -O3 -DNDEBUG CMakeFiles/nvc_get_devices.dir/home/wan6/cwork/simMD/software/demo/lammps/lib/gpu/geryon/ucl_get_devices.cpp.o -o nvc_get_devices  /usr/local/cuda/lib64/libcudart_static.a -ldl /usr/lib/x86_64-linux-gnu/librt.a /usr/lib/x86_64-linux-gnu/libcuda.so 
