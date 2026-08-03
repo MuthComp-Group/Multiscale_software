@@ -12,9 +12,8 @@ workflows. The coupling implementation uses MUI through the local
 - `md_dpd_couette/` — CPU-MD/GPU-DPD Couette-flow workflow.
 - `md_dpd_poiseuille/` — CPU-MD/GPU-DPD pressure-gradient workflow.
 - `sph_sph_coupling/` — CPU-SPH/GPU-SPH ideal-line preservation workflow.
-- `dpd_coupling/` — legacy DPD-DPD coupling example, when present.
-- `sim/` — standalone DPD benchmarks, when present.
-- `example_couette/` and `md_couette/` — standalone example cases.
+
+- `example_couette/` — standalone example cases.
 
 Build directories and generated logs, profiles, and analysis outputs are local
 artifacts and are not intended to be committed.
@@ -77,33 +76,6 @@ bash sph_sph_coupling/run.sh
 
 Each workflow README documents its geometry, ownership split, coupling map,
 physical parameters, and acceptance criteria.
-
-## Analyze retained results
-
-Analyzers use only the Python standard library unless noted by a workflow.
-Regenerate and check retained reports with commands such as:
-
-```bash
-python md_dpd_couette/analyze.py \
-  md_dpd_couette/results/CASE --write --check
-
-python md_dpd_poiseuille/analyze.py \
-  md_dpd_poiseuille/results/CASE --write --check
-
-python md_dpd_coupling/analyze.py \
-  md_dpd_coupling/results/CASE --write
-```
-
-For the SPH case, regenerate the direct profile plot with:
-
-```bash
-python sph_sph_coupling/plot_profile.py \
-  sph_sph_coupling/results/ideal_line
-```
-
-Inspect the retained peer logs and coupling log for exchange counts, dangerous
-builds, lost atoms, numerical errors, and the expected pair style or GPU
-device selection before treating a result as validation evidence.
 
 ## Development notes
 
