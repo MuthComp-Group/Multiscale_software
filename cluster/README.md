@@ -12,7 +12,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `setup_venv.sh` | Makes the venv, with mpi4py built against the module MPI; `job_build.slurm` runs it when the venv is missing. |
 | `job_build.slurm` | `remake_cluster.sh` on an A100 node: `lammps/build` and `lammps/build_kk_ampere80`, each checked by `check_build.sh`. |
 | `check_build.sh` | Opens one build the way mscouple does: shared libraries, styles, the fix's collective stop, GPU start-up. |
-| `job_check.slurm` | `check.sh` on one whole A100 node (64 slots). |
+| `job_check.slurm` | `check.sh` on every core of one A100 node (64 slots; Palmetto 2 refuses `--exclusive`). |
 | `check.sh`, `check_report.py` | The Gate A steps and their PASS/FAIL report, `results/check_<job id>/report.txt`. |
 
 Palmetto 2 rules behind these steps:
@@ -70,7 +70,6 @@ If something doesn't match:
   Pass it to both jobs as `--export=ALL,MSC_MODULES="..."`.
 - **The A100 nodes don't have 64 CPUs:** give the check job
   `--ntasks-per-node=<CPUs>`.
-- **`--exclusive` is refused:** drop it and give the check job `--mem=200G`.
 
 ## 3. Build, then check
 
