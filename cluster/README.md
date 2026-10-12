@@ -19,7 +19,8 @@ Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
   Compiling, installing, testing and AI assistants (Claude Code included) run
   inside a job.
-- Keep the clone and the venv in `/home`; `/scratch` purges files after 30 days.
+- Keep the clone and the venv in `/home` or `/project` (Indigo, mounted on
+  every node); `/scratch` purges files after 30 days.
 - Transfers above 100 MB go through the data transfer nodes,
   `hpcdtn01.rcd.clemson.edu` or `hpcdtn02.rcd.clemson.edu`.
 - When you poll Slurm, leave at least 60 s between commands.
@@ -28,18 +29,23 @@ Palmetto 2 rules behind these steps:
 
 Branch `cluster-gate-a` holds the code; `main` has an older fix and no mscouple.
 
+`<repo>` below is the clone's directory, for example `~/Multiscale_software`
+or one under `/project/<group>`. Every script finds its files relative to
+itself or to the directory the job was submitted from, so any directory that
+every node sees works.
+
 If Palmetto has a GitHub key (`ssh -T git@github.com` greets you):
 
 ```bash
-git clone --branch cluster-gate-a git@github.com:MuthComp-Group/Multiscale_software.git ~/Multiscale_software
+git clone --branch cluster-gate-a git@github.com:MuthComp-Group/Multiscale_software.git <repo>
 ```
 
 Without one, make a bundle on the desktop and copy it through a transfer node:
 
 ```bash
-git bundle create ~/ms.bundle cluster-gate-a                         # desktop, in the repository
-scp ~/ms.bundle <user>@hpcdtn01.rcd.clemson.edu:                     # desktop
-git clone --branch cluster-gate-a ~/ms.bundle ~/Multiscale_software  # Palmetto
+git bundle create ~/ms.bundle cluster-gate-a              # desktop, in the repository
+scp ~/ms.bundle <user>@hpcdtn01.rcd.clemson.edu:          # desktop
+git clone --branch cluster-gate-a ~/ms.bundle <repo>      # Palmetto
 ```
 
 Either way, check two things:
@@ -52,7 +58,7 @@ commits. Resubmit the build job only when `mscouple/src` or `lammps/` changed.
 ## 2. Pre-flight on the login node
 
 ```bash
-cd ~/Multiscale_software
+cd <repo>
 module purge
 module load gcc/12.3.0 openmpi/4.1.6 cuda/12.3.0
 module list                                                     # all three listed
@@ -83,6 +89,9 @@ Once it starts, the build takes up to about an hour and the check about 20-30
 minutes. If the build fails, the check never starts: `scancel <C>` and read
 `build-<B>.out`.
 
+The venv goes to `~/venvs/mscouple` wherever the clone is. To put it
+elsewhere, give both jobs the same `MSC_VENV=<path>` in `--export`.
+
 ## 4. Read the result
 
 A good build ends `build-<B>.out` with two `check_build.sh` blocks
@@ -99,10 +108,12 @@ show:
 - resume continued from its checkpoint;
 - every unit test OK, with LammpsStopTests 3 of 3.
 
-Copy the whole directory back, for the record and the desktop comparison:
+Copy the whole directory back, for the record and the desktop comparison. It
+is about 25 MB, under the 100 MB that may go through a login node; use
+`hpcdtn01.rcd.clemson.edu` for anything larger.
 
 ```bash
-scp -r <user>@hpcdtn01.rcd.clemson.edu:Multiscale_software/cluster/results/check_<C> cluster/results/   # desktop
+scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/check_<C> cluster/results/   # desktop
 ```
 
 If a job ended before writing `report.txt`, run
