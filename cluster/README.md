@@ -8,8 +8,8 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 
 | File | Role |
 |---|---|
-| `env.sh` | Modules (`MSC_MODULES`), the venv (`MSC_VENV`) and the Python it is made from (`MSC_PYTHON`); every job sources it. |
-| `setup_venv.sh` | Makes the venv, with mpi4py built against the module MPI; `job_build.slurm` runs it when the venv is missing. |
+| `env.sh` | Modules (`MSC_MODULES`), the venv (`MSC_VENV`) and the modules its Python may come from (`MSC_PYTHON_MODULES`); every job sources it. |
+| `setup_venv.sh` | Makes the venv from a Python >= 3.8 it finds (Palmetto 2: the miniforge3 module's), with mpi4py built against the module MPI; `job_build.slurm` runs it when the venv is missing. |
 | `job_build.slurm` | `remake_cluster.sh` on an A100 node: `lammps/build` and `lammps/build_kk_ampere80`, each checked by `check_build.sh`. |
 | `check_build.sh` | Opens one build the way mscouple does: shared libraries, styles, the fix's collective stop, GPU start-up. |
 | `job_check.slurm` | `check.sh` on every core of one A100 node (64 slots; Palmetto 2 refuses `--exclusive`). |
@@ -65,8 +65,6 @@ module list                                                     # all three list
 which g++ mpicxx mpirun nvcc cmake && cmake --version | head -1    # cmake >= 3.16
 sinfo -p work1 -N -o '%N %c %G' | grep a100 | head -3           # 64 CPUs per node
 sacctmgr -nP show assoc user=$USER format=account | sort -u     # more than one: set --account
-module load miniforge3/24.3.0-0 && command -v python3 && python3 --version   # MSC_PYTHON, >= 3.8
-module purge
 sbatch --test-only cluster/job_build.slurm
 sbatch --test-only cluster/job_check.slurm
 ```
@@ -80,10 +78,16 @@ If something doesn't match:
 ## 3. Build, then check
 
 ```bash
-sbatch --export=ALL,MSC_PYTHON=<python3 path from step 2> cluster/job_build.slurm   # job B
-sbatch --dependency=afterok:<B> cluster/job_check.slurm                             # job C
+sbatch cluster/job_build.slurm                             # job B
+sbatch --dependency=afterok:<B> cluster/job_check.slurm    # job C
 squeue -u $USER
 ```
+
+The first build also makes the venv. Palmetto 2's own `python3` is 3.6, so
+`setup_venv.sh` takes the Python of the first module in `MSC_PYTHON_MODULES`
+(`cluster/env.sh`) that has one; `build-<B>.out` names it
+(`python3 of module ...`). `MSC_PYTHON=<path>` in `--export` overrides the
+search.
 
 Once it starts, the build takes up to about an hour and the check about 20-30
 minutes. If the build fails, the check never starts: `scancel <C>` and read

@@ -17,11 +17,12 @@
 #              creates it with mpi4py built against the MPI loaded here, and
 #              remake_cluster.sh puts the lammps package (lammps/python) on
 #              its path.
-# MSC_PYTHON   the Python >= 3.8, with headers, that setup_venv.sh creates the
-#              venv from; only the first job_build.slurm needs it. Palmetto 2
-#              is Rocky Linux 8, whose python3 is 3.6: give the full path of
-#              the python3 that `module load miniforge3/24.3.0-0` (or
-#              anaconda3/2023.09-0) puts on PATH (`command -v python3`).
+# MSC_PYTHON_MODULES  modules that setup_venv.sh (the first job_build.slurm
+#              only) tries in order for a Python >= 3.8 with headers to make
+#              the venv from, when the python3 on PATH is older: Palmetto 2 is
+#              Rocky Linux 8, whose python3 is 3.6. The jobs never load them;
+#              the venv's Python runs without its module.
+# MSC_PYTHON   optional: the full path of that Python, in place of the search.
 #
 # Each can be set for a job with sbatch --export=ALL,NAME=value; give the
 # build and the check job the same MSC_MODULES. The order on a new cluster
@@ -34,6 +35,9 @@
 # only if cmake on a compute node is missing or older than 3.20.
 MSC_MODULES="${MSC_MODULES-gcc/12.3.0 openmpi/4.1.6 cuda/12.3.0}"
 MSC_VENV="${MSC_VENV:-${HOME}/venvs/mscouple}"
+# RCD documents miniforge3/24.3.0-0 (Python 3.10) and anaconda3/2023.09-0
+# (3.11); the unversioned names are each module's default.
+MSC_PYTHON_MODULES="${MSC_PYTHON_MODULES-miniforge3/24.3.0-0 miniforge3 anaconda3/2023.09-0 anaconda3}"
 
 if [[ -n "${MSC_MODULES}" ]]; then
     _msc_nounset=0
@@ -77,7 +81,7 @@ if [[ -f "${MSC_VENV}/bin/activate" ]]; then
     # shellcheck disable=SC1091
     source "${MSC_VENV}/bin/activate"
 elif [[ "${MSC_SETUP:-0}" != "1" ]]; then
-    echo "cluster/env.sh: no virtual environment at ${MSC_VENV}; MSC_PYTHON=<path> sbatch cluster/job_build.slurm creates it (cluster/setup_venv.sh)" >&2
+    echo "cluster/env.sh: no virtual environment at ${MSC_VENV}; sbatch cluster/job_build.slurm creates it (cluster/setup_venv.sh)" >&2
     return 1 2>/dev/null || exit 1
 fi
 export OMP_NUM_THREADS=1

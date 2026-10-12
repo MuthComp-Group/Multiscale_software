@@ -8,9 +8,9 @@
 # environment.
 #
 # The first submission also creates that venv, with mpi4py built here against
-# the cluster's MPI (cluster/setup_venv.sh), and so needs MSC_PYTHON, a Python
-# >= 3.8 (see cluster/env.sh and cluster/README.md):
-#   sbatch --export=ALL,MSC_PYTHON=/path/to/python3 cluster/job_build.slurm
+# the cluster's MPI (cluster/setup_venv.sh). Its Python comes from the
+# miniforge3 module on Palmetto 2 (MSC_PYTHON_MODULES in cluster/env.sh), or
+# from MSC_PYTHON:  sbatch --export=ALL,MSC_PYTHON=/path/to/python3 ...
 #
 # Submit from the repository root. The values below are Palmetto 2's; the
 # partition, account and GPU syntax are site-specific, and options given to
