@@ -1,0 +1,29 @@
+# Segment-0 system creation for in.md. A resumed segment reads a restart file
+# instead, which restores the box, atoms, velocities, static groups, and the
+# wall tether anchors, so nothing here may be repeated on resume.
+
+units          lj
+dimension      3
+boundary       p p f
+atom_style     atomic
+
+region         md_box block ${md_xlo} ${md_xhi} ${md_ylo} ${md_yhi} &
+               ${md_zlo} ${md_zhi} units box
+create_box     1 md_box
+lattice        sc ${particle_density}
+create_atoms   1 box
+mass           1 1.0
+
+region         lower_wall block INF INF INF INF ${md_zlo} ${wall_zhi} units box
+group          md_wall region lower_wall
+region         lower_wall_core block INF INF INF INF ${md_zlo} ${wall_core_zhi} units box
+group          md_wall_core region lower_wall_core
+group          md_wall_mobile subtract md_wall md_wall_core
+group          md_fluid subtract all md_wall
+region         lower_wall_fluid block INF INF INF INF ${wall_zhi} ${wall_fluid_zhi} units box
+group          md_wall_layer region lower_wall_fluid
+group          md_wall_fluid intersect md_fluid md_wall_layer
+
+velocity       md_fluid create ${temperature} $(4928459+v_seed) mom yes rot no dist gaussian
+velocity       md_wall_mobile create ${temperature} $(718291+v_seed) mom yes rot no dist gaussian
+velocity       md_wall_core set 0.0 0.0 0.0

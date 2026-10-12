@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mscouple"
+version = "0.1.0"
+description = "MUI-coupled LAMMPS peers with automatic CPU-rank allocation"
+requires-python = ">=3.8"
+# The `lammps` module comes from the user's own LAMMPS build
+# (cmake --build BUILD --target install-python), so it is not listed here.
+dependencies = ["mpi4py"]
+
+[project.scripts]
+mscouple = "mscouple.launch:main"
+
+[tool.setuptools]
+packages = ["mscouple"]
+package-dir = {"mscouple" = "."}

@@ -1,0 +1,2 @@
+print "MUI_TIMING exchanges=$(f_couple[1]:%.0f) push=$(f_couple[2]:%.9g) commit=$(f_couple[3]:%.9g)"
+print "MUI_TIMING barrier=$(f_couple[4]:%.9g) fetch=$(f_couple[5]:%.9g) forget=$(f_couple[6]:%.9g)"

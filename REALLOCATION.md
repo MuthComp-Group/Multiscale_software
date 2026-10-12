@@ -1,0 +1,1986 @@
+# Automatic CPU-rank reallocation: plan and status
+
+Status: plan and implementation status, 2026-10-09. Supersedes the
+2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
+of 2026-09-25: a literature review (five sweeps), a code review (model,
+policy, mechanism and evidence lenses) and a simulation study that drives
+the real `mscouple/controller.py` with the real `manager.py` constants,
+each checked by an adversarial verifier. The review report and its digests
+live in the session directory `review-state-2026-09-25/`, outside the
+repository. Gate A was verified on the desktop the same day (integration
+round 3 and a final verifier); its cluster checks stay open. Gate B was
+implemented on 2026-09-25 and verified on the desktop in the night to
+2026-09-26 (integration round 3, a simulator of 1010 runs and a final
+verifier): it worked mechanically but did not meet its own gate. The
+defects that verifier left open were repaired on the morning of 2026-09-26
+(three repair rounds, code of 01:25-06:35) and the repair was verified the
+same morning by a desktop integration round, a re-run of the same
+simulator matrix against the repaired code (1186 runs) and a final
+verifier. The floor-fit identification, the pinned-factor start, the
+timing of the start snap, the lazy regret and the decision-record rate are
+fixed; the imbalance-dependent cycle gap, the revert of an inconclusive
+growth and the pricing of boundaries onto new nodes are implemented but do
+not yet pay in the simulator. P0.3 is now done on the desktop, and P0.6b is
+done except for pins known only late. Gate B still misses its simulator
+targets, both literally and when only the controller's own decisions are
+counted, so P0.2 stays open and Gate B is not done; the Gate B rows say
+item by item what is done. On 2026-10-08 the owner settled the two
+questions the repair left open and design limit O1 (Status 2026-10-08,
+decision log): Gate B is judged on the controller's own decisions, inside
+the slots held a change to a count not measured yet no longer waits for
+lazy regret, and a run that holds a count no measurement lies below
+probes the release direction at a safety boundary. These were implemented
+and checked the same day by unit tests, the simulator matrix with four
+start-at-the-ceiling scenarios added, two desktop runs and an adversarial
+review, and the fixes of a second review and of a final review of those
+fixes followed on 2026-10-09 (Status 2026-10-09). Gate B still misses its
+decision-only targets in five rows of four scenarios: a2 heavy and b3
+(heavy and light) are structural; c2 light (5 decision boundaries, from
+releases near balance to counts not measured yet) and one elastic h_c_gpu
+light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
+supported by a run unless the evidence register names the run directory.
+Desktop results hold for the desktop only.
+
+## Status 2026-10-09
+
+**Final review of v5 and its fixes (v6).** A last review workflow (83
+agents: finders for the v5 code, its tests, the documents and the numbers,
+two refutation lenses per finding, a completeness critic) upheld 38 of 39
+findings (8 medium, 30 low) and the critic added one (medium); the one
+refuted asked for a limit this file already lists. Fixed the same day:
+
+- A probe segment that failed after its telemetry was steady (medium, two
+  findings). v5 kept such a segment in the regime history, so the retry
+  paired across the failure and the documents' "feeds nothing" held only
+  for an early failure. The manager now tells the controller of every
+  retry (`Controller.forget_segment`; a reload reads the manager's `retry`
+  events in `segments.jsonl`): the boundary to the retry forms no pair,
+  also when the failed segment died before the controller read it, and a
+  change the failed segment decided, never launched, is not verified (the
+  last two from the check of v6, below). What the failed segment measured
+  before it failed stays: an operating point it reached and a pair across
+  its own first boundary. So a probe segment that fails before its first
+  stationary consult leaves no measurement, and the probe may be named
+  again; a later failure keeps what the probe measured (the probe count's
+  operating point and the probe's own boundary pair), which ends probing.
+- The record of a probe (critic, medium). `probe_pick` as a key of the
+  record state rewrote every hold that alternated with a non-stationary
+  one, which defeated the geometric record rate while a probe was named. A
+  hold that names a probe is now written as an event when the record
+  written before it named none (first the first such hold of each segment,
+  which after a regime change lost the hold a probe rests on: the check of
+  v6), and the key is no state.
+- Documents (medium and low): the c2 light and h_c_gpu light accounts and
+  the flat rows' drift below (they were wrong in the first v5 text); the
+  desktop runs' mechanism (a regime change at window 99, not the halves
+  dropped at window 39) and their log claims (dangerous builds are printed
+  only by the first segment's uncoupled setup runs and the last segment's
+  final chunk); the G1 contract (the count a probe left is offered only
+  while unbanned and reachable); the start snap (a return to the count a
+  probe left re-arms it, and the controller may return to a start the snap
+  left when a probe left it too); the README's Start bullet (the
+  safety-checkpoint move needs the count predicted no slower), its grid
+  section (two exceptions to grid-good moves: a revert and the probe's
+  return) and its Probe bullet (the failure path above; a run or job
+  shorter than about an hour never probes; a probe folded on a boundary
+  that turns final carries into the next job's restart without its
+  boundary pair, which is documented, not changed).
+- Tests: 402 in `mscouple/tests` (396 before; controller 136, manager 131)
+  and 4 in `md_dpd_couette/test_acceptance.py`: `ReviewThreeTests` (a
+  stationary probe segment that failed, with the paired control; a
+  same-count retry against a failed segment, early and late; the probe's
+  home banned or out of reach; the first hold naming a probe written
+  without rewriting alternating holds; the line's error held below
+  acc_low), `ReviewThreeManagerTests` (a retry calls `forget_segment`),
+  `LoopSummaryTests` (the results page counts the manager's records
+  apart), and three log-wording assertions made exact; a vacuous assertion
+  was removed. Each of eight mutants that revert one fix (the forget gate,
+  the manager's call, the probe event, the probe key back in the state,
+  the ban and reachability guards, the line's error, the results page's
+  exclusion) fails its test.
+- Simulator (v6): on the final v6 code (after the check below) the
+  fixed-charge matrix (main 190, drift none and strong 380, no safety
+  boundaries 190, constant gap 50, elastic stress 30, pinned start 36)
+  matches v5 run for run in its final count, decision boundaries,
+  boundaries, wall time and consults. `decisions.jsonl` shrank in the 210
+  matrix runs that name a probe and grew in none, 142.0 -> 123.7 MB in
+  all, most where a probe is named for long (the runs without safety
+  boundaries, which never take it: 0.42 -> 0.17 MB). The simulator has no
+  failures, so `forget_segment` and the retry paths rest on their unit
+  tests.
+
+**Check of v6** (evidence register). A compact review workflow (32
+agents: finders for the v6 code and tests and for the documents and their
+numbers, two refutation lenses per finding) upheld all 15 findings it
+raised (5 medium, 10 low). Fixed the same day: a change the failed
+segment decided was still verified at the retry, against that segment
+(medium: now skipped, also after a reload); a failed segment the
+controller never read still let the retry pair with the segment before
+it (now no pair across any retry boundary); writing only each segment's
+first hold that names a probe lost the hold a safety boundary's probe
+rests on after a regime change (medium: now any such hold after a record
+that named none); a forced release onto a banned count called it "the
+largest allowed count" (now "the largest count the slots place, since no
+allowed count is left", and the G1 contract states the exception); the
+documents (the probe's own pair survives a late failure; the c2 light
+seed 4 account; "once per run unless its segment fails" qualified; the
+h_c_gpu move's cost as the drift-free 0.46%, 0.27-0.43% under the run's
+drift; the dangerous-build statements of five run notes; the flat rows'
+strong-drift figures; three run notes' load sampling, about every 11 s;
+the v5 register row); and one log assertion made exact. 406 unit tests in
+`mscouple/tests` pass (controller 140, manager 131) and 4 in
+`md_dpd_couette/test_acceptance.py`; each of eight more mutants that
+revert one of these fixes fails its test.
+
+**Second review and its fixes (v5).** A second review workflow (102
+agents: a finder per fix of the first review, then the completeness pass
+the first review had not finished, every finding through refutation
+lenses) upheld 32 findings and refuted none: 6 medium and 26 low (tests a
+mutation passes 8, documents and claims 8, new paths 6, harness, records
+and simulator 4, fix correctness 3, completeness 3; journal of workflow
+`wf_13b8df35-16a` in the session directory). Each is addressed in the
+code, its tests or the documents (`controller.py`, `manager.py`,
+`md_dpd_couette/figures.py`, the README, the tests; no C++, no
+user-facing parameter):
+
+- A failed probe segment (medium). The manager retries a failed segment at
+  the count it left, so the run did not stay at the probe count as
+  documented, and a pair formed from the failed segment's unsteady windows
+  could end probing or drive a release. A segment now enters the
+  controller's regime history (the previous regime that the accelerator
+  pair and the relaunch pair are matched against, `_change_due`,
+  `_relaunch_due`) only once it reached stationarity, so a segment that
+  failed before then feeds nothing, and the retry at the count left names
+  the probe again (a later failure is v6's: above). Documented: a job end
+  that cuts the probe segment leaves the run at the probe count, predicted
+  no slower; a run or job shorter than about an hour has no safety
+  boundary and never probes.
+- The count a probe left (low). It stays a return target (`probe_home`,
+  rebuilt from `decisions.jsonl` on reload), grid candidate or not, so a
+  probe measured slower can be undone under the ordinary rule even with no
+  candidate between the two counts. The move back is marked
+  `probe_return` in its record, and the manager launches it without its
+  grid snap, as it does a revert (contract G1 now lists it beside the
+  count running and the count a failed change left). The mark came from
+  the first v5 simulator run: without it the manager snapped the
+  controller's 62 to 60, and where no candidate lies between it would have
+  held.
+- Manager (low). A retry restarts the safety clock, so it is not given an
+  overdue boundary at its count before its first consult. Under
+  `--safety-interval` the start log no longer promises an exposure bound
+  that a pending verification can exceed; with `--boundaries` it says the
+  option has no effect, and `run.json` does not record it. "Same-count" is
+  gone from the module docstring and the safety-boundary log line.
+- Records and results page (low). `probe_pick` joined RECORD_STATE_KEYS,
+  so the hold that names a probe is written (v6 writes it as an event
+  instead: above); `figures.py` no longer counts the manager's own records
+  (start snap, probe) as controller proposals or consults and reports them
+  as `manager_moves` and `probes`.
+- Documents (medium and low): the tie rule in the controller module
+  docstring; the ProbeTests docstrings; the README's Start, Safety
+  checkpoints and Probe bullets; in this file the Gate B misses (not all
+  structural), the desktop run on the fixed code (its accelerator floor
+  was lifted in segment 2; its `run-config.txt` corrected), the v4
+  simulator statements and the P0.2 row's account of the h_c_gpu miss.
+- Tests (medium and low): 396 in `mscouple/tests` pass (384 before;
+  controller 131, manager 130, driver 77, elastic 36, grid 15, monitor 7):
+  `ReviewTwoTests` in `test_controller.py` (a tie beyond the slots held; a
+  close count below that alone excludes the probe; the accelerator line
+  held one step below the smallest count measured, from a run above it; a
+  failed probe segment that feeds nothing and a probe named again; the
+  return target with its `probe_return` mark and a reload; a replacement
+  reason that names the count running), `ReviewTwoManagerTests` in
+  `test_manager.py` (each fold only on the latest successful consult of
+  the segment, through `consult_controller`, the start snap's with a
+  record that predicts it no slower; a retry restarts the safety clock;
+  the override with a fixed schedule; the log line) and a manager test
+  that launches a `probe_return` off the grid. The retry's clock, the
+  start-snap fold's freshness and the off-grid launch were each checked to
+  fail with their fix reverted. 3 in `md_dpd_couette/test_acceptance.py`.
+
+**Simulator (v5).** The simulator charged each consult's real CPU time to
+its virtual clock, so a run's safety boundaries moved by milliseconds with
+the host's load and a worker's warm-up, enough to flip a near tie (c2
+light seed 2: 4 or 5 decision boundaries from identical code). It now
+charges a fixed 3 ms per consult (the median measured, `GBSIM_CONSULT_S`);
+an isolated re-run then matched the full matrix in 15 of 15 runs. v3 (main
+matrix), v4 and v5 (the full set each: main 190, drift none and strong
+380, no safety boundaries 190, constant gap 50, elastic stress 30, pinned
+start 36) were re-run with it: no crash or controller error. v5 matches v4
+in its decisions except in the flat-accelerator null rows g and i3. With
+light transitions 3 of 5 seeds under mild drift (2 of 5 under strong
+drift) return from the probe count 45 to 62 at no gain: +0.03 points
+against the best static run, inside the 0.06% noise, and one more decision
+boundary in each returning seed (median 0 -> 1). With heavy ones the
+return is predicted but not taken, so three seeds consult more (321 -> 423
+and 475 -> 602 consults under mild drift, 818 -> 824 under strong drift)
+and one of them runs 0.76 s longer on the same trajectory (a declined
+safety stop re-issued); in the pinned-start set one g light seed returns
+from 44 to 62. Under mild drift the accelerator measured at 62 in the
+first half hour, before it drifted about 5% slower (the count running
+measured 4.8-5.2% slower at the returns), refutes the flat line anchored
+at 45 by more than the measured between-segment drift, so 62 is predicted
+4.6-4.9% faster (lower bounds 0.2-0.5%) and passes its lazy gate; under
+strong drift the two returns follow 9.9% and 12.0% of drift, with 62
+predicted 9.0% and 10.7% faster. The drift allowance does not grow with a
+measurement's age; that holds for any measured count, and the return
+target exposed it here (v4 never offered 62, which is not a candidate).
+
+Decision-only targets, v5 main matrix (38 rows, i5 included): decision
+boundaries ≤ 4 in 37 (c2 light 5, as v3 and v4 under the fixed charge; its
+seed 2 gives 4 or 5 depending on the consult time charged, so the row sits
+on the edge, and 4 was recorded for v3 on 2026-10-08); no transition to a
+banned count in 38; monotone rows within 1% of use-all in 11 of 12 (a2
+heavy 2.30); static at start not exceeded beyond the noise in 36 of 38 (b3
++0.50 / +0.08); elastic stress 7 of 8 (h_c_gpu light). **Gate B is not met
+as stated.** Two misses are structural: a2 heavy pays three heavy
+transitions climbing from the first node's share, b3 the one failed growth
+the prior predicts from one count (Status 2026-10-08). Two are the rule's.
+In c2 light, after the climb 62 -> 121 -> 140, releases inside the slots
+held to counts not measured yet, taken without the lazy wait (owner
+decision (b)) on predicted savings of 0.2-1.8% with lower bounds of
+0.1-0.2%, add the boundaries: 140 -> 130 in seeds 1, 2 and 4, each
+measured no faster and reverted, and 140 -> 136, kept in seeds 1 and 2; in
+seed 4 it came first, and a growth back to the measured 140 (predicted
+4.3%, lower bound 0.3%), which passed its lazy gate, undid it before the
+140 -> 130 release was reverted, so seed 4 ends at 140 (decision
+boundaries per seed 3, 5, 5, 2 and 6). The lazy gate acts on none of the
+releases. In one h_c_gpu light seed a move back to the measured count 104
+near balance (100 -> 104, predicted 5.9% faster, lower bound 1.2%), which
+passed its lazy gate, is 0.46% slower in the simulator's drift-free model
+(0.27-0.43% under the run's drift); the controller's matched windows
+measured the two counts equal (-0.2%, se 1.0%), and the next decision
+released to 98. The elastic-stress check flags it because it compares
+whole-segment medians (18.4 -> 19.5 ms), which the segment's drift
+confounds.
+
+**Desktop (v5).** `results/gateB1009_auto_gpu_v5` repeats
+`gateB1008_auto_gpu_fix` (derived start 7, the ceiling, `--safety-interval
+120`) on the v5 code: an end-to-end pass of the manager's run loop, which
+the simulator copies rather than runs. The v5 start log line; the null
+relaunch at stop 222; the probe 7 -> 5 at the first safety boundary, not
+verified; g1 2.22 ms/rank (se 0.24) accepted from its boundary pair and
+separated, so 4 ranks were predicted 6.6-7.1% faster, first inside the
+noise (the bound fell further when the stationarity check dropped the
+segment's oldest quarter at window 39) and then, once a regime change
+detected at window 99 had given the drift estimate a third degree of
+freedom (t quantile 4.10 -> 3.16, relative SD 6.4% -> 5.2%), with a lower
+bound of 0.7%: 5 -> 4 at window 103, marked `lazy_waived`, verified -2.75%
+(se 1.26%) over matched windows, then held to the end. Median cycles: 32.2
+ms at 7 before its host-side step and 36.1 ms after, 33.8 ms at 5, 33.5 ms
+at 4 (about 7% faster than 7 after its step). rc 0, 10000 exchanges on
+both peers, clean logs, no foreign load, package at 100 C. Every segment
+reached stationarity, so the v5 gating did not act. The v4 run with the
+same command dropped its oldest quarter too (lower bound -2.6 to -5.4 ms)
+but saw no regime change before its second safety boundary, so its drift
+estimate kept 2 degrees of freedom and it stayed at 5: the move to 4
+follows the drift sample, not the code.
+
+**Still open**: everything under Status 2026-10-08 and 2026-09-26 for the
+cluster (the Gate A cluster checks, Gate C, E0-E4), P1.x and the residual
+items of the Gate B rows; restated or new: the probe waits for the first
+safety boundary (30 min), a run or job shorter than about an hour never
+probes, and a probe folded on a boundary that turns final carries into the
+next job's restart without its boundary pair; the drift allowance between
+two measured counts does not grow with the older measurement's age;
+releases near balance to counts not measured yet, taken without the lazy
+wait inside the slots held, add decision boundaries (c2 light); a
+near-balance move to a measured count can be slower by a fraction of a
+percent that its verification cannot resolve (h_c_gpu light);
+`decisions.jsonl` still credits the consults a segment left unwritten to
+the next segment's first record.
+
+## Status 2026-10-08
+
+**Owner decisions** (decision log, 2026-10-08), the answers to the two open
+Gate B questions and to design limit O1:
+
+- (a) **Gate B target definition.** Gate B is judged on the controller's
+  own decisions: decision boundaries (the null relaunch and the safety
+  boundaries do not count) and the controller-attributable wall time (wall
+  time less the null-relaunch and safety-boundary transitions). The
+  structural cost is reported apart: 0.1-0.4% of the best static run with
+  light transitions and 0.8-1.2% with heavy ones in the simulator. E2 still
+  reports total wall time with every transition.
+- (b) **Inside the slots held, no lazy wait.** Adopted as "the point
+  estimate, no lazy wait": a change inside the slots held made when its
+  predicted saving over the horizon repays its transition. The simulator
+  refuted the point-estimate half the same day (below), so what is
+  implemented keeps the lower bound everywhere and waives the lazy gate
+  inside the slots held for a count not measured yet; a move back to a
+  count already measured still waits for its regret.
+- (c) **Design limit O1: probe the release direction.** A run that holds a
+  count no measurement lies below (typically a start at the ceiling, which
+  on one node is the derived start) relaunches at its next safety boundary,
+  paid for anyway, at a count the model predicts no slower; the ordinary
+  rule decides from the count measured there. This bends owner decision 1
+  (ranks are released only when predicted faster): the probe is predicted
+  no slower, not faster.
+
+**What changed** (`controller.py`, `manager.py`, `launch.py`; no C++, no
+user-facing parameter; backup of the code before the change in
+`review-state-2026-09-25/backup-before-2026-10-08/`):
+
+- Lazy gate scope (P0.2, P1.4). The lazy-capacity-provisioning gate now
+  applies to a growth beyond the slots held and to a move to a count
+  already measured; a change inside the slots held to a count not measured
+  yet is taken as soon as its lower-bound gain repays the transition, and a
+  gated move does not hold up one that is not gated, though on an exact tie
+  a measured count inside the slots held that passed its gate wins. A
+  change the gate waived says so in its record (`lazy_waived`, with
+  `lazy_pick` naming the gated count whose regret the record carries). The
+  lower-bound gate is unchanged.
+- Probe (O1). In a converged hold the controller's record names
+  `probe_pick`: the largest allowed count inside the trust region whose
+  pair with the count running spans MIN_RELATIVE_SPREAD (the spread that
+  identifies a fit; 7 -> 5 on the desktop, 62 -> 45 on a 64-core node),
+  when the model predicts it no slower, no count below was measured, the
+  CPU model is not "flat", and neither the observed counts nor a boundary
+  pair span MIN_RELATIVE_SPREAD (so a close start snap, 7 -> 6, does not
+  end it). The manager's safety boundary relaunches there (`fold_probe`),
+  only on the controller's latest successful result for that segment,
+  writing a `probe` record that the controller neither verifies nor
+  reverts; an unpinned start snap is replaced by the probe, which lands on
+  a candidate, and a start that breaks pinned factors snaps first. Its own
+  boundary pair spans the spread and ends probing (a probe segment that
+  fails before its telemetry is steady does not: Status 2026-10-09). The
+  Couette harness's command line names no probe (it has no safety
+  boundaries).
+- Accelerator floor. G is no longer floored at the smallest accelerator
+  service measured when g1 was accepted from boundary pairs spanning
+  MIN_RELATIVE_SPREAD and is conditioned (SE(g1) ≤ CONDITIONING·g1:
+  `separated` in the fit); it is then extrapolated one identification step
+  below the smallest count measured (to n_min(1-r)/(1+r), r =
+  MIN_RELATIVE_SPREAD) and held there below it, never below zero, so after
+  a probe the ordinary rule follows the g1 it measured one measured step at
+  a time (one pair cannot tell a slope from a knee).
+- Developer option `--safety-interval SECONDS` (`launch.py` TEST_OPTIONS),
+  which replaces the derived 30-60 min safety interval and the exposure
+  bound at the run's and the job's end, for desktop tests of what rides on
+  a safety boundary; a pending verification still holds a boundary off up
+  to the derived bound; the option is logged at start and recorded in
+  `run.json`.
+- 384 unit tests in `mscouple/tests` pass (368 before; tests changed to the
+  new rule, the lazy-gate tests now mostly beyond the slots held), and 3 in
+  `md_dpd_couette/test_acceptance.py`.
+- The tie rule, the record keys, the probe exclusions as stated, the
+  one-step accelerator line, the fold on the latest successful result and
+  the verification wait under the override are the fixes of the
+  adversarial review below; the rest was implemented first (v3).
+
+**Simulator, 2026-10-08** (the Gate B matrix of 2026-09-26, same seeds,
+plus four single-node scenarios that start at the ceiling of 62: i, the
+accelerator growing as G = 10 + 0.08 n (optimum 24); i2, G = 10 + 0.03 n
+(optimum 29); i3, a flat accelerator (the probe's null case); i4,
+CPU-bound at the ceiling; evidence register). Three variants of (b) were
+run on the main matrix (mild drift, light and heavy transitions, 5 seeds):
+
+- v1, as adopted (point estimate and no lazy wait inside the slots held):
+  the rollover rows got much worse (controller-attributable loss against
+  the best static run: b2 heavy +2.72 -> +11.93 points, b1 heavy +2.47 ->
+  +5.07; 11-22 decision boundaries with repeated reverts), because the
+  point estimate chased the rollover model's error near the optimum; a2,
+  the case the owner question named, ended no better than with the lower
+  bound kept.
+- v2 (lower bound kept, lazy wait beyond the slots held only): c2 light
+  moved between 136 and 140 up to seven times in a run (5 decision
+  boundaries median): the predicted order of two measured counts near
+  balance flips with drift and the imbalance calibration, and the lazy
+  wait is the hysteresis that damps it.
+- v3, implemented (lazy wait beyond the slots held and for a move back to
+  a measured count).
+
+Controller-attributable loss against the best static run, % (medians over
+5 seeds; base = the repaired Gate B code of 2026-09-26):
+
+| Row | Heavy: base | v1 | v3 | Light: base | v1 | v3 | v3 decision boundaries (heavy / light) | v3 structural (heavy / light) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a | +1.47 | +0.95 | +0.95 | +0.44 | +0.51 | +0.38 | 2 / 2 | 0.94 / 0.21 |
+| a2 | +3.72 | +2.30 | +2.30 | +1.20 | +1.01 | +0.87 | 3 / 4 | 0.93 / 0.42 |
+| b1 | +2.47 | +5.07 | +1.37 | +0.56 | +1.13 | +0.34 | 3 / 3 | 0.95 / 0.21 |
+| b2 | +2.72 | +11.93 | +2.73 | +1.57 | +2.70 | +0.78 | 4 / 4 | 0.81 / 0.25 |
+| b3 | +1.01 | +1.04 | +1.04 | +0.60 | +0.61 | +0.61 | 2 / 2 | 0.91 / 0.12 |
+| c | +1.38 | +1.33 | +0.71 | +0.25 | +0.88 | +0.22 | 2 / 2 | 0.77 / 0.15 |
+| c2 | +1.37 | +1.45 | +0.81 | +0.32 | +0.47 | +0.40 | 2 / 4 (5 under a fixed consult charge) | 0.86 / 0.13 |
+| d | +1.76 | +1.24 | +1.24 | +0.61 | +0.69 | +0.69 | 2 / 2 | 0.99 / 0.21 |
+| e1 | +1.52 | +0.86 | +0.85 | +0.31 | +0.29 | +0.29 | 2 / 2 | 1.01 / 0.23 |
+| e2 | +1.65 | +0.89 | +0.90 | +0.34 | +0.35 | +0.31 | 2 / 2 | 1.17 / 0.27 |
+| e3 | +1.50 | +0.91 | +0.89 | +0.34 | +0.48 | +0.31 | 2 / 2 | 0.96 / 0.22 |
+| e4 | +1.46 | +1.36 | +0.85 | +0.31 | +0.40 | +0.34 | 2 / 3 | 0.98 / 0.26 |
+| g | -0.01 | +0.34 | -0.01 | -0.01 | +0.03 | -0.01 | 0 / 0 | 0.84 / 0.12 |
+| h | +1.71 | +1.71 | +1.75 | +0.62 | +0.61 | +0.61 | 2 / 2 | 1.01 / 0.23 |
+| i | +24.60 | +5.07 | +5.07 | +24.60 | +5.07 | +4.93 | 1 / 1 | 0.76 / 0.10 |
+| i2 | +8.93 | +2.60 | +2.46 | +8.93 | +2.12 | +2.08 | 1 / 2 | 0.81 / 0.10 |
+| i3 | -0.01 | +0.34 | -0.01 | -0.01 | +0.03 | -0.01 | 0 / 0 | 0.84 / 0.11 |
+| i4 | +0.00 | +0.00 | +0.00 | +0.01 | +0.01 | +0.01 | 0 / 0 | 0.87 / 0.12 |
+
+(v1 also carried the first form of the probe, which in g, i3 chained probe after probe toward the balance point: +0.34 points heavy; the probe now ends after one boundary pair. g and i3 differ only in the node count, 4 and 1: the derived start is 62 in both.)
+
+Decision-only targets (owner decision (a)), main matrix: decision
+boundaries ≤ 4 in 36 of 36 rows as recorded (the base met it in its 28; c2
+light's 4 depends on the consult time the simulator charged: 5 under a
+fixed 3 ms charge, so 35 of 36: Status 2026-10-09); no transition to a
+banned count (36 of 36); monotone rows within 1% of use-all in 11 of 12
+(base 5 of 12): a2 heavy misses at 2.30%; static at start not exceeded
+beyond the 0.06% noise in 34 of 36: b3 misses at +0.50% heavy and +0.08%
+light (base +0.47%, +0.07%); elastic stress 7 of 8 (base 8 of 8): in
+h_c_gpu light one of five seeds made one growth inside the slots held near
+balance (100 -> 104) that the harness's segment-median check flags as
+slower (about 0.3-0.5% slower in the simulator's model, measured equal:
+Status 2026-10-09); the growth onto the new node, crash-free runs and the
+wall time against static at start (-31%) pass. **Gate B is therefore still
+not met as stated.** Two misses are structural rather than the rule's, and
+two are the rule's (the elastic h_c_gpu light seed, and c2 light at 5
+decision boundaries: Status 2026-10-09): a2 heavy pays three heavy
+transitions (22-54 s) climbing from one node of an 8-node reservation to
+442 ranks while use-all (511) is optimal, which no rule that starts at the
+first node's share and steps within the trust region avoids; b3 pays the
+one failed growth the prior predicts from one count, which any rule that
+explores growth from one count pays. Literal numbers (every boundary,
+whole wall time): monotone rows +0.5-0.6% against use-all with light
+transitions (a2 +1.2%) and +1.8-2.1% with heavy ones (a2 +3.2%); base
++0.5-0.7% (a2 +1.6%) and +2.4-2.5% (a2 +4.7%).
+
+Start at the ceiling: i +24.6% -> +5.1% against the best static run (-15.7%
+against use-all, which here is static at start); i2 +8.9% -> +2.1 to
++2.5%; i3 (flat) and i4 (CPU-bound) unchanged (no loss: the probe moves
+62 -> 45 at no cost in i3, and i4 proposes no probe). Most of what i still
+loses is the first 30 minutes at 62 before the first safety boundary; a
+probe on a boundary of its own cannot be justified from the priors, which
+predict no gain (owner decision (c) rides on a boundary paid anyway).
+Without safety boundaries (the ablation) there is no probe and i stays
+at 62. Under strong drift the heavy rows improve (b1 +3.25 -> +1.37, d
++4.85 -> +1.17, c +2.01 -> +0.72) and the light rows take more
+exploratory moves (b2 light: 7 decision boundaries, 7 reverts; e4 light
++0.32 -> +0.46).
+
+**Adversarial review, 2026-10-08** (evidence register). A review workflow
+(six dimension finders, three refutation lenses per finding: code tracing,
+reproduction, design intent) raised 24 findings on v3; all were upheld and
+reproduced, one medium after verification (the lifted accelerator floor
+extrapolated a one-pair g1 below every measurement: in the flat rows i3
+and g a ramp-biased pair predicted 45 -> 24 faster, reverted) and the rest
+low (a close start snap ended probing; a fold on a stale controller result
+after a failed consult or at a retry; `--safety-interval` also dropped the
+verification wait; manager docstrings that named the smallest count
+predicted no slower; the tie rule; the record of a waived change; vacuous
+or misplaced tests; harness records that named a probe). All but one were
+fixed the same day (v4); the probe segment that ends before stationarity,
+which then forms no accelerator pair, is documented instead. A second
+review of the fixes and the completeness pass the first one did not finish
+followed (102 agents): it upheld further findings, among them that a
+failed probe segment is retried at the count it left, so the run does not
+stay at the probe count and can probe again, while a pair formed from the
+failed segment's unsteady windows can feed the model; that the elastic
+h_c_gpu light miss and, for the fixed code, c2 light's 5 decision
+boundaries are the rule's, not structural; and that in the fixed-code
+desktop run the floor was lifted in segment 2. Its fixes are in Status
+2026-10-09 (journal of workflow `wf_13b8df35-16a` in the session
+directory). The simulator re-run of v4 matches v3 within about 0.2 points
+in every row (i2 heavy 0.21): i +5.27 / +4.95% heavy / light (v3 +5.07 /
++4.93%), i2 +2.67 / +2.25% (+2.46 / +2.08%: each release below the
+measured counts is now its own measured step, and near balance a few are
+reverted), the flat rows' false release gone under no drift, and a new
+knee scenario i5 (accelerator flat at 12 ms up to 50 ranks, +0.25 ms per
+rank above: 15 ms at 62) +25.0% -> +5.0 to +5.3% (one wrong step below the
+knee, at equal speed, reverted). c2 light sat at 4 or 5 decision
+boundaries between re-runs: the simulator charged each consult's real CPU
+time to its clock (a fixed charge since 2026-10-09 gives 5 in v3, v4 and
+v5).
+
+**Desktop** (evidence register). `results/gateB1008_auto_gpu` (derived
+start 7, the ceiling, with `--safety-interval 120`): after the null
+relaunch every stationary consult named the probe 5; the first safety
+boundary relaunched 7 -> 5 and wrote the `probe` record, which was not
+verified; the accelerator pair across it measured -6.4% (g1 1.16 ± 0.33
+ms/rank, accepted and separated). The 7-rank segment had stepped from 33.4
+to 37.1 ms (the host-side step of every larger-count desktop run), and 5
+ranks ran at 34.6-35.9 ms, 3-7% faster; 4 ranks were then predicted
+3.3-3.4% faster but within the noise (the between-segment variance carries
+the 7-rank step as drift, quantile 4.1), so the run stayed at 5.
+`results/gateB1008_auto_gpu_from2` (explicit `-np 2`): 2 -> 4 at the first
+stationary consult after the null relaunch, with no lazy wait, verified
+-26.6% against a predicted 27.8%; it then held at 4, which ran at
+34.6-34.9 ms after its own host-side step, where the 2026-09-26 code had
+moved 2 -> 3 after a lazy wait and ended at 3 (31.8-32.2 ms): from 2 ranks
+the prior predicts 3 and 4 within a few tenths of a millisecond near
+balance, and a step that comes tens of seconds into the larger load is not
+visible to one boundary pair. Both rc 0, clean logs, 10000 exchanges on
+both peers, no foreign load, package at 100 C. Both ran the v3 code;
+`results/gateB1008_auto_gpu_fix` repeats the first on the fixed code (its
+`run-config.txt` first said the floor was kept; corrected 2026-10-09 from
+the records): the override is logged and recorded, the probe 7 -> 5 rode
+the first safety boundary again, 5 ranks ran at 33.5 ms against 36.4 ms at
+7 after its step (8% faster), g1 1.90 ms/rank was conditioned (se 0.21)
+after the probe, so the floor was lifted and 4 ranks were predicted 6%
+faster, held off only by the drift-inflated lower bound; after the second
+relaunch pair its se rose to 0.49, the floor applied and the prediction
+fell to 0.4-2.5%. `results/gateB1008_auto_gpu_from2_fix` repeats the
+second on the fixed code and took the same path (2 -> 4, verified -27.2%,
+held at 4 at 33.1 ms), its change record marked `lazy_waived`.
+
+**Still open**: everything listed under Status 2026-09-26 for the cluster
+(the Gate A cluster checks, Gate C, E0-E4), P1.x, the residual items of the
+Gate B rows below; and new: the probe waits for the first safety boundary
+(30 min) and is made once per run unless its segment fails before its
+telemetry is steady (Status 2026-10-09); a near-balance move back to a
+measured count can be slower by less than its verification resolves
+(h_c_gpu light).
+
+## Status 2026-09-26
+
+The state before the owner decisions of 2026-10-08; superseded where
+Status 2026-10-08 says so.
+
+**What works, on the desktop only** (8 performance cores plus efficiency
+cores, one GPU):
+
+- **Mechanism.** Same-rank relaunches reproduce the thermodynamic row at the
+  boundary step on both peers, exchange counts add up, and the retained
+  stage (a)-(e) runs have no dangerous builds, lost atoms or NaNs. A boundary
+  costs 0.50 s (`auto_cpu_from2`), 0.64 s (`auto_gpu_from2`) and 0.63-0.90 s
+  (`auto_cpu_resource`) from checkpoint to checkpoint. The pre-Gate-A
+  manager recorded 0.37-0.51 s, startup time only, labelled `cost_source:
+  "prior"` although it was measured. The Gate A code (P0.7, verified on the
+  desktop) measures the boundary from the drivers' phase stamps, from the
+  first peer at the stop cycle to the last peer past its first exchange,
+  less the first chunk's compute, and labels it "measured": 0.673 s
+  (`gateA_fixed_gpu`), 0.749 s (`gateA_auto_gpu`), 0.679 and 0.707 s
+  (`gateA_two_boundary_gpu`); 0.47-0.55 s on two CPU two-boundary
+  schedules (session scratch, not retained). The repaired Gate B code
+  measures 0.67-0.73 s on the GPU path (the current `gateB_*` runs;
+  0.666-0.744 s before the repair), and every Gate B boundary is a stop
+  both fixes agreed through the coupling (P0.1b).
+- **Loop.** The product GPU path went 2 -> 2 (null relaunch) -> 3 ranks and
+  held, first with the pre-package code (`auto_gpu_from2`, archived) and
+  again with the Gate B code before the repair (the round-3
+  `gateB_auto_gpu_from2`, archived: 2 -> 3 predicted 29.5% faster,
+  verified -26.4% over matched windows, then held at 3). With the repaired
+  code (`gateB_auto_gpu_from2`) it went 2 -> 3 (predicted 28.9%, verified
+  -26.1%), then 3 -> 6 on the head room the new cycle-gap model predicts
+  (3.5%, lower bound 1.5%; measured -0.6% ± 0.49%, not significant, so the
+  move stood), and after a host-side step at 6 ranks (31.45 -> 34.38 ms)
+  released 6 -> 3 (predicted 7.3%, verified -5.8%), ending at 3, the count
+  measured fastest. Its balance point is 3, not the harness's 4,
+  because the product path's accelerator floor is 30.8-31.5 ms against the
+  harness's 27.2-27.8 ms, mostly MUI work (+3 ms); the cause is open (P1.7).
+  The product path converged to 3 at 31.9 ms (31.83-31.96 ms in the
+  repaired Gate B run); the harness converges to 4 at
+  27.8 ms. The online floor fit engaged after the first change at desktop
+  counts (`auto_cpu_from2`: b = 5.2-5.5 ms; `auto_gpu_from2`: b = 4.7-4.9 ms;
+  `gateB_auto_gpu_from2`: b = 4.69-4.95 ms (SE 0.20-0.24 ms) from the 2-
+  and 3-rank segments, 5.25-5.47 ms once 6 ranks were measured); the
+  2 -> 3 decisions themselves used the b = 0 prior. A start at the ceiling
+  (`gateB_auto_gpu`, 7 ranks) holds at 7 at 35.6 ms after the host-side
+  step, although 3 ranks ran at 31.8-32.2 ms minutes earlier (design limit
+  O1, Gate B below).
+- **Product surface.** Unmodified user scripts run under the driver; the
+  `python -m mscouple` command line with `-np auto`; SLURM/PBS allocation
+  detection and satellite growth exist and pass unit tests against fakes.
+  Gate B added the collective stop, grid-aware candidates, the in-process
+  controller, and job-end, watchdog, retry and continuation handling,
+  exercised on the desktop with real LAMMPS in session scratch (evidence
+  register); its repair added a start that honours pinned `processors`
+  factors read from the script text before launch. None of it has run on
+  a cluster.
+
+**What blocks a cluster run** (details in Plan):
+
+- **Gate A** (before the calibration sweep E0 and the mechanism smoke test
+  E1): **verified on the desktop 2026-09-25**; cluster checks open. It
+  addressed these defects: every SLURM job armed satellite growth with no
+  way to turn it off, and the fixed-schedule path could not acquire slots
+  (P0.8); slot detection could not be inspected (P0.9); the stop cycle came
+  from a cycle read before blocking on the controller and on satellite
+  acquisition, so the first successful growth, or a late decision in a long
+  run, very likely aborted the job (C1, P0.1a), and a new segment's first
+  window could crash on an empty status list (M13); replay dropped the
+  user's `processors` command (P0.6a); the transition cost was
+  under-measured (P0.7); receive time inside the barrier and per-window
+  solver timers were not recorded (P0.10). A defect older than Gate A is
+  also repaired: a scheduled stop inside the first chunk of a resumed
+  segment aborted the job, because the driver read the control file only
+  after a chunk (a two-boundary schedule such as E1's failed at its second
+  boundary); the driver now reads it before each chunk as well, a resumed
+  segment counts cycles from its checkpoint until the fix writes a
+  manifest, and the manager refuses boundaries that do not increase
+  (`results/gateA_two_boundary_gpu`).
+  Done, with the verification recorded in the plan table: P0.1a, P0.6a and
+  P0.7; P0.8 and P0.10 on the desktop. Implemented but not done: P0.9, whose
+  verification is on the cluster. Evidence: 127 unit tests in
+  `mscouple/tests` and 3 in `md_dpd_couette/test_acceptance.py`, all
+  passing; the retained product runs `results/gateA_fixed_gpu` and
+  `results/gateA_auto_gpu` (integration round 3, final code) and
+  `results/gateA_two_boundary_gpu` (repair round, reproduced in round 3);
+  CPU and GPU workflow smoke runs, `processors` replay runs and simulator
+  scenario h3 in session scratch (evidence register). Both builds were
+  rebuilt 2026-09-25 15:04 and the sources stayed unchanged through every
+  verification run.
+  Still open, cluster only: P0.9's printed values against `scontrol show
+  job -d` on the target partition; the `remake_cluster.sh` rebuild P0.10
+  needs; `--no-grow` inside a real SLURM job (tested against a fake SLURM
+  only); transition cost per node count and launch path, imports from the
+  shared filesystem included (E1), with the clock offset between hosts in
+  the phase stamps (each peer's rank 0 stamps its own clock); a multi-host
+  `solver_by_host`.
+  Still open, minor (the item-specific ones are in the plan rows): the
+  `sph_sph_coupling/build.sh` executable still carries the old fix and
+  `md_dpd_poiseuille` was not smoke-tested on the new binaries;
+  `Manager.check_peer_consistency` runs only when a poll lands while a
+  segment has a window, so a short seg00 can skip it (older than Gate A;
+  `verify_boundary` still compares the coupling period; fixed in Gate B,
+  which also runs it at the boundary when no poll caught a window);
+  `example_couette/job_mscouple.slurm` gained a commented-out dry-run
+  block with no effect (the repository's example job script, not a user's;
+  keep or remove); AGENTS.md asks for `FIELDS=both`, but
+  `md_dpd_couette/run.sh` has no `FIELDS` variable, so the GPU smoke runs
+  used scratch copies of `couple_*.in`.
+  Deferred to later gates: the collective stop (P0.1b, Gate B; done on the
+  desktop), asynchronous
+  acquisition (P0.1c, Gate C), pick tolerance 0 under the wall-time
+  objective (P0.2, Gate B; implemented in Gate B, which removed
+  `--tolerance` and `--min-improvement` in favour of derived bounds), the
+  constant-cost controller and the next
+  window from the predicted cycle (P0.3, m4; done on the desktop in Gate
+  B), `recv_ms` as active service
+  (P1.2).
+- **Gate B** (before any closed-loop comparison, E2): **implemented
+  2026-09-25 and verified on the desktop 2026-09-26 (integration round 3,
+  simulator round 3 and a final verifier); repaired and verified again the
+  same morning (repair integration round 3, a re-run of the round-3
+  simulator matrix against the repaired code and a final verifier); not
+  done as a gate.** The repair verifier's verdict: the repair works for
+  most of the defects the first verifier left open and nothing regressed,
+  but Gate B still does not meet its simulator targets.
+  Done on the desktop, verified 2026-09-26 (cluster checks open): P0.1b (the
+  collective stop, agreed at every retained boundary, in atom and mean mode,
+  on the CPU and Kokkos builds, a declined stop re-issued), P0.5
+  (job end, watchdog, retry, safety boundaries, retention, continuation)
+  and, after the repair, P0.3 (constant cost; the start snap; the
+  decision-record rate). Done except one corner: P0.6b (the grid replica
+  matches every grid real LAMMPS built, and the start honours pinned
+  `processors` factors read from the script before launch; pins known only
+  late, at the ceiling, stay substituted). Implemented and unit-tested,
+  with E0 and the ablation open: P1.3 and P1.4. Not done: P0.2, whose
+  simulator targets are still missed. Evidence: 368 unit tests in
+  `mscouple/tests` and 3 in `md_dpd_couette/test_acceptance.py`, all
+  passing; the retained desktop product runs `results/gateB_auto_gpu_from2`,
+  `results/gateB_auto_gpu` and `results/gateB_fixed_gpu` (repair
+  integration round 3, 07:23-08:01, repaired code); the repair round's
+  desktop checks, the simulator re-run and the repair verifier's own checks
+  in session scratch (evidence register). The repair changed
+  `controller.py`, `manager.py`, `driver.py`, `elastic.py`, `allocation.py`
+  (docstring only), `mscouple/README.md` and the tests; `launch.py`,
+  `grid.py`, `monitor.py` and the C++ are unchanged, and both builds of
+  2026-09-25 18:10 are current.
+  Closed by the repair, confirmed by the repair verifier (D-numbers are the
+  first verifier's defects):
+  - **Floor-fit identification (P0.2, D1).** Counts closer than
+    MIN_RELATIVE_SPREAD are pooled into one observation (`pool_counts`);
+    a fit, slope and floor or "flat", is used only when it is identified,
+    that is conditioned or over counts whose raw span reaches
+    MIN_RELATIVE_SPREAD; `floor_near_g` no longer accepts a fit. An
+    unidentified fit falls back to the prior, unless the service rises with
+    the count beyond the noise or a growth failed its verification. With
+    the real Controller, after a 62/62 null pair and 60, the run grows in
+    40 of 40 random trials (8 of 40 on the pre-repair code). In the
+    simulator the worst slow-satellite seed went from +34.4% / +36.5%
+    (light / heavy) to +10.6% / +12.5% against the best static run; what
+    remains is four failed 20 s satellite acquisitions, not the fit.
+  - **Owner decision 2 at the start (P0.3, P0.6b, D2).**
+    `driver.script_processors` reads the pinned factors from the script
+    text before launch (include files, `if` branches, `-var` values and
+    index-style variables; "unknown" for an equal-style variable or
+    `$(...)`), without loading LAMMPS or mpi4py. `Manager.pinned_start`
+    moves a derived start that breaks them to the largest compatible count
+    at or below it before seg00, logs it and records a `start` event. On
+    the desktop `processors 2 * *` under `-np auto` starts at 6 on a 2x1x3
+    grid with no substitution, `-np 3` is kept with the substitution logged
+    in `manager.log` each segment, an equal-style variable is left to the
+    late snap, and a `-var` value snaps before launch.
+  - **The start snap (P0.3, D3).** The start moves only for a pinned
+    incompatibility, or when the controller's fastest predicted count is
+    the snap target and its saving over the horizon exceeds the cost of a
+    boundary; otherwise it rides a safety boundary when the target is
+    predicted no slower, and it never moves while the controller wants more
+    ranks. The simulator made no manager snap in its main matrix (20
+    before); g now has no decision boundary and a controller-attributable
+    loss of -0.01 points. On the desktop an accelerator-bound start that is
+    not a candidate was not snapped (`nc_auto`).
+  - **Lazy regret per move (P0.2, P1.4, D5).** One regret per move,
+    accrued at the best eligible count's saving and reset on a change of
+    side or when no count is predicted faster. b1 heavy seed 3 now releases
+    242 -> 182: +7.25% -> +2.93% against the best static run.
+  - **Decision-record rate (P0.3, D9).** A hold that repeats the state is
+    written at a geometric rate with a `consults` count; events and each
+    segment's first stationary record are always written. Simulator: median
+    1488 -> 332 bytes per consult, largest file 3.24 -> 0.31 MB. Retained
+    runs: 39 records for 109 consults (47.5 kB) and 12 records for 44
+    consults (8.1 kB).
+  Implemented by the repair, confirmed as specified, but without the
+  intended effect yet (each in its plan row):
+  - **Imbalance-dependent cycle gap (P0.2, D4).** `_Model.calibrate`
+    inverts Clark's E[max] for a per-cycle scatter at the count nearest
+    balance whose cycle excess is significant, caps it from counts that
+    contradict it, carries a model-form error and moves its error at the
+    current and the candidate count together. It now predicts head room
+    (a2: 0.62% faster at 506 against a true 0.46%; 0.0% before), but no
+    simulator outcome changes, because the lower-bound gain does not repay
+    the transition. On the desktop it was overconfident once:
+    `gateB_auto_gpu_from2` moved 3 -> 6 on a predicted 3.5% (lower bound
+    1.5%) and measured 0.6% ± 0.49%, 1.8 standard errors below the bound.
+  - **Inconclusive growth (P0.2, D6).** A growth measured slower but inside
+    the bound is reverted on its point estimate once no matched windows
+    remain, and only that count is banned. The revert has no gain gate, so
+    it adds reverts when transitions are expensive: b1 heavy has 3 reverts
+    instead of 1, its median rose from +2.88% to +3.31% against the best
+    static run, and its worst seed fell from +7.25% to +3.83%.
+  - **Cost of a boundary onto new nodes (P1.1, D7).** The cost is measured
+    per (node count, launch path), else extrapolated from the same path at
+    fewer nodes, else a declared bound (the largest measured cost + 10 s +
+    0.1 s per rank). A satellite acquisition is measured (grants only) or
+    bounded by 40 s and added to the growth gate. Every source is labelled.
+    The bounds delay the first growth in the simulator (h light 22 -> 58 s,
+    h heavy 52 -> 97 s) and cost 0.03-0.56 points in the in-reservation
+    rows; an ablation without the in-reservation pricing restores the
+    round-3 values exactly. The simulator's transition cost does not depend
+    on the node count, so whether the pricing pays needs E1.
+  Open, from the repair verifier (each also in its plan row):
+  - **Simulator targets (P0.2), missed, literally and on the controller's
+    decisions alone.** Literally: median boundaries are ≤ 4 in 3 of 34
+    rows (light 4-7, heavy 4-6) once P0.5's safety boundaries count; 5 of
+    the 12 monotone rows are within about 1% of use-all (light a +0.66%
+    and e1-e4 +0.54 to +0.62%), while a2 light ends +1.63% and the heavy
+    rows +2.41 to +4.67%; static at start is exceeded beyond the 0.06%
+    noise by g (+0.12% light, +0.91% heavy) and b3 (+0.19%, +1.17%). On
+    decisions alone: decision boundaries are 0-4 in every row and no
+    transition goes to a banned count, but the controller loses 1.46-1.65
+    points in the heavy a and e1-e4 rows, 3.72 in a2 heavy and 1.20 in a2
+    light, and 0.47 (heavy) and 0.07 (light) against static at start in
+    b3. The structural cost (null relaunch plus safety boundaries) is
+    0.12-0.42% light and 0.62-1.08% heavy (0.72-1.08% in the heavy
+    monotone rows), so the literal boundary target cannot be met while
+    safety boundaries count, and about 1% of use-all is out of reach with
+    heavy transitions. The lazy wait is the largest
+    controller share (with the lazy gate off the heavy a, e1-e4 and h rows
+    lose 0.86-0.96 points). In b3 the one-count b = 0 prior tries 62 -> 72
+    in every seed, the growth reverts, and the pooled 62/72 pair never
+    predicts a release toward the optimum 55. Against round 3 the monotone
+    rows are 0.03-0.56 points worse, g 0.04-0.20 better and h 0.28-0.37
+    worse.
+  - **Owner question (P0.2).** Inside the held slots the growth gate uses
+    the lower-bound saving, although owner decision 1 says predicted speed
+    is never given up there: a2 holds at 442 where 506 is predicted 0.62%
+    faster (with the lazy gate off, 2 of 5 light seeds reach 506).
+    Answered 2026-10-08 (Status 2026-10-08): the lower bound stays, the
+    lazy wait goes for a count not measured yet.
+  - **Minor.** Pins known only late (an equal-style variable, a command
+    inside an `if`) are never snapped while the controller wants more
+    ranks, so at the ceiling every segment keeps the `*` substitution
+    although a compatible count exists (P0.6b). A fit can be identified on
+    pooled observations closer than the declared spread (counts 60, 72 and
+    80 pass on the raw span 0.143 while their pooled observations are 0.100
+    apart). Holds skipped at a run's end are never written
+    (`gateB_auto_gpu`: 12 records stand for 44 of 61 consults), and the
+    figures and page of 00:37 were not regenerated after the repair. D8, a
+    per-node step in the accelerator model (optional), is not done; the
+    simulator's d scenario is bimodal under strong drift. G1 is deviated
+    from as documented: a hold or a revert may return a non-candidate
+    count. MIN_RELATIVE_SPREAD's justification rests partly on retained
+    desktop fits. The example job script names its run directory after the
+    job, so it never continues a run.
+  - **Design limit O1.** A start at the ceiling never explores a release:
+    `gateB_auto_gpu` holds at 7 at 35.6 ms while 3 ranks ran at
+    31.8-32.2 ms minutes earlier, because one observed count and the
+    g1 = 0 prior predict no release faster, and owner decision 1 releases
+    only on a predicted and verified gain.
+    Addressed 2026-10-08 by the probe at a safety boundary (Status
+    2026-10-08).
+  - **Cluster.** The `remake_cluster.sh` rebuild with the collective-stop
+    fix (both peers need it), squeue job end, multi-node relaunch cost and
+    launch paths (they also calibrate D7's bounds), an accelerator peer
+    with more than one rank, PBS time limits (not read).
+  The first verifier's recommendations before E2 (fix the fit
+  identification and the pinned-factor start, update the evidence
+  register) are done.
+  The defects Gate B addressed, as the review found
+  them: the floor fit never
+  engages for starts at 13 or more ranks (M2). Growth is an unbounded
+  extrapolation of a/n+b, with a confidence bound that covers timing noise
+  only and exact-count bans that end adaptation after one failed jump (C2).
+  A revert can bounce back to a banned count (M3). Decisions rest on two
+  ~1 s windows whose noise (1.8%) sits inside the 2% threshold, and the noise
+  model cannot see variation between segments (M4). The retained
+  `example_couette` seg01 windows have lag-1 autocorrelation 0.854, a
+  two-window pstdev 4.4x smaller than the whole segment's, and a 15% step
+  about 70 s after launch whose cause is unknown (a PL2 -> PL1 power-limit
+  change is only a hypothesis). A fitted floor at or above G freezes the
+  controller at an arbitrary count (M15). The 2% pick tolerance costs about
+  2% wall time in monotone regimes (simulation). Controller cost grows to
+  1.26 s per call after 2 h from the log alone, plus a pick enumeration that
+  grows with the balance point (M7; review row 9). Candidates ignore the
+  processor grid (M8). The peers do not agree on the stop (M14). There is no
+  time-limit, watchdog or continuation handling (M12). Restarts accumulate
+  with no retention (review row 14).
+- **Gate C** (before elastic growth, E3). Acquisition blocks the manager
+  (C1, proper fix); satellite launch lacks `--prefix`, counts hardware
+  threads as slots, searches the GPU partition and exits on one transient
+  squeue failure (M5, M6, M11).
+
+**Decision log**
+
+| Date | Decision | Consequence |
+| --- | --- | --- |
+| 2026-10-09 | Fixes of the check of v6 (32 agents; 15 findings upheld, 5 medium): no verification of a change a failed segment decided (also after a reload, from the manager's retry events); no pair across any retry boundary; a hold naming a probe written whenever the record before it named none; a forced release onto a banned count says so; documents and run notes corrected. | 406 + 4 unit tests pass (each of eight more mutants fails its test); the final code's simulator matrix matches v5 run for run in its decisions, wall time and consults, with 13% smaller decision records. Gate B unchanged: not met (five rows of four scenarios). |
+| 2026-10-09 | Fixes of the final review of v5 (83 agents; 38 of 39 findings upheld, 8 medium, and one medium from the completeness critic): the manager tells the controller of every retry (`forget_segment`), so nothing is paired across the retry boundary, stationary or not (and, after the check of v6, no change the failed segment decided is verified); the first hold naming a probe is written as an event instead of `probe_pick` being a key of the record state, which defeated the record rate; documents corrected (the c2 light and h_c_gpu accounts, the flat rows' drift, the desktop runs' mechanism, the G1 contract, the start snap, the README's Start, grid and Probe passages). | 402 + 4 unit tests pass (each of eight mutants reverting one fix fails its test); the v6 simulator matches v5 run for run in its decisions, wall time and consults, with 14% smaller decision records. Gate B still not met: five rows of four scenarios (a2 heavy, b3 structural; c2 light, one h_c_gpu light seed the rule's). |
+| 2026-10-09 | Fixes of the second review of the 2026-10-08 change (32 findings upheld, none refuted; 6 medium): a segment feeds the controller's regime history only once stationary, so a probe segment that failed before then, retried at the count it left, feeds nothing and the probe may be named again (a later failure: the row above); the count a probe left stays a return target (`probe_home`), grid candidate or not, and the move back is marked `probe_return`, which the manager launches without its grid snap (contract G1); a retry restarts the safety clock; `--safety-interval` with `--boundaries` has no effect and says so; `probe_pick` in RECORD_STATE_KEYS; the results page no longer counts the manager's records as controller proposals; documents corrected (probe once unless its segment fails, jobs under about an hour never probe, a continuation carries no probe; Gate B misses not all structural; the desktop fixed-code run lifted the floor in segment 2). The simulator now charges a fixed consult time, so its runs repeat exactly. | 396 + 3 unit tests pass (12 new); the simulator re-run of v3, v4 and v5 with the fixed charge: v5 equals v4 except the flat null rows (g, i3 light: 2-3 of 5 seeds return 45 -> 62 at no gain, +0.03 points, inside the noise; heavy: more consults); c2 light has 5 decision boundaries in v3, v4 and v5 under the fixed charge (4 or 5 with the consult time charged, so 4 was first recorded for v3); a desktop run on the v5 code (`results/gateB1009_auto_gpu_v5`: the probe 7 -> 5, then 5 -> 4 verified -2.75%). Gate B still not met: a2 heavy and b3 structural, c2 light and one h_c_gpu light seed the rule's. |
+| 2026-10-08 | Implementation of the owner decisions of the same day, refined on simulator evidence: the lazy gate applies beyond the slots held and to a move back to a count already measured, and a change inside the slots held to a count not measured yet is taken once its lower-bound gain repays the transition (the point-estimate gate as adopted was run first and refuted: b2 heavy +2.72 -> +11.93 and b1 heavy +2.47 -> +5.07 points, 11-22 decision boundaries; dropping the lazy gate for every count inside the slots held let c2 light move between 136 and 140 up to seven times); the probe of the release direction at a safety boundary (the largest count spanning MIN_RELATIVE_SPREAD below the count running and predicted no slower, once per run unless the probe segment fails (2026-10-09), recorded as `probe` and neither verified nor reverted); the accelerator floor lifted for a g1 accepted from boundary pairs that span MIN_RELATIVE_SPREAD; the developer option `--safety-interval`. Checked by 378 + 3 unit tests, the simulator matrix of 2026-09-26 with four start-at-the-ceiling scenarios added (1236 runs in all, persisted outside the repository), two desktop runs (`results/gateB1008_auto_gpu`, `results/gateB1008_auto_gpu_from2`) and an adversarial review (a workflow of six finders, three refutation lenses per finding: 24 findings, all upheld, 1 medium after verification for the lifted accelerator floor, the rest low; fixed the same day: the floor lifted only for a conditioned g1 and only one identification step below the smallest count measured, the probe gated on counts or a boundary pair spanning MIN_RELATIVE_SPREAD so a close start snap no longer ends it, ties to a measured count, `lazy_waived`/`lazy_pick` in the record of a waived change, folds only on the latest successful consult of the segment, a verification still holding a safety boundary off under `--safety-interval`, which is now logged and recorded, no probe named by the harness command line, docstrings and tests corrected; 384 + 3 unit tests pass; the simulator re-run (v4) matches v3 within about 0.2 points (i2 heavy 0.21), with i +5.3 / +5.0, i2 +2.7 / +2.3 and a new knee scenario i5 +25.0% -> +5.0-5.3%; the completeness critic was stopped unfinished when the usage limit was reached; `sim-2026-10-08/` holds the code simulated, v3 `snap-new/`, v4 `snap-fix/` and v5 `snap-v5/`, with `out/v3_*`, `out/v4_*`, `out/v5_*` and the fixed-charge `out/v3d_*`, `out/v4d_*`, `out/v5d_*`). | Gate B decision-only targets met except a2 heavy (2.30% against use-all: three heavy transitions climbing from the first node's share), b3 (+0.50% heavy, +0.08% light against static at start: one failed growth from one count), one near-balance growth inside the slots held measured slower in one elastic-stress seed, and c2 light's 5 decision boundaries (found 2026-10-09: the 4 recorded for v3 was the simulator's timing noise); heavy monotone rows within 1% of use-all for the first time; design limit O1 addressed in simulation (i: +24.6% -> +5.1% against the best static run). Gate B still not met as stated; P0.2 row updated. |
+| 2026-10-08 | Owner decisions on the questions the Gate B repair left open, adopting the recommendation put to the owner: (a) Gate B is judged on the controller's own decisions (decision boundaries; wall time less the null-relaunch and safety-boundary transitions), the structural cost reported apart; (b) inside the slots held no lazy wait, as "the point estimate and no lazy wait" (owner decision 1: held slots are free); (c) design limit O1: a run that holds a count no measurement lies below probes the release direction at a safety boundary, at a count predicted no slower, and the ordinary rule decides from there (this bends owner decision 1: the probe is predicted no slower, not faster). E0 on the cluster follows. | Implemented the same day (row above); (b) as implemented differs from the adopted wording on the simulator's evidence. |
+| 2026-09-26 | Gate B repair after the final verifier (three repair rounds, code of 01:25-06:35; D1-D9 are that verifier's defects). The floor fit is used only when identified, by conditioning or by the raw span of the counts, with counts closer than MIN_RELATIVE_SPREAD pooled into one observation (D1). Pinned `processors` factors are read from the script text before launch, and a derived start that breaks them moves to a compatible count before seg00 (D2). The start snap happens only for pins or when predicted to pay; otherwise it is folded into a safety boundary when the target is predicted no slower, and never while the controller wants more ranks (D3). A per-cycle imbalance scatter is inverted from the measured cycle excess, capped by contradicting counts, and its error moves both counts (D4). There is one lazy regret per move (D5). An inconclusive growth that is slower on its point estimate is reverted once no matched windows remain, and only that count is banned (D6). Boundaries onto new nodes are priced measured, extrapolated or at a declared bound; a satellite acquisition is measured or bounded and added to the growth gate; the manager passes node count, launch path and acquisition time (D7). Hold records are written at a geometric rate with a `consults` count (D9). D8, the per-node accelerator step, is not done. The repair was verified by repair integration round 3 (no source change in that round), a re-run of the round-3 simulator matrix against the repaired code (1186 runs) and a final verifier. The repair-round-2 `results/gateB_*` runs are archived and replaced. | D1, D2, D3, D5 and D9 fixed; D4, D6 and D7 implemented without their intended effect yet. P0.3 done on the desktop; P0.6b done except pins known only late at the ceiling. P0.2 not done: the simulator targets are missed literally and on the controller's decisions alone, so Gate B is not done and E2 stays blocked. Owner question raised: the growth gate inside held slots uses the lower-bound saving. 368 + 3 unit tests pass. No C++ change and no new user-facing parameter. The `figures.py` and `report_page.py` outputs were not regenerated. |
+| 2026-09-26 | Gate B verified on the desktop (integration round 3, simulator round 3 with 1010 runs driving the real manager and controller, final verifier). The one source change in the round only corrects a label: `Controller._fit_cpu` labels a run "CPU-bound at any allocation" only when, in addition, no observed count's CPU service lies significantly below G. The fit's acceptance is unchanged, and replays of the three Gate B telemetry sets give identical choices. The round-2 `results/gateB_*` runs are archived and replaced by the round-3 runs. `figures.py` and `report_page.py` were regenerated. | P0.1b and P0.5 done on the desktop. P0.3 and P0.6b done except the start (snap timing, pinned factors). P1.3 and P1.4 implemented, with E0 and the ablation open. P0.2 not done: simulator targets missed, floor-fit identification defect, constant-gap model. Gate B as a whole is therefore not done and E2 stays blocked. 308 + 3 unit tests pass. No C++ change. |
+| 2026-09-25 | Second Gate B repair round after the round-2 simulator and verifier reports: the lazy regret accrues at the predicted saving and survives a single ineligible consult (reset only when the count is no longer predicted faster); ban expiry at the Student-t quantile of the drift's degrees of freedom; every lower bound through max(C, G) by adverse shifts at the Welch t quantile of the between-segment variance; the current count's prediction carries its own error only; g1 from the accelerator's matched windows across count-changing boundaries (operating points only in the harness); a flat model anchored on the current count; no rollover over counts spanning less than MIN_RELATIVE_SPREAD; a revert replaced only by a count significantly faster than the count left; the start snap kept armed for a revert to the derived start; a safety boundary skipped when the run ends within the exposure bound. | P0.2 row status; 307 + 3 unit tests; retained Gate B desktop telemetry replays with the same decisions. No C++ change. |
+| 2026-09-25 | Gate B repair round after the simulator and verifier reports: lazy regret per candidate carried across regime changes and same-count relaunches; closed regimes pooled into the between-segment variance (drift); the accelerator anchored at the current measurement and floored at its smallest measurement, g1 accepted only when conditioned or well separated; ban expiry only for a regime shift beyond the measured drift; verification noise from matched windows across same-count boundaries, inconclusive growth verifications kept pending; the manager's start snap recorded but not verified (owner decision 2); manager records taken in process; geometry and node size passed to the controller, rollover shape `grid.cube_ghost_ratio`; decision records rounded. | Simulator status in the P0.2 row; unit tests 298 + 3. No C++ change. |
+| 2026-09-25 | Owner decisions for Gate B. (1) Wall time is the objective in every mode, with pick tolerance 0 and no node-hour or billing objective or knob. Slots already held are free, so inside them the controller never gives up predicted speed to save ranks. Growth beyond the held slots needs a predicted gain that is significant against the measured noise and repays transition and acquisition over the horizon. Ranks are released only when the run is predicted, and then verified, to be faster with fewer (strong-scaling rollover), never to save resources; the `resource` objective is obsolete. (2) Candidate counts respect a user's pinned `processors` factors where possible. The driver's `*` substitution is the fallback only when no compatible count exists, and every substitution appears in `manager.log`. | Implemented in Gate B (P0.2, P0.6b, P1.1); the `resource` objective is removed from product and harness. Decision 2 is met except at the start under `-np auto` (Status, Gate B); since the 2026-09-26 repair only pins known late, at the ceiling, remain (that row). |
+| 2026-09-25 | Gate A verified on the desktop (integration round 3 and final verifier, no source change in that round): P0.1a, P0.6a and P0.7 done; P0.8 and P0.10 done on the desktop; P0.9 implemented, its verification on the cluster. | Retained `results/gateA_fixed_gpu` and `results/gateA_auto_gpu` replaced by the round-3 runs; 127 + 3 unit tests pass. The desktop side of E0 and E1 is unblocked; the cluster checks and the minor items stay open (Status). |
+| 2026-09-25 | Gate A repair round after verification: the transition cost is kept per (node count, launch path), with picks above the slots held charged the worst path; the first chunk's compute comes from the peer with the smaller first-window cycle time; a passed `--transition-cost-s` ranks above the harness's segment estimate (contract D as written); per-host solver time is recorded (`solver_by_host`) rather than deferred; the simulator gained the real `plan_stop`; the two Gate A product runs were rerun on the final code. | Both builds rebuilt 15:04; the cluster rebuild and cluster checks stay open (Status). |
+| 2026-09-25 | Owner: the controller's objective is wall time in every mode, static reservation and elastic growth ("the simulation should finish asap"). | In a static reservation node-hours are nodes x wall, so minimizing wall time also minimizes node-hours, and using fewer ranks inside held nodes saves nothing. In elastic mode growth continues while predicted wall time falls and spends more node-hours to do so: in the simulated scenario h, a 3-node allocation cuts wall time from 4.05 h (one node) to 2.00 h and raises node-hours from 4.05 to 6.00; the controller growing from one node, with the stale-cycle bug fixed (h2), reached about 2.07 h at 6.20 node-h. There is no node-hour or billing objective and no knob for one; node-hours are reported, not optimized. Mode is derived, not chosen: growth is considered only when the satellite pool is active (inside a SLURM job whose node list matches its task counts and where `sinfo` answers, which P0.9's dry run prints; the first satellite's ssh check disables growth if it fails) and an idle node's predicted wall-time saving over the horizon exceeds acquisition plus transition cost; otherwise the run behaves as a static reservation. The P0.8 developer option forces static behaviour for E0, the E2 arms and the baselines. The pick tolerance becomes 0 (P0.2), and P1.1 reduces to this rule. |
+| 2026-09-25 | Adopt the verified review. Stage the fixes by the experiment they unblock (Gates A, B, C, then P1), and calibrate Gate B on E0 rather than on desktop noise. | This document rewritten; evidence register added. |
+| 2026-09-25 | Gate A implementation started. | No Gate A item is done until its verification is recorded here. |
+| 2026-09-24 | Packaged as `mscouple/`; batch-system allocation; growth into idle nodes through satellite jobs. | Package run on the desktop (`example_couette/results_mscouple`); batch allocation and satellite growth unit-tested only. |
+| 2026-09-23 | Product direction: fully automatic, no probes, no user tuning parameters, no edits to user scripts. | Driver and manager (Steps 6-7). |
+| 2026-09-22 | Exchange lag removed after measurement. | Step 4. |
+| 2026-09-21 | Closed loop through the experiment launcher's hooks. | Steps 2-3. |
+
+## Summary
+
+The goal is a framework feature, not a one-off: a MUI-coupled pair of
+solvers (MD, DPD, SPH, FEM, CFD) that runs for hours starts at a derived CPU
+allocation, reaches the allocation with the shortest predicted wall time in
+a few segment boundaries, using the production run itself as the probe,
+then holds, with the physics checked across every transition. The workloads
+of interest are Couette channels at large particle counts. Their load is
+steady; the one regime change in most runs is the switch from uncoupled
+equilibration to coupled production (`example_couette` has no uncoupled
+stage). Five facts shape the plan:
+
+1. **The idea is published.** Runtime processor reallocation between the
+   halves of a coupled CFD-MD Couette run by checkpoint/relaunch (Ko et al.
+   2010), runtime reallocation between coupled components (MMCT), an online
+   two-sample fit with an overhead gate (Wang et al. 2023), ensemble
+   consistency testing across core counts (POP-ECT) and satellite-job growth
+   (DMRv2) all exist. No runtime rank reallocation of one peer of a
+   concurrent CPU/GPU particle coupling was found. That gap is a systems
+   contribution, qualified "to our knowledge" until the missing search
+   angles are covered.
+2. **The payoff is bounded.** In simulation, on a steady workload with
+   monotone scaling inside a fixed reservation, using every allocated rank
+   is optimal and the pre-Gate-B controller can only lose (3.3-8.9% slower;
+   the repaired Gate B controller ends 0.5-0.7% slower with light
+   transitions (a2 1.6%) and 2.4-2.5% with heavy ones (a2 4.7%), P0.2;
+   after the owner decisions of 2026-10-08, 0.5-0.6% (a2 1.2%) and
+   1.8-2.1% (a2 3.2%), every boundary and transition counted).
+   Malleability beats both use-all and a static run at the start count only
+   when strong-scaling rollover lies inside the ceiling or the accelerator
+   peer's cost visibly grows with the CPU rank count (and, by 0.8 points,
+   with decomposition and node penalties, scenario d). Under the wall-time
+   objective, elastic growth buys wall time with node-hours; its advantages
+   over a correctly sized static multi-node job are not having to know the
+   size in advance and a possibly shorter queue wait, neither measured.
+3. **One-sided malleability is what the heterogeneous setting forces.** The
+   accelerator peer's rank count is fixed by the device count; only the CPU
+   peer can change. Host-service dominance (on the desktop about 25 of the
+   27 ms accelerator cycle) is a motivating regime to demonstrate, not a
+   defining property: `example_couette` spends 2.4 of 12.8 ms in MUI work.
+4. **The product has no user knobs** (direction set 2026-09-23). Users bring
+   two LAMMPS scripts with one coupling fix each and run their ordinary MPMD
+   mpirun line with `python -m mscouple` in place of `mpirun` and `-np auto`
+   for the CPU peer. No offline probes, no edits to user scripts or job
+   scripts, everything derived; developer options follow the `TEST_OPTIONS`
+   precedent in `launch.py`. Gate B replaced the hand-set constants (3x
+   cost factor, 2% thresholds, 2 windows) with one declared false-decision
+   rate and documented bounds (Step 3, Constants). "No tuning parameters"
+   is still not claimed: the P1.4 ablation is open, and MIN_RELATIVE_SPREAD
+   is justified in part by retained desktop fits.
+5. **Continuity is statistical.** A LAMMPS restart at a different rank count
+   is not bitwise reproducible because random streams are per processor
+   (`fix_langevin.rst` lines 164-168), reduction order changes and the
+   dynamics are chaotic, not because stochastic thermostats as such forbid
+   it; counter-based RNGs remove the first cause. Statistical acceptance of
+   non-bitwise runs across core counts is published offline (the ECT
+   family). What remains is its in-run, per-transition use with rollback.
+
+The plan therefore reuses the published mechanism behind a solver-adapter
+contract, claims the system and a measured regime map, and treats the
+decision rule and the in-run physics guard as claims that depend on fixes
+(P0.2, P1.4, P1.5).
+
+## What exists and what is missing
+
+| Capability | Verified implementation (code as of 2026-09-24, before Gate A) | After Gates A and B (desktop, 2026-09-26) |
+| --- | --- | --- |
+| Fixed CPU allocation offline | `autotune.py` (`--model`: three probes and a fit). Comparison baseline only; the loop takes nothing from it. | Unchanged. |
+| Windowed telemetry | `fix mui/multiscale` `monitor` windows and `mscouple/monitor.py`. MUI receive work inside the barrier is booked as waiting (M9); the minima of barrier, cycle and `mui_work` are reduced but not written (m1). | Gate A: `recv_ms`, `peers_committed`, bytes sent, the minima, per-window Timer deltas and `solver_by_host` are written (P0.10); receive time is recorded but not counted as active service (P1.2). Gate B: the controller tails the files by byte offset and keeps each segment's first window apart as the post-restart transient. |
+| Decide on the allocation | `mscouple/controller.py`, run by the manager as a subprocess at every window; it re-parses its whole decision history each call (M7). | Gate B: one `Controller` held by the manager and consulted in process after each window, backing off to 64 windows once converged; about 5 ms per consult with flat memory over 10,800 windows (P0.3). Wall-time objective, tolerance 0 (P0.2, not done). |
+| Change CPU ranks and continue the same simulation | Product: `mscouple/manager.py` with `mscouple/driver.py`. Harness: `md_dpd_couette/run.sh` segments (`SEGMENT_CYCLES`, `SEGMENT_MD_RANKS`, `SEGMENT_DECIDER`). | Gate B: every stop is agreed by both fixes through the coupling (P0.1b); a failed or hung segment is retried once from the last verified pair (P0.5). Harness unchanged; its decider now needs segments of at least MIN_EFFECTIVE x tau steady windows (Step 3). |
+| Coupled restart state and MUI epoch | `fix mui/multiscale` `manifest` and `resume`; fresh MUI interfaces continue the integer cycle timeline; the manager checks both manifests at every boundary. | Gate B: the fix pushes its stop request under `mui_ms_stop`, and the manifest adds `stop_request`, `stop_peer` and `stop_agreed`. |
+| CPU cost-model floor | Fitted online once two rank counts have been observed; `--b-ms` is a prior, default 0. The acceptance gate is an absolute 1/n spread of 0.08, so no pair of counts at 13 or more ranks qualifies (M2). | Gate B: b = 0 prior from one count; the fit is accepted by conditioning (SE(b) ≤ 0.255·(G - b̂)) or a relative spread ≥ 0.13; rollover term from three counts (P1.3). The pre-repair defect (an unidentified close-count fit accepted through `floor_near_g`, or declared flat) is fixed: counts closer than 0.13 are pooled into one observation and a fit is used only when identified, else the prior (repair, verified 2026-09-26; P0.2). |
+| Accelerator cost as a function of CPU ranks | Not modelled: g1 is hard-wired to 0 (the manager never passes `--g1-ms-per-rank`). | Gate B: g1 fitted from the accelerator's matched windows across count-changing boundaries and used when significant and conditioned; prior 0; linear, so a per-node step is not represented (P0.2 row). |
+| Topology | Desktop: SMT-capable core count minus the accelerator peer's ranks (ceiling 7). SLURM/PBS: a slot count. No socket or NUMA term and no placement (M10). | Gate B: grid-aware candidates from a replica of LAMMPS's `procmap` (`grid.py`, P0.6b), whole-node steps above the slots held; one core reserved and pinned for the manager unless the first node has a core beyond its slots (desktop: an E-core, no slot reserved). Still no socket or NUMA term and no placement (P1.6). |
+| Physics acceptance test | `md_dpd_couette/acceptance.py` through the harness's `SEGMENT_ACCEPT`, with rollback. Not a mode of the manager; its reference ensemble is deleted; every segment replays the same seeds. | Unchanged (P1.5). |
+| Run unmodified user scripts | `mscouple/driver.py` (Step 6). Replay drops the user's `processors` command (M8). | Gate A: `processors` re-issued on replay and fitted to the count (P0.6a). Gate B: the status carries the box, the grid LAMMPS built, the ghost cutoff, the pinned factors and every `processors` substitution, which the manager copies into `manager.log`; an `unfix` of the coupling fix is tracked. |
+| Derive ceiling, window, start and boundaries | `mscouple/manager.py`: start at the first node's share of the ceiling; window from the pre-change cycle time (m4); a boundary only when the controller proposes a change, plus one null relaunch after about three windows. | Gate B: start = first node's slots - fixed peer - reserved manager core; since the repair moved before launch to the largest count that keeps pinned `processors` factors read from the script, and otherwise to a grid candidate only when the controller predicts the move to pay, or at a safety boundary when it predicts it no slower (recorded, not verified; P0.3, P0.6b); window from the predicted cycle at the new count; null relaunch at the first stationary consult; further boundaries for safety while holding, at the job's end and for retries (P0.5). |
+| Acquire or release scheduler resources | `mscouple/elastic.py`: one satellite `sbatch` for whole idle nodes, ssh launch from a hostfile, cancel on release. Armed in every SLURM job; a successful acquisition very likely crashes the run (C1). Unit-tested against a fake SLURM only. | Gate A: `--no-grow` leaves the pool unset, and the stop is placed from a cycle read after acquisition (P0.8, P0.1a). Gate B: a hang no longer blacklists a satellite; hosts named in a crash are blacklisted. Acquisition still blocks (P0.1c, Gate C); unit-tested against a fake SLURM only. |
+| Time limits, continuation, watchdog | Missing (M12). | Gate B (P0.5): job end from squeue, final boundary, SIGTERM/SIGUSR1 to the manager, watchdog, one retry, safety boundaries, the last two verified restart pairs kept, continuation under an identity-hashed run directory. Desktop only; PBS time limits are not read. |
+| Decide inside uncoupled equilibration | Missing (M16). | Still missing (M16, P1.8). Resumed segments run uncoupled `run` commands in chunks (`--uncoupled-chunk`) so the watchdog sees progress; no decision is taken there. |
+
+## Evidence register
+
+Every claim in this document that rests on a run, with the retained
+directory, what produced it and its status. Paths are relative to the
+repository root; `results/` means `md_dpd_couette/results/`. Runs marked
+"pre-package code" were produced on 2026-09-23 by `lammps_driver.py` and
+`coupled_manager.py`, since moved into `mscouple/driver.py` and
+`mscouple/manager.py`; the spec-file start counts they used no longer exist.
+
+On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` to `../demo_archive/md_dpd_couette_results_2026-09-25/` (outside the repository; its `README.txt` says how to restore or delete them): `smoke_manager`, `plain_*`, `auto_*`, `smoke_exec_cpu`, `smoke_driver_cpu`, `revert_demo`, `rollback_test` and `figures`. They were produced by code that no longer exists (pre-package driver and manager, deleted `autotune_controller.py`), by the resource objective the product no longer uses, or from runs deleted earlier. Rows that cite them are marked "Archived"; their claims are to be re-established on current code by the Gate B runs or E0. During Gate B the superseded product runs of each integration round went to the same archive: the round-1 `gateB_*` runs (20:01-20:45) to `gateB_round1/` at 22:20, and the round-2 runs (22:39-22:55, code of 22:06-22:09) to `gateB_round2/` at 23:54. The round-3 runs (00:09-00:22, the code the first final verifier checked) went to `gateB_round3/` at 03:06 on 2026-09-26, when the Gate B repair began. The repair's own superseded runs went to `gateB_repair1/` (repair round 1, 03:26-03:39, archived 04:48) and `gateB_repair2/` (repair round 2, 05:03-05:28, archived 06:58), because `gateB_round3/` already held directories of the same names; the archive's `README.txt` has a dated line for each move. The `gateB_*` directories now in `results/` are the repair-round-3 runs of the repaired code (07:23-08:01). The `gateA_*` runs are kept as Gate A mechanism evidence. Their decisions come from the pre-Gate-B controller (2% minimum improvement), so they are no evidence for the Gate B decision rule. Whether the owner counts them as out of date is open; `results/figures/report.html` still cites `gateA_auto_gpu`.
+
+| Claim | Retained run | Produced by | Status |
+| --- | --- | --- | --- |
+| Desktop testbed table; optimum 4-5 ranks; MUI fetch 15.3 ms; 8-rank cliff; uncoupled optimum about 8 ("co-resident solver-balance ranks: 8" in its `report.md`) | `results/autotune_verify_20260805` | `autotune.py`, 2026-08-05 | Backed. |
+| Testbed table with 16 ranks and optimum 4 | `results/autotune_reference` | `autotune.py` | No backing run (deleted); replaced by the row above. |
+| 6 -> 5 shrink at `DPD_EVERY=2` about 10% slower | none (every retained `run-config` has `dpd_every=10`) | `results/autotune_*` probes | No backing run; dropped from the argument. |
+| Launcher same-rank continuation bit-identical at the boundary, aligned profile blocks | `results/segments_det_continuous`, `results/segments_det_segmented` (4, 4 ranks) | `run.sh`, 2026-09-18 | Backed. |
+| Launcher 2 -> 4 rank change bit-identical at the boundary | none | `run.sh` | No backing run in the launcher; the driver equivalent (4 -> 2) is `results/plain_relaunch_2`. Archived 2026-09-25 (out of date). |
+| 0.5 s non-loop time per boundary, 3.6 MB restarts, GPU, 600 cycles as 200/200/200 | `results/segments_null_continuous`, `results/segments_null_segmented` | `run.sh`, `segments_report.py`, 2026-09-18 (`acceptance.json` added 2026-09-21) | Backed (harness, not product path). |
+| Step 0 start at 2 -> 4 at the first boundary; hold at 6 (time); 6 -> 5 stepwise (resource) | `converge_from2_full`, `converge_from6_time`, `converge_from6_resource_step` | `run.sh` + deleted `autotune_controller.py` | No backing run (deleted). |
+| Over-release 6 -> 3, slower than predicted, reverted and banned | `results/revert_demo` | deleted `autotune_controller.py --b-ms 5.0 --objective resource --allowed-slowdown 0.05 --release-step 3` | Retained; produced by other code and a 5% slowdown, not the stated 2%. Archived 2026-09-25 (out of date). |
+| Forced rejection, rerun from the previous checkpoint, count banned | `results/rollback_test` | `run.sh`; decider `autotune_controller.py` (deleted); reject hook in another session's `/tmp` | Retained; hook not retained. Archived 2026-09-25 (out of date). |
+| Secant floor drift (4.70, 3.16, 1.45 ms for n = 2-3, 3-4, 4-6) and power-law fit 79.4·n^-0.891 (29.65 against 29.96 ms at 3 ranks); accelerator MUI-work slope +0.064 to +0.082 ms/rank at n = 2-6 | `results/rollback_test` (n = 2), `results/revert_demo` (3, 6), `results/segments_null_*` (4) | `run.sh` GPU launcher | Backed (review re-derivation from the retained per-segment medians). Archived 2026-09-25 (out of date). |
+| Two-window decision scatter 0.017-0.117 ms at every retained product transition, against 0.1-0.4 ms real window scatter | `results/auto_cpu_from2`, `results/auto_gpu_from2`, `results/auto_cpu_resource` (`t_scatter_ms` in `decisions.jsonl`) | pre-package code | Backed (review re-derivation). Archived 2026-09-25 (out of date). |
+| Acceptance: 8 leave-one-out references and null segmented runs pass | `results/ens_seed*` (references), `results/segments_null_segmented/acceptance.json` | `acceptance.py` | Reference ensemble deleted: no backing run for the leave-one-out result; the null verdict cannot be re-evaluated. |
+| Acceptance: a 20% wall-velocity change fails | `results/negative_wall08` | `acceptance.py` | Retained; MD z_shift (-3.0, -4.4, -3.1) passes the 5.02 limit, DPD (-45.0, -37.9, -30.1) fails. A steady change, not a transition defect. |
+| Exchange lag leaves the cycle time unchanged | `results/lag_*` | fix keyword `lag`, removed 2026-09-22 | No backing run (removed intentionally). |
+| Stage (a): driver reproduces the executables | `results/smoke_exec_cpu`, `results/smoke_driver_cpu` | `run.sh` with `LAUNCHER=driver` | Backed. Archived 2026-09-25 (out of date). |
+| Stage (b): same-rank and 4 -> 2 relaunch of the plain scripts | `results/plain_continuous`, `results/plain_relaunch_same`, `results/plain_relaunch_2` | pre-package code | Backed. Archived 2026-09-25 (out of date). |
+| Stage (c): CPU loop 2 -> 2 (null) -> 3, floor fit b = 5.2-5.5 ms; window 20 -> 23 at 42.6 ms | `results/auto_cpu_from2` | pre-package code, spec start 2 | Backed; transition 0.50 s checkpoint to checkpoint (0.37-0.39 s recorded). Archived 2026-09-25 (out of date). |
+| Stage (c): resource objective 7 -> 6 -> 5, then hold; window 20 -> 28 -> 29 at 35 ms | `results/auto_cpu_resource` | pre-package code | Backed; the resource objective is not used by the product. Archived 2026-09-25 (out of date). |
+| Stage (d): GPU peer through the Kokkos library; loop 2 -> 2 (null) -> 3 at 31.9 ms; floor fit b = 4.7-4.9 ms; window 20 -> 23 | `results/plain_gpu_continuous`, `results/plain_gpu_relaunch_2`, `results/auto_gpu_from2` | pre-package code | Backed. Archived 2026-09-25 (out of date). |
+| Product-path accelerator floor 14% above the harness | `results/plain_gpu_*`, `results/auto_gpu_from2` vs `results/segments_null_continuous`, `results/rollback_test`, `results/revert_demo` | both paths | Backed; cause open (P1.7). Archived 2026-09-25 (out of date). |
+| Fixed-schedule 4 -> 2 through the manager | `results/smoke_manager` | pre-package code | Backed. Archived 2026-09-25 (out of date). |
+| Stage (e): `example_couette` unmodified under the driver; relaunch refused by the period check | `example_couette/results_driver` | pre-package code | Backed. |
+| `example_couette` under `mscouple`: MD at 7 ranks 206.0 ms per exchange, picks 94-112, hold; GPU `mui_work` 2.4 of 12.8 ms; seg01 verification-geometry SD 1.8%, lag-1 autocorrelation 0.854, 15% step about 70 s after launch; n* 108.7/171/427 at b = 0/5/10 (computed) | `example_couette/results_mscouple` | `mscouple` 2026-09-24, run on example inputs edited after `results_driver` (see Step 6 stage (e)) | Backed but stale: predates the current code (no `balance_pick` field). |
+| 2026-09-24 package runs of `mscouple/examples/couette` (a CPU fixed schedule and an automatic GPU run) | none | `mscouple` | No backing run; the results formerly quoted from these runs are withdrawn and must not be cited. |
+| Gate A product path, fixed schedule 7 -> 2 at cycle 10 (GPU): boundary verified (both checkpoints at cycle 10, timestep 100, manifests agree), 10 + 10 exchanges; contract-A phase and host stamps, with each peer's `t_exit` before `t_mpirun_exit`; a transition of 0.673 s (stop to first exchange 1.089 s, less the 0.415 s LAMMPS loop time of dpd's 10-exchange first chunk, `first_chunk_basis` "loop-time"; md's 0.451 s holds its wait for dpd), 1 node, local launch; 38-key monitor windows (contract-C calibration keys, `recv_mpi_ms_*`, `solver_by_host`) and per-host segment records | `results/gateA_fixed_gpu` | `mscouple` code of 2026-09-25 13:59-15:49, builds of 15:04 (`run-config.txt` lists the file times) | Backed (desktop mechanism test), verified by the final verifier; integration round 3 of 15:57, which replaces the round-2 run of 15:21. |
+| Gate A repair, fixed schedule 7 -> 2 at cycle 10 -> 5 at cycle 20 (GPU): the stop at 20 falls inside the first chunk of seg01 (resumed at 10, derived window 30), which now ends at the stop (100-step first run on both peers); both boundaries verified, 10 + 10 + 40 exchanges; transitions 0.679 s (loop-time basis) and 0.707 s (window basis) | `results/gateA_two_boundary_gpu` | `mscouple` code of 2026-09-25 15:48-15:49 (driver and manager repaired) | Backed (desktop mechanism test). The same command aborted before the repair ("overshot the requested stop cycle 20"), also with the pre-Gate-A package. Round 3 reproduced 0.68 and 0.71 s in scratch; the retained run was kept. |
+| Gate A product path, automatic loop (GPU): 7 -> 7 null relaunch, stop at cycle 102 (fresh cycle 60 + 2 x 20 + margin 2), thermo rows at step 1020 identical on both peers (`null_relaunch` passed); measured transition 0.749 s (stop to first exchange 1.725 s, less 30 x 32.54 ms of dpd's first window; the CPU peer's first window, 33.97 ms, would give 0.706 s) with `cost_source` "measured", `cost_key` [1, "local"]; hold at 7 for 261 decisions (pick 6 predicted 1.2-1.7% faster, below the 2% minimum; `balance_pick` 4; floor from the prior); 102 + 7898 = 8000 exchanges; 38-key windows; per-host solver time in the segment records; md busy 52%, dpd busy 98% | `results/gateA_auto_gpu` | `mscouple` code of 2026-09-25 13:59-15:49, builds of 15:04 | Backed (desktop only), verified by the final verifier; integration round 3 of 15:59-16:04, which replaces the round-2 run of 15:23. Not a Gate B result; its holds rest on the measured-versus-modelled gap (P0.2). Its decisions come from the pre-Gate-B controller (2% minimum improvement; 261 records, the first picking 6 at a predicted 1.6% improvement, "below the minimum; holding"); in Gate B step 2, before the repair rounds, the Gate B controller replayed on this telemetry held at 7 in all 262 consults. |
+| Gate B product path from an explicit -np 2 (GPU), repaired code: seg00 at 2 stationary at window 11, then the null relaunch with the stop at 262 agreed by both fixes (`stop_agreed` 262 in both manifests), thermo rows at step 2620 identical, transition 0.67 s; 2 -> 3 at seg01 window 12 ("predicted saving 28.9% (lower bound 28.0%)", b = 0 prior), stop 586 agreed; verified 43.14 -> 31.86 ms over matched windows [9, 9], change -26.1% (se 0.26%, bound 0.50%); floor fitted online from 2 and 3 ranks, b 4.69-4.95 ms (SE 0.20-0.24 ms); cycle excess over max(active) 0.06% at 2 ranks and 3.4-3.6% at 3, giving an imbalance scatter of 0.074 (se 0.019, model-form error included) calibrated at 3; a lazy wait (seg02 windows 12-16: "6 ranks would have saved 0.41 ... 0.55 s of the 0.68 s transition"), then 3 -> 6 at window 24 ("predicted saving 3.5% (lower bound 1.5%)", predicted cycle 30.67 ms), stop 1446 agreed; verified 31.65 -> 31.46 ms over [8, 8], change -0.6% (se 0.49%, bound 0.96%): not significantly faster, and a growth fails only when significantly slower, so it stands, and the 6-rank excess (1.48%) then capped the scatter at 0.047; at seg03 windows 25-26 the cycle stepped from 31.0-31.6 to 34.0-34.6 ms (the host-side step of the larger-count desktop runs: dpd `mui_work` 18.4 -> 20.7 ms, md solver 15.7 -> 17.6 ms); g1 fitted online (0.177 ms/rank from 2 boundary pairs); release 6 -> 3 at window 47 ("predicted saving 7.3% (lower bound 5.6%)"), stop 3065 agreed; verified 34.19 -> 32.20 ms, change -5.8% (se 0.19%), stands; then holds at 3 ("pick equals the current allocation") to the end; next window 23 -> 33 cycles from the predicted 30.7 ms; transitions 0.67, 0.68, 0.72 and 0.69 s; 262 + 324 + 860 + 1619 + 6935 = 10000 exchanges on both peers; measured cycle 42.93 / 43.16 ms at 2 ranks, 31.83 / 31.96 ms at 3, 31.45 ms at 6 before the step and 34.38 ms after; 39 records standing for 109 consults, 47.5 kB; manager CPU 0.39 s over 340 s, RSS 22.1 MB; a window-by-window replay of this telemetry through the current Controller gives the same 2 -> 3 -> 6 -> 3 path | `results/gateB_auto_gpu_from2` | `mscouple` repaired code (`controller.py` 2026-09-26 06:35, `manager.py` 02:19, `allocation.py` 01:33, `elastic.py` 01:27, `driver.py` 01:25; fix 2026-09-25 18:09), builds 18:10, nothing to rebuild (`run-config.txt` lists the file times); repair integration round 3, 2026-09-26 07:49-07:55 | Backed (desktop only), checked directly by the repair verifier; replaces the repair-round-2 run (archived), which took the same path (6 predicted 3.4% faster, measured -0.9%). No foreign load, 100 C package maximum. Three earlier attempts were set aside in scratch: one ran under another session's simulator batch (2 -> 4 -> 7; the growth to 7 measured +8.8% and was reverted to 4: evidence for the revert path only); two ran while the dpd host core was held at 4.5 GHz (dpd service 35.5-35.8 ms; 2 -> 3 verified -16.7% and -16.2%, then held at 3 on "predicted saving 1.2% at 6 ranks is within the noise"), decisions consistent with that state. The 3 -> 6 move is D4's overconfidence (P0.2). |
+| Gate B product path at the derived start 7 = ceiling (GPU), repaired code: seg00 stationary at window 11, then the null relaunch with the stop at 262 agreed by both fixes, thermo rows at step 2620 identical, transition 0.72 s; seg01: 61 consult lines, all hold; the 16 stationary ones say "pick equals the current allocation" (prior, balance point 4, one observed count): no growth past the ceiling, no release; the cycle stepped from 31.1-32.2 to 35.5-36.0 ms at seg01 windows 37-38 (host-side step: dpd `mui_work` 18.5 -> 21.8 ms), seg01 median 35.62 ms, md busy 49%, dpd 98%; the half test caught the step and consults re-armed; 262 + 9738 = 10000 exchanges on both peers; 12 records standing for 44 consults (the 17 holds after the last written record are not written), 8.1 kB; manager CPU 0.39 s over 355 s, RSS 22.0 MB | `results/gateB_auto_gpu` | as above; 2026-09-26 07:55-08:01 | Backed (desktop only), checked directly by the repair verifier; replaces the repair-round-2 run (archived). An earlier quiet attempt with the dpd host core at 4.5 GHz made the same decisions (scratch `auto_attempt1_run`). Design limit O1: 3 ranks ran at 31.8-32.2 ms in `gateB_auto_gpu_from2`, but one observed count predicts no release faster. |
+| Gate B fixed schedule 7 -> 2 -> 5 (GPU, `--boundaries 10,30 --ranks-at 10=2,30=5 --window 5`), repaired code: both stops agreed through the coupling (manifests `stop_request` = `stop_peer` = `stop_agreed` = 10 and 30); the stop at 30 falls inside seg01's first chunk, which ends there; transitions 0.704 s (loop-time basis) and 0.733 s; 10 + 20 + 70 = 100 exchanges on both peers; no controller and no null relaunch (developer schedule); both scheduled counts are grid candidates on this box, so nothing is snapped | `results/gateB_fixed_gpu` | as above; 2026-09-26 07:23 | Backed (desktop only, mechanism), checked directly by the repair verifier; replaces the repair-round-2 run (archived). Made while the dpd host core was held at 4.5 GHz; timings only set the windows. The G4 agreement on the Kokkos build in mean mode rests on the pre-repair scratch runs `kk_mean_fixed` and `auto_mean` (verifier row below); no C++ changed since. |
+| Gate B round-3 product runs, pre-repair code: from an explicit -np 2, the null relaunch (stop 282 agreed), 2 -> 3 predicted 29.5% (lower bound 27.0%, b = 0 prior), verified 43.29 -> 31.87 ms (-26.4%), floor b 4.75 ± 0.62 ms, then held at 3 on "predicted saving 0.0% at 4 ranks is within the noise" with a 3.19% cycle excess over max(active) at 3 ranks against 0.06% at 2 (the constant-gap defect, D4), 45 records, 47.1 kB; at the ceiling 7, held at 7 (null relaunch at 302, median 35.97 ms after a host-side step; 60 records, 46.1 kB); fixed schedule 7 -> 2 -> 5 with both stops agreed (transitions 0.666 and 0.698 s) | `../demo_archive/md_dpd_couette_results_2026-09-25/gateB_round3/` (`gateB_auto_gpu_from2`, `gateB_auto_gpu`, `gateB_fixed_gpu`) | `mscouple` code of 2026-09-25 18:09 to 2026-09-26 00:08, builds 18:10; integration round 3, 2026-09-26 00:09-00:22 | Archived 2026-09-26 03:06 (out of date: the code the repair changed); verified by the first final verifier. Cited for the pre-repair behaviour only (Status, P0.2 row). The repair's intermediate runs are in `gateB_repair1/` and `gateB_repair2/`. |
+| Gate A unit tests: 127 in `mscouple/tests` (among them manager-loop tests with a fake mpirun for a slow consult, a slow satellite acquisition, a status gap, an exhaustive no-read-past-stop sweep, fixed-schedule acquisition and a short grant; `plan_stop`; transition arithmetic; `--no-grow`; the dry run against the Manager; `processors` fitting and replay order; phase stamps; transition-cost precedence) and 3 in `md_dpd_couette/test_acceptance.py`; `py_compile` clean on `mscouple/*.py`, `mscouple/tests/*.py` and `md_dpd_couette/{plot,figures,report_page,acceptance}.py` | `mscouple/tests/`, `md_dpd_couette/test_acceptance.py` | `~/wenv/bin/python -m unittest discover -s mscouple/tests`; `~/wenv/bin/python -m unittest md_dpd_couette/test_acceptance.py`; run by integration round 3 and re-run by the verifier, 2026-09-25 | Pass (unit tests against fakes). |
+| Gate A desktop checks outside the retained runs: `md_dpd_couette/run.sh` CPU atom with `EQUIL_CYCLES`, CPU mean and atom with `PROFILES=no` and warmup, GPU velocity-and-force and force-only in atom and mean modes, GPU atom through `LAUNCHER=driver` (exchange counts as configured, dangerous builds 0, every new key present, `pair dpd/kk` on a `kokkos_device` list); `processors 2 * *` replayed 7 -> 3 under `-np auto` (fitted to `* * *`) and 4 -> 3 -> 6 under `-np 4` (issued unchanged at 4 and 6, fitted at 3); `--no-grow`; the E0 recipe (`--no-grow --boundaries 100000 -np 3`, CPU: one segment, no decisions, 20 exchanges); a CPU two-boundary schedule with non-aligned stops (7, 19; 7 + 12 + 11 exchanges; transitions 0.467 and 0.507 s); simulator scenario h3 with the final `plan_stop` (5 seeds, 0 crashes) | session scratch `scratchpad/gateA/integration-r3/` (`cpu_*`, `gpu_*`, `procs/run_auto`, `procs/run_np4`, `nogrow_gpu`) and `scratchpad/gateA/verifier/r3-independent/` (`e0_recipe`, `two_cpu`, `harness_mean`, `sim`), outside the repository | `run.sh`, `mscouple`, `mssim.py`, 2026-09-25 | Checked by integration round 3 and the verifier; not retained, so not a reference run. Copy a `processors` replay run into `results/` before citing P0.6a beyond this plan. |
+| Gate B unit tests: 368 in `mscouple/tests` since the repair (308 before it; by file controller 115, manager 118, driver 77, elastic 36, grid 15, monitor 7). Gate B (controller: 63, 126 and 252 ranks, revert of a revert, partial grant, b ≥ G, region bans and their expiry, stationarity, derived thresholds, the constant gap, lazy provisioning, between-segment noise, the accelerator slope, one-node growth, short non-stationary segments, a forced release below the ceiling, the accelerator-bound label; grid: LAMMPS's grids, pinned factors, swaps, candidates; driver: the collective stop against a fake and `LammpsStopTests` against the real fix on the CPU build, status geometry, the `processors` notice, a vanishing control file, `unfix`; manager: backoff, null-relaunch placement, candidates, declined-stop re-issue, job end, watchdog phases, retry and fallback, retention, continuation and locking, the reserved core; elastic: the blacklist). The repair added (controller, among them `RepairRoundThreeTests`): close counts pooled and a fit identified only on conditioning or the raw span, a close pair after a start snap falling back to the prior, a slow close count passing no conditioning test; the imbalance scatter, its error at both counts, its refutation and caps, no calibration from a large excess far from balance; one regret per move; the revert of an inconclusive growth; failed acquisitions not counted as measurements; a continuation recovering the holds left unwritten; the geometric record rate, also for a waiting verification. Manager: the pinned start (literal, `-var`, index variable, variable-valued with the late snap, explicit `-np`, no compatible count, continuation), `start_snap_due`, `wants_more_ranks`, the safety-boundary fold only when the snap target is predicted no slower, no snap at the ceiling, the consult keywords with and without a pool, measured against bound acquisition. Driver: the script scanner. Elastic: the acquisition bound. And 3 in `md_dpd_couette/test_acceptance.py`; `py_compile` clean on `mscouple/*.py` and `mscouple/tests/*.py` | `mscouple/tests/`, `md_dpd_couette/test_acceptance.py` | the Gate A commands; run by repair integration round 3 (368, 73 s) and re-run by the repair verifier, 2026-09-26 (308 in Gate B's integration round 3) | Pass (unit tests against fakes; `LammpsStopTests` run the real fix and are skipped without the CPU build; none was skipped in the repair runs). A mutation check (the old label criterion restored) fails the round-3 test. The repair verifier found the old tests it changed adapted to the new behaviour (per-move regret, the cost key, pooled close pairs), none weakened without a reason. |
+| Gate B desktop checks outside the retained runs (integration round 3, pre-repair code): the `run.sh` smoke suite of 12 cases (CPU atom with `EQUIL_CYCLES`, CPU mean and atom with `PROFILES=no`, CPU segments 2 -> 3, GPU velocity-and-force and force-only in atom and mean modes, GPU atom through `LAUNCHER=driver`, GPU segments 4 -> 2, the harness decider `controller.py --b-ms 6.9` over 3 x 200 cycles: 2 -> 4, then "telemetry not stationary" on the short segment, the documented requirement), all exit 0 and clean over 16 segment directories; a pinned `processors 2 * *` under `-np auto` (candidates 2, 4, 6; every substitution in `manager.log`; 7 moved to 6 at the first stationary hold after the null relaunch), under `-np 3` (kept, with a note) and in a fixed schedule (3 used as 2, 5 as 4; grids [2,1,3], [2,1,1], [2,1,2]); a declined stop (md declined 342, the manager re-issued 384, both agreed); watchdog and retry (a killed dpd driver, a stopped dpd driver, one of 7 md ranks killed, a failure right after 7 -> 3 retried at 7 with 3 recorded as failed); continuation (SIGTERM, then SIGKILL of everything, then completion from seg01 without repeating the null relaunch, then a finished run not reused); restart retention over four boundaries; the Kokkos + mean collective stop; the P0.9 dry run on the desktop and against a fake SLURM | session scratch `scratchpad/gateB/integration-r3/` (`cpu_*`, `gpu_*`, `procs_*`, `declined`, `wd_*`, `ex_cont`, `retention`, `kk_mean_fixed`, `dryrun_*`), outside the repository | `run.sh`, `mscouple`, 2026-09-26 | Checked by integration round 3, consistent with the verifier's own runs; not retained, so not a reference run. Copy a `processors` run and a continuation run into `results/` before citing them beyond this plan. |
+| Gate B repair desktop checks outside the retained runs (repair integration round 3, repaired code): a pinned `processors 2 * *` under `-np auto` (`manager.log`: "the derived 7 md ranks cannot keep the pinned processors factors 2 * * of in.md; starting at 6 ... (read from the script before launch)"; a `start` event with derived 7, ranks 6, source script; seg00 on a 2x1x3 grid; no substitution; candidates 2, 4, 6; null relaunch passed, then holds at 6), under `-np 3` (kept as asked; each segment logs "issued 'processors * * *' for 3 ranks in place of 'processors 2 * *' (Px 2 -> *)"), a variable-valued pin (`variable px equal 2`: unknown from the text, seg00 and seg01 at 7 with `*` substituted and logged, moved to 6 at the first stationary hold after the null relaunch) and a `-var` pin (read from the text, starts at 6, no substitution); an accelerator-bound start that is not a candidate (`comm_modify cutoff 6.0`: 7 = 1x1x7 excluded, candidates 1-6, md busy 49%, dpd 98%; no snap in two segments, every consult "pick equals the current allocation"); a live heavy-MD fixed schedule 4 \| 4 \| 5 replayed through the current Controller (the 4/5 pair pooled and "not identified", the prior proposes 5 -> 7 at a predicted 32-36%, lower bound 31.7-36.4%, until the horizon is too short; on round 2's `pair_fixed` telemetry the pre-round-3 controller stalls "within the noise (lower bound -1.808 ms)" where the current one proposes 5 -> 6, lower bound 5.8%); the harness `SEGMENT_DECIDER` command line (`controller.py`, rc 0, a valid count and a record); three from2 attempts and one start-at-7 attempt set aside for the machine state (`gateB_auto_gpu_from2` row); every run rc 0 with clean logs; both builds current and the md5 of the sources and libraries unchanged from 06:57 to the end | session scratch `scratchpad/gateB-repair/integration-r3/` (`procs_auto`, `procs_np3`, `late_auto`, `var_auto`, `nc_auto`, `pair_up` with `replay_*.txt`, `harness_decider`, `from2_attempt{1,2,3}_run`, `auto_attempt1_run`, `replay_from2_final.txt`, `unittest_*.txt`, `md5_*.txt`), outside the repository | `mscouple`, `run.sh`, 2026-09-26 06:58-08:01 | Checked by repair integration round 3 and consistent with the repair verifier's own checks; not retained, so not a reference run. Copy a pinned-`processors` run into `results/` before citing D2 beyond this plan. |
+| Gate B verifier's own checks (first final verifier, pre-repair code): the grid replica against real LAMMPS (`mpirun --oversubscribe` on the 100.56 x 100.56 x 51 box at n = 6, 12, 16, 18, 24, 30, and `processors 2 * *` on 20 x 20 x 40 at n = 4, 6: every grid matched, tie order included); a consult benchmark (10,800 one-window consults at n = 2000, n* about 3333, 2210 candidates: median 4.94 ms, p99 5.26 ms, maximum 12.8 ms, RSS 15.4-16.1 MB, largest record 1.46 kB, 15.7 MB of records); the floor-fit defect reproduced with the real Controller (counts 62 and 60: fit accepted with SE(b) 14.2 ms at a relative spread of 0.016, then "flat" after 3% drift); product runs `fixed_gpu` and `auto_mean`; a re-run of five simulator cells, which reproduced the simulator's numbers within 0.02 points | session scratch `scratchpad/gateB/verifier-r3/` (`bench/cost.py`, `bench/floor_near_g.py`, `sim/`), outside the repository | final verifier, 2026-09-26 | Checked; not retained. |
+| Gate B repair verifier's own checks: diffs against the pre-repair backup (`controller.py` about 1200 lines, `manager.py` about 400, `driver.py` +141, `elastic.py`, the `allocation.py` docstring, `README.md`, the tests; `launch.py`, `grid.py`, `monitor.py` and `src/` unchanged; no new argparse option, environment variable or Policy field; new constants stated as bounds); D1 reproduced with the real Controller (true CPU service 1470/n + 3 ms, G 13 ms, a 62-rank null pair, the manager's start-snap record, then 60, held 62, reachable 254, 64-slot nodes: the current code pools [60, 62] as unidentified, uses the prior and grows 60 -> 120 after 32-42 windows; 40 of 40 random trials grow, against 8 of 40 on the pre-repair code, which holds at 60 for 800 windows on "flat"); `script_processors` probes (literal, map, part, continuation line, comment, index variable, `-var`, equal-style variable, `if` branch, 2d, all pinned); `import mscouple.manager` and `driver` load neither lammps nor mpi4py; the retained runs' manifests, exchange counts and logs; single-seed simulator re-runs against the live repository (b3 heavy seed 0: 62 -> 72 -> 62, +1.08% against static at start; g heavy seed 0: +0.92% with no decision boundary; b1 heavy seeds 0-2; b1 heavy seed 3: 62 -> 121 -> 242 -> 182; a2 light seed 0: 442, +1.59% against use-all; h_slow_sat light seed 4); the pooled-spread case (60, 72, 80) | session scratch `scratchpad/gateB-repair/verifier-r3/` (`d1_repro.py`, `d1_current.txt`, `d1_before.txt`, `*.diff`, `pins/`, `sim/`, `ut_*.txt`), outside the repository | repair verifier, 2026-09-26 | Checked; not retained. |
+| Gate B simulator (round 3, pre-repair code): 1010 runs driving the real manager methods, the real Controller and `elastic.SlurmPool` on a fake SLURM against ground-truth cost models (64-core nodes, box 100.56 x 100.56 x 51, derived start 62, 2 h), with a 1.2%/3.6% cycle gap, 3% per-cycle imbalance scatter, mild drift, a 10% chance per peer of a 0-3 s control-file lag, and light (1 s + 0.02 s/rank) or heavy (10 s + 0.1 s/rank) transitions: a main matrix of 14 scenarios x 2 transition costs x 5 seeds, ablations (no safety boundaries, no lazy gate, constant gap, drift none/strong, static) and 30 elastic stress runs; noise of the wall-time metric 0.06% (70 static runs); results in the P0.2 row and the regime table | session scratch `scratchpad/gateB/sim-r3/` (`gbsim.py`, `run_gb.py`, `h_stress.py`, `main.json`, `nosafety.json`, `nolazy.json`, `nolazy_nosafety.json`, `constgap.json`, `drift.json`, `static.json`, `h_stress.json`, `log_*.txt`), outside the repository | simulator agent, 2026-09-26; repository md5 unchanged | Simulation, not a run; a regression harness, not validation. Not simulated: failures, the watchdog, retries, continuation, job end, the driver's chunking of uncoupled runs. |
+| Gate B simulator re-run after the repair: the round-3 matrix and seeds (above) driving the repaired manager methods and Controller (a snapshot md5-identical to the repository: `controller.py` 281d0be7, `manager.py` 172011c5, `driver.py` 9d097079), with the repair's glue (pins, the start-snap fold at safety boundaries, structural and controller columns, `ban_counts`); 1186 runs: main 140 (14 scenarios x light/heavy transitions x 5 seeds), no safety boundaries 140, static 70, drift none and strong 280, no lazy gate 140, neither 140, constant gap 40, elastic stress 30 plus 30 in detail, the pinned start 36 (the real `Manager.pinned_start` on a script text) and an ablation without the in-reservation pricing 140; no crash, controller error or transition to a banned count; static noise 0.056% at most. **Targets, literal (every boundary, the whole wall time): not met.** Median boundaries ≤ 4 in 3 of 34 rows; within about 1% of use-all in 5 of 12 monotone rows; static at start exceeded beyond noise by g (+0.12% light, +0.91% heavy) and b3 (+0.19%, +1.17%). **Targets on the controller's decisions alone (decision boundaries, loss beyond the null relaunch and safety boundaries): not met.** Decision boundaries 0-4 in every row and no banned transition (met); controller loss 1.46-1.65 points in the heavy a and e1-e4 rows, 3.72 in a2 heavy and 1.20 in a2 light; b3 0.47 (heavy) and 0.07 (light) points against static at start. The elastic criterion (growth while wall time falls, no crash) is met in all 40 elastic runs. Numbers in the P0.2 row | session scratch `scratchpad/gateB-repair/sim-r3/` (`gbsim.py`, `run_gb.py`, `h_stress.py`, `pin_check.py`, `main.json`, `nosafety.json`, `static.json`, `drift.json`, `nolazy.json`, `nolazy_nosafety.json`, `constgap.json`, `h_stress.json`, `h_detail.json`, `pin_check.json`, `abl_noHeld.json`, `table_final.json`, `analyze.py`, `final_table.py`, `log_*.txt`; the round-3 inputs in `r3/`), outside the repository | simulator agent, 2026-09-26; repository md5 unchanged before and after | Simulation, not a run; a regression harness, not validation: outside evidence for the decision rule. Its transition cost does not depend on the node count, so it cannot reward D7's node-aware pricing (E1). Under 24- to 28-way parallel load it is not fully deterministic (single-seed medians moved between runs; low-load reruns were identical). Not simulated: failures, the watchdog, retries, continuation, job end, the driver's chunking of uncoupled runs. |
+| Owner-decision round product path at the derived start 7 = ceiling (GPU), with `--safety-interval 120`: null relaunch at stop 222 (thermo rows at step 2220 identical, transition 0.77 s); every stationary consult at 7 named probe 5 ("a safety boundary may probe 5 ranks, predicted no slower"); the first safety boundary (16:36:25, held 2 min) relaunched 7 -> 5 with a `probe` record (segment 1, release, source manager) and no verification of it; accelerator pair 7 -> 5 over matched windows -6.4% (36.32 -> 34.0 ms), g1 1.16 ms/rank (se 0.33) accepted from one boundary pair and `separated`; then "predicted saving 3.3-3.4% at 4 ranks is within the noise" (lower bound -3.8 to -0.12 ms; the between-segment variance, dof 2, carries the 7-rank host-side step as drift) and at the end "does not exceed the transition cost"; a second safety boundary at the same count (relaunch pair -3.2%); median cycle at 7 33.4 ms before the step and 37.1 ms after, at 5 34.6-35.9 ms; 222 + 3412 + 3431 + 2935 = 10000 exchanges on both peers; transitions 0.77, 0.73, 0.75 s; 22 records, 23.5 kB | `results/gateB1008_auto_gpu` | `mscouple` code of 2026-10-08 (`controller.py` 16:19, md5 30f73e13; `manager.py` 15:55, ae8fbde9; `launch.py` 15:47, 59d2647e; the rest unchanged), builds of 2026-09-25 18:10 (no C++ change); 2026-10-08 16:34-16:40 | Backed (desktop only, mechanism and decision test). No foreign load; package at 100 C. |
+| Owner-decision round product path from an explicit -np 2 (GPU), default safety interval: null relaunch at stop 222 (thermo rows identical, transition 0.69 s); 2 -> 4 at the first stationary consult after it ("predicted saving 27.8% (lower bound 20.1%)", b = 0 prior; 4 not measured, so no lazy wait), stop 477; verified 44.12 -> 32.40 ms over matched windows [8, 8], change -26.6% (se 2.8%, bound 5.5%), stands; accelerator pair -0.4% (g1 not accepted), floor fitted online from 2 and 4, imbalance scatter used; then held at 4 to the end on "predicted saving 1.2-1.4% at 7 ranks is within the noise"; median cycle at 4 34.55 / 34.86 ms (first / second half, after the 4-rank host-side step); 222 + 255 + 9523 = 10000 exchanges; transitions 0.69, 0.71 s; 18 records, 19.1 kB | `results/gateB1008_auto_gpu_from2` | as above; 2026-10-08 16:40-16:46 | Backed (desktop only). Ended at 4, where `gateB_auto_gpu_from2` (2026-09-26 code: 2 -> 3 after a lazy wait, then 3 -> 6 -> 3) ended at 3 at 31.8-32.2 ms: the first pick differed between two counts the one-count prior predicts within a few tenths of a millisecond, and the 4-rank step comes after the boundary's matched windows. Not a reference for the desktop optimum. No foreign load; package at 100 C. |
+| Owner-decision round product path at the derived start 7 on the fixed code, with `--safety-interval 120`: "safety boundaries every 120 s (developer option --safety-interval)" logged and `safety_s` 120 in run.json's job entry; null relaunch at stop 242; probe 7 -> 5 at the first safety boundary ("the count held 120 s (interval 120 s); stop at cycle 3764"), not verified; accelerator pair -10.7%, g1 1.90 ms/rank (se 0.21) accepted and conditioned, so `separated` and the floor lifted: "predicted saving 5.7-6.0% at 4 ranks is within the noise" through segment 2; after the second relaunch pair se 0.49, not separated, the floor applied, 0.4-2.5% predicted (corrected 2026-10-09 from the records; first written as se 0.49 throughout and the floor kept); median cycle at 7 31.36 ms, 32.09 then 36.37 ms across the host-side step, at 5 33.50 and 33.46 ms; 242 + 3522 + 3614 + 2622 = 10000 exchanges; 23 records | `results/gateB1008_auto_gpu_fix` | `mscouple` after the review's fixes (`controller.py` c736913e, `manager.py` 494ec926, `launch.py` a785de97, 2026-10-08 17:43), builds of 2026-09-25; 2026-10-08 19:01-19:07 | Backed (desktop only). Supersedes `results/gateB1008_auto_gpu` (v3 code) as the probe's desktop evidence; no foreign load; package at 100 C. |
+| Owner-decision round product path from an explicit -np 2 on the fixed code: null relaunch at stop 222; 2 -> 4 at the first stationary consult after it ("predicted saving 28.4% (lower bound 21.7%)"; the record carries `lazy_waived`), verified -27.2% (se 1.8%), then held at 4 on "predicted saving 1.4% at 7 ranks is within the noise"; median cycle at 4 33.06 ms; 222 + 301 + 9477 = 10000 exchanges; 18 records | `results/gateB1008_auto_gpu_from2_fix` | as the row above; 2026-10-08 19:09-19:14 | Backed (desktop only); the same path as `results/gateB1008_auto_gpu_from2` (v3 code). |
+| Adversarial review of the 2026-10-08 change: six dimension finders (lazy gate, probe in controller and manager, accelerator floor, safety option and launch, tests and docs) over the diff against the 2026-09-26 backup, three refutation lenses per finding (code tracing, reproduction, design intent), 24 findings, all upheld and reproduced (severities after verification: 1 medium, 23 low); the completeness critic was stopped unfinished at a usage limit | session workflow `wf_d761dfa0-8d6` (journal in the session directory, outside the repository) | review workflow, 2026-10-08 | Checked; fixes in the code (Status 2026-10-08). |
+| Owner-decision round unit tests, 2026-10-08: 384 in `mscouple/tests` after the review's fixes (378 with v3; 368 before the round; controller 125, manager 124): `ProbeTests` in both files (the probe proposal and each exclusion alone, a close pair that does not exclude it, a probe measured and not verified, the manager's `probe_target`, `fold_probe` on the latest successful result only, the probe replacing an unpinned start snap and a pinned start snapping first, `--safety-interval` parsing, validation, exposure bound, verification wait, log line and run.json), `ReviewRoundTests` (the accelerator line held one identification step below the counts measured, `separated` only for conditioned pairs, the tie to a measured count, `lazy_waived`/`lazy_pick`, the command line naming no probe), a change inside the slots held not waiting for a gated one beyond them, the regret-side rule on a second consult; the lazy-gate tests now run beyond the slots held through a measured boundary onto a second node; and 3 in `md_dpd_couette/test_acceptance.py` | `mscouple/tests/` | `~/wenv/bin/python -m unittest discover -s mscouple/tests`, 2026-10-08 | Pass (unit tests against fakes; `LammpsStopTests` ran against the CPU build). |
+| Owner-decision round simulator, 2026-10-08: the Gate B simulator of 2026-09-26 (same harness, matrix and seeds) driving the changed manager and Controller, with the probe folded into the safety-boundary branch as `Manager._run` does and four scenarios added (one 64-core node, ceiling and derived start 62: i, A = 200 ms·rank, b = 3, G = 10 + 0.08 n; i2, G = 10 + 0.03 n; i3, G = 13; i4, A = 1470, G = 13); main matrix 180 runs per variant (v1 point estimate, v2 lazy gate beyond the slots held only, v3 implemented), drift none and strong 360, no safety boundaries 180, constant gap 50, elastic stress 30, pinned start 36, and the pre-change code on the i rows 40; no crash or controller error; results in Status 2026-10-08 | `review-state-2026-09-25/sim-2026-10-08/` (outside the repository: `gbsim.py`, `run_gb.py`, `scenarios.py`, `compare_v3.py`, `out/*.json`, `out/log_*.txt`, `out/compare_v3.txt`, `snap-new/` the code simulated, md5 in `out/snap_new_md5.txt`; the pre-change results in `base/`) | simulator, 2026-10-08 | Simulation, not a run; a regression harness, not validation. v1 and v2 code states are described, not kept (only v3 is in `snap-new/`). Not simulated: failures, the watchdog, retries, continuation, job end, uncoupled chunks. After the review the fixed code was re-run as v4 (main 190 runs with the knee scenario i5 added, drift none and strong 380, no safety 190, constant gap 50, elastic stress 30, pinned start 36, the pre-change code on i5 30); its code is `snap-fix/` (md5 in `out/snap_fix_md5.txt`, identical to the repository's on 2026-10-08), results in `out/v4_*.json`. |
+| Second review of the 2026-10-08 change and its fixes: a finder per first-review fix, then the completeness pass the first review had not finished, refutation lenses per finding (102 agents); 32 findings upheld, none refuted (6 medium, 26 low) | session workflow `wf_13b8df35-16a` (its findings in `review-state-2026-09-25/review2-2026-10-08/review2.json`, outside the repository) | review workflow, 2026-10-08/09 | Checked; fixes in the code (Status 2026-10-09). |
+| v5 unit tests, 2026-10-09: 396 in `mscouple/tests` (384 before; controller 131, manager 130, driver 77, elastic 36, grid 15, monitor 7): `ReviewTwoTests` (controller, 6), `ReviewTwoManagerTests` (manager, 5) and a manager test of a `probe_return` launched off the grid; three checked to fail with their fix reverted (the retry's safety clock, the start-snap fold's freshness, the off-grid launch); 3 in `md_dpd_couette/test_acceptance.py`; `py_compile` clean | `mscouple/tests/` | `~/wenv/bin/python -m unittest discover -s mscouple/tests`, 2026-10-09 | Pass (unit tests against fakes). |
+| v5 simulator, 2026-10-09: the 2026-10-08 harness with a fixed 3 ms consult charge (`GBSIM_CONSULT_S`; an isolated re-run matched the matrix in 15 of 15 runs) and the manager's `probe_return` exception; v3 main 190; v4 and v5 each main 190, drift none and strong 380, no safety boundaries 190, constant gap 50, elastic stress 30, pinned start 36; also v5 with the real-time charge after the `probe_return` mark (the matrix before the mark, which showed 62 snapped to 60, was overwritten; its traced seed is kept in `runs-kept/v5-before-mark_g_small_system_1_light_mild/`, and the h_c_gpu and c2 light traces the Status cites in `runs-kept/`); no crash or controller error | `review-state-2026-09-25/sim-2026-10-08/` (`run_det.sh`, `run_v5.sh`, `compare_v5d.py`, `out/v3d_*`, `out/v4d_*`, `out/v5d_*`, `out/v5_*`, `out/compare_v5d.txt`; `snap-v5/` the code, md5 in `out/snap_v5_md5.txt`; the repository's `controller.py` differed from it only by a docstring rewrap until the v6 changes of 2026-10-09) | simulator, 2026-10-09 | Simulation, not a run; a regression harness, not validation. Not simulated: failures, retries, continuation, job end. |
+| v5 product path at the derived start 7 = ceiling (GPU), with `--safety-interval 120`: the v5 start log line; null relaunch at stop 222 (thermo rows identical, transition 0.75 s); probe 7 -> 5 at the first safety boundary (00:35:25, held 120 s), not verified; g1 2.22 ms/rank (se 0.24) accepted from one boundary pair and separated; 4 predicted 6.6-7.1% faster, inside the noise until a regime change inside the segment added a degree of freedom to the drift estimate (quantile 4.10 -> 3.16), then "change 5 -> 4: predicted saving 6.6% (lower bound 0.7%), gain 0.78 s over 3404 exchanges exceeds the transition cost 0.75 s" (`lazy_waived`), verified 34.17 -> 33.23 ms over matched windows [8, 8] (-2.75%, se 1.26%); held at 4 to the end; median cycle 32.23 ms at 7 (36.14 ms after its step), 33.82 ms at 5, 33.54 ms at 4; 222 + 3490 + 2942 + 3346 = 10000 exchanges on both peers; 24 records | `results/gateB1009_auto_gpu_v5` | `python -m mscouple` as in its `run-config.txt`; 2026-10-09 00:33-00:39 | Backed (desktop only, mechanism and decision); the v4 run with the same command stayed at 5 (the drift sample; `run-config.txt`). |
+| v6 unit tests, 2026-10-09: 406 in `mscouple/tests` after the check of v6 (402 before it, 396 before v6; controller 140, manager 131, driver 77, elastic 36, grid 15, monitor 7): `ReviewThreeTests` (9), `ReviewThreeManagerTests` (1), three log-wording assertions made exact, a vacuous assertion removed; 4 in `md_dpd_couette/test_acceptance.py` (`LoopSummaryTests` added); sixteen mutants that each revert one v6 fix or guard fail their test | `mscouple/tests/`, `md_dpd_couette/test_acceptance.py` | `~/wenv/bin/python -m unittest discover -s mscouple/tests`, 2026-10-09; mutants in session scratch | Pass (unit tests against fakes). |
+| Final review of v5: finders for the code, its tests, the documents and the numbers, two refutation lenses per finding, a completeness critic (83 agents); 38 of 39 findings upheld (8 medium, 30 low), one more from the critic (medium) | session workflow `wf_30f2e028-6d8` (its result in `review-state-2026-09-25/review3-2026-10-09/result.json`, outside the repository) | review workflow, 2026-10-09 | Checked; fixes in the code (Status 2026-10-09). |
+| Check of v6: finders for the v6 code and tests and for the documents and their numbers, two refutation lenses per finding (32 agents); 15 findings upheld, none refuted (5 medium, 10 low) | session workflow `wf_4bddeb14-51a` (its result in `review-state-2026-09-25/review4-2026-10-09/result.json`, outside the repository) | review workflow, 2026-10-09 | Checked; fixes in the code (Status 2026-10-09). |
+| v6 simulator, 2026-10-09: the fixed-charge matrix (`run_det.sh`) on the v6 code before (`snap-v6/`) and after (`snap-v6b/`) the check of v6: main 190, drift none and strong 380, no safety boundaries 190, constant gap 50, elastic stress 30, pinned start 36 each; against v5 every run equal in final count, decision boundaries, boundaries, wall time and consults; `decisions.jsonl` smaller in the 210 matrix runs that name a probe and larger in none (142.0 -> 121.7 MB before the check, 123.7 MB after it, which writes a hold naming a probe after any record that named none) | `review-state-2026-09-25/sim-2026-10-08/` (`out/v6d_*`, `out/v6bd_*`, `compare_v6b.py`; md5 in `out/snap_v6_md5.txt` and `out/snap_v6b_md5.txt`; the repository's code is identical to `snap-v6b/`, its README edited after the runs) | simulator, 2026-10-09 | Simulation, not a run. No failures are simulated, so `forget_segment` and the retry paths rest on their unit tests. |
+| Satellite acquisition, launch and release | `mscouple/tests/test_elastic.py` | unit tests against a fake SLURM | Unit tests only; never run on a cluster. |
+| Regime map in simulation (Plan, "Where malleability pays") | `review-state-2026-09-25/` (outside the repository) for the pre-Gate-B column; `scratchpad/gateB/sim-r3/` for the Gate B column; `scratchpad/gateB-repair/sim-r3/` for the post-repair values under the table | emulator driving the real controller (the Gate B simulator also drives the real manager methods) | Simulation, not a run; a regression harness, not validation. The two harnesses differ in fidelity (the Gate B one adds the cycle gap, drift, control-file lag and safety boundaries). |
+| Long physical Couette reference (no reallocation) | `results/couette_long` | `run.sh`, 2026-07-31 | Backed; physics only. |
+| Figures and HTML page | `results/figures` (5 SVGs and `report.html`) | `figures.py`, `report_page.py`, repaired in Gate B (runs found from `segments.jsonl`; applied changes counted from segment records and controller proposals from `decisions.jsonl` after the null relaunch, per run; each acceptance criterion with its own verdict; a figure without data is skipped); regenerated 2026-09-26 00:37 | Stale since the Gate B repair: drawn from the round-3 `gateB_*` runs, now archived (`gateB_round3/`), and not regenerated from the repaired runs now in `results/`. `figures.py` (changed 2026-09-26 06:16) sums each record's `consults` field, but holds skipped at a run's end are never written, so its consult counts stay low (P0.3). The recorded acceptance verdicts rest on the deleted 8-seed ensemble and cannot be re-evaluated, which the page states. The pre-Gate-B `figures` directory was archived 2026-09-25. |
+
+## Bounds on the payoff
+
+### Desktop testbed
+
+From `md_dpd_couette/results/autotune_verify_20260805` (2026-08-05,
+development workstation, one GPU rank). Milliseconds per exchange; active
+service is coupled loop time minus MUI barrier wait.
+
+| MD ranks | coupled median | CPU active | accelerator active |
+| ---: | ---: | ---: | ---: |
+| 1 | 76.9 | 76.7 | 27.4 |
+| 2 | 42.1 | 42.1 | 27.2 |
+| 3 | 29.6 | 29.4 | 27.1 |
+| 4 | 28.6 (min 27.3) | 24.5 | 28.2 |
+| 5 | 27.6 | 20.1 | 27.3 |
+| 8 | 41.6 | 12.6 | 41.0 |
+
+The optimum is 4-5 ranks: 5 has the lower median (27.60 against 28.60 ms),
+4 the lower minimum (27.28 ms). The accelerator peer's ~27 ms is about
+2.7 ms of DPD pair work and the rest host service, of which MUI fetch alone
+is 15.3 ms. At 8 ranks the accelerator's cycle inflates to 41 ms because CPU
+ranks plus the accelerator host rank oversubscribe the performance cores, a
+property of this workstation, not of the coupling. These are harness-path
+numbers; the product path's accelerator floor is about 31 ms (P1.7).
+
+Consequences on the desktop:
+
+- At the balance point a rank change cannot take the coupled cycle below the
+  accelerator's host-service floor; headroom is zero once converged.
+- Removing or parallelizing the host service has roughly a 2x ceiling;
+  overlapping it with device work hides at most the 2.7 ms of device time
+  (Step 4, P2).
+- Steady Couette and Poiseuille runs have no load change, so after
+  convergence the controller should hold and idle.
+
+### Where malleability pays (simulation)
+
+The emulator runs the real controller with the manager's arguments against
+ground-truth cost models: 64-core nodes, start at 63 ranks, 2 h horizon,
+5 seeds, medians. Wall time relative to the best static allocation. The
+pre-Gate-B column is the review's emulator. The Gate B column is the
+round-3 simulator (derived start 62, 1.2%/3.6% cycle gap, mild drift,
+control-file lag, P0.5's safety boundaries; light 1 s + 0.02 s/rank, heavy
+10 s + 0.1 s/rank transitions), so the two columns are not strictly
+comparable.
+
+| Regime | Pre-Gate-B controller | Gate B controller, light / heavy transitions | Static at start (63) | Use-all | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| Monotone scaling, constant G (a, a2, e1-e4) | +3.3 to +8.9% (a2: 34 boundaries) | +0.53 to +0.63% (a2 +1.53%) / +2.27 to +2.42% (a2 +4.11%); 5-7 boundaries | +100 to +149% | +0.00% | Use-all optimal; the controller can only lose. |
+| Same, 10 s + 0.1 s/rank transitions (a, a2) | +5.1%, +26.0% | a +2.35%, a2 +4.11% (heavy column above) | as above | +0.00% | Loss grows with the boundary count. |
+| Past rollover (b3, optimum 55) | +0.98% | +0.53% / +1.74% (against static at start -0.00% / +1.20%; every seed explores 62 -> 72-80 and reverts) | +0.73% | +112.4% | Gain comes from the start count. |
+| Balance below the first node's share (g) | +0.03% | +0.16% / +1.11% (the null relaunch, the start snap 62 -> 60, safety boundaries; the controller holds) | +0.00% | +0.00% | No gain from reallocation. |
+| Rollover inside the ceiling (b1 / b2) | +2.85% / +4.90% | b1 +0.77% / +2.88% (one heavy seed +7.25%); b2 +1.38% / +3.55% (beats use-all light, loses heavy) | +46.3% / +61.2% | +6.79% / +2.79% | b1 a genuine win; b2 loses to use-all (with the Gate B controller only under heavy transitions). |
+| Accelerator cost grows with n (c / c2) | +3.04% / +0.18% | c +0.40% / +2.06%; c2 +0.54% / +2.07% | +44.8% / +85.3% | +67.1% / +24.2% | Win, but optimistic: the simulator books g1 as visible active service, and the desktop shows g1 near 0 up to 6 ranks. |
+| Decomposition and node penalties (d) | +2.75% | +0.88% / +2.56% (one heavy seed +5.83%: onto a 4th node) | +97.6% | +3.56% | Marginal win (0.8 points). |
+| Elastic, job holds only the GPU node (h, as coded) | crashes at first growth | +0.56% / +2.36% (62 -> 126 -> 190, one node per step; no crash in 30 runs) | +102.6% (4.05 h, 4.05 node-h) | n/a | Broken as coded before Gate A (C1); the Gate B code grows one node per step and holds past balance. |
+| Elastic, stale-cycle bug fixed (h2) | +3.54%, 6.20 node-h | n/a (h above is the Gate B elastic case); slow satellites: worst seed +34.4% / +36.5% (floor-fit defect) | +102.6%, 4.05 node-h | n/a | 1.96x faster than one node; worse than a correctly sized static 3-node job (+0.00%, 2.00 h, 6.00 node-h) on both counts. |
+
+After the Gate B repair (2026-09-26) the same simulator matrix gives, light
+/ heavy transitions against use-all: a +0.66 / +2.45%, e1-e4 +0.54 to
++0.62 / +2.41 to +2.54%, a2 +1.63 / +4.67%; b3 against static at start
++0.19 / +1.17% (each seed still explores 62 -> 72 and reverts); g +0.12 /
++0.91% against static at start, all structural (no start snap); against the
+best static run b1 +0.78 / +3.31%, b2 +1.84 / +3.83%, c +0.41 / +2.12%, c2
++0.51 / +2.21%, d +0.84 / +2.80%, h +0.84 / +2.73% (the slow-satellite
+worst seed +10.6 / +12.5% instead of +34.4 / +36.5%); median boundaries
+4-7. The monotone and h rows are slightly worse than in the table,
+because the repair prices boundaries onto more nodes conservatively (P0.2
+and P1.1 rows; evidence register).
+
+In the pre-Gate-B controller the 2% pick tolerance is a large share of the
+monotone-regime loss: with no per-cycle jitter the controller still ends
++2.7%, and its final count alone costs +2.2%. Gate B removed it (tolerance
+0); its heavy-transition loss in the monotone cases is the null relaunch,
+safety boundaries, the growth steps and the lazy wait (P0.2 row). Growing 63 -> 127 in the example breaks even after about
+2,650-3,090 cycles (1-1.5 min) even at a 30 s transition, so the cost of one
+transition barely matters over hours; the number of boundaries and reverts
+does; in the Gate B simulator the safety boundaries alone add 1-3
+boundaries per 2 h run. Two simulations remain to run: c/c2 with g1 hidden
+in the barrier, as the real fix books it, and a start-policy study.
+
+Open evidence items: the cause of the 15% step in
+`example_couette/results_mscouple/seg01` (a PL2 -> PL1 power-limit change is
+a hypothesis); whether the E0 workload is host-service dominated
+(`example_couette` is not: 2.4 of 12.8 ms); the simulator's unclosed
+fidelity gaps (the review's emulator lacked the 1.2%/3.6% cycle gap, load
+drift and heavy transitions, which the Gate B simulator adds; neither books
+g1 inside the barrier or models failures, the watchdog or continuation),
+so real boundary and revert counts may be higher than the table shows; the cause of the 14% product-path gap
+(P1.7).
+
+## Prior art and what it leaves open
+
+Citations and overlap levels are those of the verified review (strong:
+pre-empts the element or a core part of it; partial: covers part or a
+generic form; weak: context).
+
+| Work | Already covers | Leaves open / overlap |
+| --- | --- | --- |
+| Ko, Kim, Kim, Thota, Jha, "Efficient Runtime Environment for Coupled Multi-physics Simulations: Dynamic Resource Allocation and Load-Balancing," CCGrid 2010, https://doi.org/10.1109/CCGRID.2010.107 | Hybrid CFD-MD Couette run in 5-25 launch/relaunch stages from checkpoints; re-splits a fixed total as P_CFD = W_CFD/(W_CFD+W_MD)·P_TOT from measured time between exchanges (32/32 -> 12/52, loop 153 -> 107 s, ~13 s per stage); grew through a second pilot job. | Strong for N1's mechanism, N2's equal-time rule (weak for the cost and horizon terms) and N5. Two-sided, CPU only; no floor, no transition-cost test, no continuity check. |
+| Malleable Model Coupling Toolkit (Kim, Larson, Chiu, 2011-2012) | Runtime PE reallocation across coupled components; donor-to-recipient manager; spline prediction of component times. | Strong for generic runtime reallocation. Assumes every component is resizable; deterministic components; no physics acceptance. |
+| Kim, Larson, Chiu, "Automatic Performance Prediction for Load-Balancing Coupled Models," CCGrid 2013, https://doi.org/10.1109/CCGrid.2013.72 | Automatically generated predictors for run-time balancing of coupled models. | Partial; weakens "online model, no offline probes". |
+| Wang, Dorier, Subedi, Davis, Parashar, "Adaptive elasticity policies for staging-based in situ visualization," FGCS 142:75-89, 2023, https://doi.org/10.1016/j.future.2022.12.010 | One-sided resizing of a staging component; online least-squares fit y = a·x^b after two rescalings, stepping by 1 before; rescale only if O < N x W; fixed-total variant max(Tc',Tp')+O < max(Tc,Tp). | Strong for N2's gate and online fit. O is set manually (adaptive O named as future work); point estimate, no LCB, no revert, no floor; one-way CPU consumer. |
+| DMRv2 / DMR@Jobs: Sandås, Iserte, Houzeaux, Peña, "Seamless Execution of Malleable Applications in Controlled and Production HPC Environments," arXiv:2606.13266, 2026, https://arxiv.org/abs/2606.13266 | `elastic.py`'s design in production on Leonardo and MareNostrum 5 under vanilla Slurm: expander jobs sized to the parent's remaining wallclock, application runs while the request is pending, SSH bootstrap, cancel-to-shrink. | Strong for N5. Adopt its pending-request semantics (P0.1c) or reuse it. |
+| DMR/DMRlib; malleable GROMACS (arXiv 2605.14655, 2026, https://arxiv.org/abs/2605.14655); LAMMPS resizing | Changing MD process count at runtime under Slurm with the code's native checkpoint/restart; malleable GROMACS grows through DMR@Jobs. | Two coupled peers with a jointly consistent state; MUI epoch and cycle origin. |
+| POP-ECT: Baker et al., "Evaluating statistical consistency in the ocean model component of CESM (pyCECT v2.0)," GMD 9:2391-2406, 2016, https://gmd.copernicus.org/articles/9/2391/2016/ | Per-grid-point Z-score against an ensemble (tolZ = 3.0), passing rate and RMSZ, across 48-384 core layouts; `acceptance.py`'s outlier count and z_rms are this statistic. | Strong for N3's statistic. Offline and whole-run. |
+| ECT family: Baker et al., GMD 8:2829, 2015, https://gmd.copernicus.org/articles/8/2829/2015/; Milroy et al., GMD 11:697, 2018, https://gmd.copernicus.org/articles/11/697/2018/; Price-Broncucia et al., GMD 18:2349, 2025, https://gmd.copernicus.org/articles/18/2349/2025/; Keller et al., GMD 18:10221, 2025, https://gmd.copernicus.org/articles/18/10221/2025/ | Statistical acceptance of non-bitwise runs; short windows suffice; PCA decorrelation; failure rules over several runs (Keller: 20 members resolve ~0.35 SD at ~9% combined false-positive rate). | Partial. Method for the P1.5 fixes. |
+| Kalavri et al., "Three steps is all you need," OSDI 2018 (DS2), https://www.usenix.org/conference/osdi18/presentation/kalavri | Useful time excluding input/output waits (= active service); one-shot inversion to optimal per-operator parallelism, "at most three steps"; savepoint-halt-redeploy rescaling; warm-up suppression after a change. | Strong-partial for N2 by one reader. **Single-source, pending a second reader.** |
+| Qiao et al., Pollux, OSDI 2021, https://www.usenix.org/conference/osdi21/presentation/qiao | Online per-job throughput model with priors; checkpoint-restart re-allocation (15-120 s) penalized through an estimated delay. | Partial for N2 by one reader. **Single-source, pending a second reader.** |
+| Jin et al., SC13, https://doi.org/10.1145/2503210.2503301 | Minimizes analysis resources M subject to T_sim(N)+T_send = T_intransit(M)+T_recv, online at every step; free actuation. | Partial (N1, N2). |
+| DYFLOW (Singhal et al., ICPP Workshops 2021), https://doi.org/10.1145/3458744.3474037 | ADDCPU/RMCPU by stop/restart, dependent tasks restarted; an in situ analysis grew 20 -> 40 -> 60 processes at 36-107 s per reconfiguration. | Partial; strong for the generic mechanism. User-written XML thresholds; only analysis tasks resized. |
+| Sudarsan & Ribbens, ReSHAPE, ICPP 2007, https://arxiv.org/abs/cs/0703137 | Expands while the last expansion helped, shrinks back when it did not; profiles per-size iteration and redistribution times online. | Partial; pre-empts revert-on-failed-transition and online reconfiguration cost. |
+| Almaaitah, Singh, Özden, Carretero, J. Supercomput. 80, 2024, https://doi.org/10.1007/s11227-023-05882-0 | Scalability model, overhead model, remaining-time feasibility test. | Partial (N2). |
+| Iserte et al., ParEfficiency, Euro-Par 2024 Workshops, https://doi.org/10.1007/978-3-031-90200-0_24; FGCS 178:108305, 2026 (arXiv:2604.26576, https://arxiv.org/abs/2604.26576) | Efficiency thresholds plus an inhibitor driven by a measured table of reconfiguration times. | Partial (N2); hard-coded constants like mscouple's 3x and 2%. Baseline for E2. |
+| Klocke et al., "Computing the Full Earth System at 1km Resolution," SC '25, https://doi.org/10.1145/3712285.3771789; Bishnoi et al., ICON on modular supercomputing, GMD 17:261-273, 2024, https://doi.org/10.5194/gmd-17-261-2024 | Static CPU-against-GPU sizing of coupled components; SC '25 observes that over-resourcing the CPU ocean slows the GPU atmosphere through a shared GH200 power budget. | Partial (N1). Static; pre-empts "first to observe allocation-dependent fixed-peer cost" in general, not the MUI-service mechanism. |
+| BSC DLB trio: Houzeaux et al., "Dynamic load balance applied to particle transport in fluids," IJCFD 30(6):408-418, 2016, https://doi.org/10.1080/10618562.2016.1227070 (partial-weak: DLB thread lending in fluid-particle coupling); Houzeaux et al., "Parallel Multiphysics Coupling: Algorithmic and Computational Performances," IJCFD 34(7-8):486-507, 2020, https://doi.org/10.1080/10618562.2020.1783440 (partial: node overloading plus a DLB barrier); Houzeaux et al., PASC '24, https://doi.org/10.1145/3659914.3659930 | "How to distribute the cores among the coupled codes," answered by oversubscription plus a non-spinning DLB barrier (~2x); CPU, within a node. | Partial. Rival answer and required baseline. |
+| Houzeaux et al., Computers & Fluids 245:105577, 2022, https://doi.org/10.1016/j.compfluid.2022.105577 | Elastic Alya by checkpoint/restart under vanilla Slurm, decided automatically from communication efficiency. | Partial (N4, N5). |
+| LUCIA (Maisonnave & Caubel 2014, https://cerfacs.fr/wp-content/uploads/2018/10/GLOBC_TR_Maisonnave_lucia_arnaud_2014.pdf; Maisonnave et al. 2020, https://cnrs.hal.science/hal-04738464); MUSCLE3, ICCS 2020, https://doi.org/10.1007/978-3-030-50433-5_33 | Compute/wait decomposition per coupling event (active service = cycle - barrier), offline. | Partial (N2's metric). |
+| Acosta, Palomas, Tourigny, "Balancing EC-Earth3 ... by Minimizing the Coupling Cost," Earth and Space Science 10, 2023, https://doi.org/10.1029/2023EA002912 | Allocation metrics that include coupling cost and waiting. | Partial; relevant to any "allocation-dependent coupling cost" wording. |
+| Totounferoush et al. (IPDPSW 2019; J. Comput. Sci. 2021) | Regression model of each solver's time vs cores and an optimization for the core split, offline. | The offline mode of `autotune.py`. Nothing left to claim. |
+| EC-Earth automatic load balancing (GMD 2025) | Offline core split for coupled Earth-system models. | Same as above. |
+| Zhu, Chang, Xu, Ge, "A dynamic load balancing algorithm for CFD-DEM simulation with CPU-GPU heterogeneous computing," Powder Technol. 428:118782, 2023, https://doi.org/10.1016/j.powtec.2023.118782 | Per title and abstract (full text unread): dynamic load balancing in a CPU-CFD/GPU-DEM code up to ~300 M particles. | None for rank reallocation; falsifies "no load balancing study of a CPU/GPU coupled particle simulation". |
+| MaMiCo: Das Sharma et al., ICCS 2025, https://doi.org/10.1007/978-3-031-97632-2_17; SSRN 5869934 (Dec 2025), published as "Static load balanced molecular-continuum flow simulation ...," J. Comput. Sci. 100:102943, 2026, https://doi.org/10.1016/j.jocs.2026.102943 | Balancing inside MD, continuum solver on one rank; heterogeneity is AMD versus ARM nodes. The journal abstract describes static balancing and an analytical runtime model; the SSRN preprint reports initial efforts towards checkpoint-based dynamic load balancing (text unread; no speedup figure until read). | None (ICCS), partial (SSRN/JoCS). The review found GPU support not listed as future work; to be re-checked against the ICCS 2025 paper: an earlier reading (2026-09-18) recorded GPU support as future work. |
+| Jafari, Wittmer, Neumann, HPC Asia 2022, https://doi.org/10.1145/3492805.3492812 | MaMiCo adds or removes MD instances at run time to hold statistical error. | Partial; error-triggered, no GPU. |
+| Rocco et al., IEEE QCE 2025, https://arxiv.org/abs/2508.04217; Cipollini et al., "Three ways to share a QPU," FGCS 185, art. 108699, 2026, arXiv:2604.14955, https://arxiv.org/abs/2604.14955 | DMR shrinks the classical MPI side while a fixed QPU works. | Partial; alternating phases, not concurrent coupled peers. |
+| Colza, IPDPS 2022, https://doi.org/10.1109/IPDPS53621.2022.00059, and JPDC 177:106-116, 2023, https://doi.org/10.1016/j.jpdc.2023.02.014; Ju et al., EuroMPI 2024, https://doi.org/10.1007/978-3-031-73370-3_7 | Elastic resizing of an analysis side against a simulation that keeps its resources (Ju through MPI Sessions). | Partial (Ju partial-weak; trigger policy unverified). |
+| Marincic, Vishwanath, Hoffmann, SeeSAw, IPDPS 2020, https://doi.org/10.1109/IPDPS47924.2020.00086 | Online balancing of LAMMPS against its analysis, with power as the actuator. | Partial. |
+| Lin, Wierman, Andrew, Thereska, "Dynamic right-sizing," IEEE/ACM ToN 2013, https://doi.org/10.1109/TNET.2012.2226216 | Switching-cost theory; lazy capacity provisioning (3-competitive). | Theory frame; the rule to adopt in place of the constant 3 (P1.4). |
+| PDPA (Corbalán et al., TPDS 2005), https://doi.org/10.1109/TPDS.2005.85; El Maghraoui et al., CCPE 2008, https://doi.org/10.1002/cpe.1362; Gajjar & Vaidya, "Elastic execution of checkpointed MPI applications," arXiv:2005.07543, 2020, https://arxiv.org/abs/2005.07543; Raveendran et al., IPDPSW 2011, https://doi.org/10.1109/ipdps.2011.240 | Allocation without human intervention; middleware-triggered malleability; checkpoint-based rank change agnostic to user code; restart at a new instance count when iteration time leaves a band. | Partial (N4); target-efficiency rules to credit. |
+| Rescale, US 11018950B2 (priority 2016-08-11), https://patents.google.com/patent/US11018950B2/en | Decides during a run when a resource change is warranted, restarts from saved state on a newly provisioned cluster against time or cost goals; single application, no GPU. | Partial (N4). **Single-source, pending a second reader.** |
+| Sundari, Vadhiyar, Nanjundiah, J. Grid Computing 2011, https://doi.org/10.1007/s10723-011-9197-9; Takemiya et al., SC 2006, https://doi.org/10.1109/SC.2006.59 | Rescheduling coupled components across batch systems; a coupled MD/QM run across 6 grid sites. | Partial (N5). |
+| Xu et al., EnergyUCB, WWW '26, arXiv:2410.11855, https://arxiv.org/abs/2410.11855 | Online, probe-free controller that accounts for switching cost. | Partial; weakens "no probes, cost-aware". |
+| Qilin, MICRO-42 2009, https://doi.org/10.1145/1669112.1669121; LAMMPS GPU package `split -1` (Brown et al., CPC 2011, https://doi.org/10.1016/j.cpc.2010.12.021) | Online CPU/GPU balance point inside one code; `split -1` recomputes it every 25 steps. | Partial. |
+| Extra-P, SC13, https://doi.org/10.1145/2503210.2503277 | Model family that contains a/n+b. | Context: the model form is not a contribution. |
+| Merz & Shirts, PLOS ONE 2018, https://journals.plos.org/plosone/article?id=10.1371%2Fjournal.pone.0202764 | Ensemble-free physical validity checks with LAMMPS support. | Partial; basis for the ensemble-free guard (P1.5). |
+| Counter-based RNG: Salmon et al., SC11, https://doi.org/10.1145/2063384.2063405; Phillips et al., JCP 2011, https://doi.org/10.1016/j.jcp.2011.05.021; Afshar et al., CPC 2013, https://doi.org/10.1016/j.cpc.2012.12.003 | Decomposition-independent random streams. | Premise: decomposition-dependent noise is an implementation choice. |
+| Method references: Mahajan et al., PASC '19, https://doi.org/10.1145/3324989.3325724; Chodera, JCTC 12:1799-1805, 2016, https://doi.org/10.1021/acs.jctc.5b00784 | Multivariate tests with power analysis; effective sample size for a block test (not verified by a reviewer). | Tools for P1.5, not overlaps. |
+| Flex-MPI (Parallel Computing 2015) | Performance-aware runtime reconfiguration, monitoring, prediction, redistribution for SPMD codes. | Coupled peers; accelerator-side cost. |
+| OASIS3-MCT `LAG` | Lagged explicit exchange as a configuration option. | Measured here (Step 4): no cycle-time gain, not pursued. |
+| MUI (J. Comput. Phys. 2015) | Asynchronous non-blocking send, blocking receive, smart sending. | The blocking barrier and fetch schedule are this repository's choice. |
+| LAMMPS `fix balance`; `read_restart` with a different processor count | Intra-solver balancing; single-solver restart building block. | Neither changes peer rank counts or restarts two coupled peers. |
+| Background: Tarraf et al., "Malleability in Modern HPC Systems," IEEE TPDS 35(9), 2024, https://doi.org/10.1109/TPDS.2024.3406764 | Malleability survey. | Background citation. |
+
+This table is a working boundary, not a review. A submission needs a full
+review. Missing search angles and open items:
+
+- **Elastic scaling outside HPC:** stream-processing autoscalers (DS2,
+  Dhalion, the Flink autoscaler), elastic deep-learning schedulers (the
+  Pollux line) and cloud autoscaling with switching costs. Two N2 overlaps
+  turned up there within a few queries.
+- **Patents:** none of the review's roughly 200 queries covered them. The
+  Rescale family has further titles, "Dynamic optimization of simulation
+  resources" (US 10187265, 10193762, 10333795), seen by title only.
+- **Forward citations** of Wang 2023, DYFLOW and Kim 2013. Wang names
+  adaptive overhead estimation as future work; a follow-up would remove N2's
+  remaining residue.
+- **Search depth:** four of the five literature verifiers worked without web
+  search. Every "first" or "no source" statement stays qualified.
+- **Single-source works:** DS2, Pollux and the Rescale patent need a second
+  reader.
+- **Unread details:** MaMiCo SSRN 5869934 full text (the dynamic prototype,
+  whether rank counts change, the speedup figure) and the ICCS 2025 future
+  work section; Zhu 2023's method; Raveendran's Grid 2011 cost modelling;
+  Milroy ICCS 2016's ensemble sizes; Ju 2024's trigger policy.
+
+## Novelty position, element by element
+
+No element is novel as an idea. What remains is the N1 system in a narrow
+form and, once fixed, the N3 in-run guard. N2 is defensible only as a
+combination whose effect an ablation measures.
+
+**N1. One-sided malleability of the CPU peer against a fixed accelerator
+peer.**
+- Closest prior art: Ko 2010 (strong: same flow problem, two-sided, CPU);
+  MMCT (strong, generic); Wang 2023, DYFLOW, Colza, Jin SC13 and Ju 2024
+  (one-sided resizing of an in situ consumer, CPU); Rocco 2025 / Cipollini
+  2026 (alternating phases); SC '25 ICON and ICON MSA (static CPU/GPU);
+  PASC '24 DLB (oversubscription); MaMiCo and Jafari 2022 (inside MD).
+- What remains: online, process-level (MPI rank) malleability of only the
+  CPU peer of a concurrent, two-way, per-cycle coupled particle simulation
+  against a fixed accelerator peer, by coordinated checkpoint/relaunch of
+  both stateful, stochastic peers. Host-service dominance is a motivating
+  regime, not part of the claim.
+- Claim: "One-sided malleability for heterogeneous concurrent coupling":
+  the system and its evaluation, "to our knowledge". Cite Ko 2010 and MMCT,
+  Wang, Colza, DYFLOW and SeeSAw, SC '25 ICON and ICON MSA as precedents;
+  compare against PASC '24.
+
+**N2. Decision rule** (a/n+b CPU model; balance point n* = A/(G-b); change
+only if LCB x horizon > 3 x transition cost; online floor; null relaunch
+before the first change; revert-and-ban; topology ceiling).
+- Closest prior art: Wang 2023 (strong: online fit, overhead gate); Ko 2010
+  (n* = A/(G-b) is its equal-time rule with a serial floor and one fixed
+  peer); DS2 (single-source: wait-excluded rate, one-shot inversion; the
+  b = 0 first pick is DS2's inversion against the accelerator's rate);
+  Pollux (single-source); ReSHAPE (revert on failed expansion); ParEfficiency
+  and Pollux (reconfiguration cost measured or penalized); Kim 2013;
+  Almaaitah 2024; Jin SC13; LUCIA and MUSCLE3 (metric); Lin et al. (switching
+  cost); Extra-P (model form).
+- Self-inflicted weaknesses (before Gate B): g1 = 0 is hard-wired although
+  the plan claimed allocation-dependent coupling cost; 3x, 2% and 2 windows
+  are hand-set; the SLURM ceiling is a slot count. As coded the rule was
+  Ko's balance point plus Wang's gate, with DS2's first step. Gate B fits g1
+  from boundary pairs (linear; recv_ms is still not active service, P1.2),
+  derives the thresholds from one false-decision rate, and replaces the 3x
+  with lazy capacity provisioning; the ceiling is still a slot count. The
+  repair of 2026-09-26 fixed the floor fit's identification and added an
+  imbalance-dependent cycle gap; the missed simulator targets keep P0.2
+  open.
+- Structural caution about g1: the observed growth of the accelerator
+  peer's MUI work with n (+0.064 to +0.082 ms/rank at n = 2-6) comes from
+  every MD rank committing to and receiving from the GPU rank. In mean mode
+  a rank-0-only exchange makes it O(1), so a reviewer can answer "fix the
+  coupling, do not model it". g1 is defensible only where the cost is
+  inherent, for example atom mode with many interface ranks.
+- What remains, specific to mscouple: the same-count null relaunch as the
+  first transition-cost measurement; fitting the floor against a fixed
+  accelerator peer. Region bans, grid-aware candidates and an
+  uncertainty-aware gate are implemented in Gate B (P0.2, P0.6b) and
+  verified on the desktop and in simulation, but P0.2 is not done (its
+  simulator targets are missed) and no ablation exists yet.
+- Claim: "A self-calibrating, uncertainty-aware transition gate for a
+  malleable CPU peer against a fixed accelerator peer", only after P0.2 and
+  P1.4, with an ablation against a Wang-style point-estimate gate, a Ko/MMCT
+  equal-time rule, a DS2-style one-shot inversion and a ParEfficiency
+  threshold policy that shows what the floor fit and the LCB add over DS2.
+  Derived constants are adopted from Lin et al., PDPA and ParEfficiency and
+  credited to them. Keep the coupling-cost wording only if a fitted g1
+  changes a decision (P1.2).
+
+**N3. Statistical-continuity acceptance test.**
+- Closest prior art: POP-ECT (strong for the statistic, offline, whole run);
+  the ECT family; Merz & Shirts (ensemble-free); counter-based RNGs (premise).
+- Repository problems: the driver and `run.sh` replay the same seeds in
+  every segment (`fix_gle.rst` lines 111-114 and `fix_ffl.rst` warn that
+  reusing a seed on restart "might lead to stochastic synchronization"); the
+  only negative control is a steady wall-velocity change, not a transition
+  defect; the reference ensemble is deleted; the manager does not run it.
+- What remains: none of the malleability papers checked (arXiv 2605.14655,
+  2606.13266, 2604.26576) reports a physical or statistical check after a
+  resize; no source uses an ECT-style test online, once per reconfiguration
+  inside one run, with rollback and a ban, for coupled stochastic peers.
+- Claim: "Ensemble-consistency testing as an in-run transition guard for
+  malleable coupled stochastic simulations", credible only after P1.5
+  (decorrelation, multiple-testing control, a power analysis with 20 or more
+  members, an ensemble-free product variant, seed replay fixed). The
+  strongest research element once narrowed.
+
+**N4. Zero-configuration automation.**
+- Closest prior art: Gajjar & Vaidya 2020, El Maghraoui 2008, PDPA 2005,
+  Raveendran 2011, Houzeaux C&F 2022, Kim 2013, EnergyUCB, and the Rescale
+  patent (single-source).
+- What remains: replay of unmodified LAMMPS scripts for two coupled peers
+  from a shared cycle origin, with no API integration, in contrast with DMR's
+  API, DYFLOW's XML policies and Wang's hand-set overhead.
+- Claim: engineering and usability, not research. Write "no tuning
+  parameters" only after P1.4.
+
+**N5. Growth into idle nodes through satellite jobs.**
+- Closest prior art: DMRv2 / DMR@Jobs (strong, in production); Ko 2010
+  (second pilot job); Houzeaux C&F 2022; Sundari 2011; Takemiya 2006;
+  malleable GROMACS through DMR@Jobs.
+- Claim: engineering; cite DMRv2 and Ko 2010 by name; adopt DMR's
+  pending-request semantics or reuse DMR@Jobs.
+
+**Do not claim:**
+
+- novelty of runtime reallocation between coupled codes;
+- novelty of the balance rule, the overhead gate, the compute/wait metric,
+  online measurement of reconfiguration cost, or the a/n+b form;
+- few-step convergence as a property of the rule (DS2 publishes "at most
+  three steps");
+- derived constants as a contribution; they are adopted from Lin et al.,
+  PDPA and ParEfficiency;
+- "first on GPU", or an unqualified "first";
+- "no tuning parameters" before P1.4;
+- "allocation-dependent coupling cost" before P1.2;
+- "converges in one or two boundaries" outside the desktop;
+- gains from the start count as gains from reallocation.
+
+## Research question
+
+In a concurrently coupled CPU/GPU particle simulation, the accelerator
+peer's rank count is fixed by the device count. When, and by how much, does
+online malleability of the CPU peer's MPI rank count reduce time to
+solution, and at what node-hour cost, compared with the best static
+allocation, a static run at the start count, and simply using every
+allocated rank?
+
+The malleability is performed by coordinated checkpoint/relaunch of both
+stochastic peers. It is gated by a transition rule calibrated from the run's
+own telemetry and guarded by an in-run ensemble-consistency test.
+
+The question covers MD-bound, accelerator-bound and strong-scaling-rollover
+regimes, including the regime where the accelerator's cycle is dominated by
+host-side coupling service. It covers static reservations and growth into
+idle nodes, with no offline probes and no user-set parameters.
+
+This is the review's revised question with one adaptation to the
+2026-09-25 objective decision: node-hours are reported, not optimized. It
+asks when the method pays rather than whether it converges in two
+boundaries; it adds the use-all and static-at-start baselines; host-service
+dominance is a regime to demonstrate; it drops "allocation-dependent
+coupling service and host topology" unless P1.2 and P1.6 land, and keeps the
+equilibration switch only if P1.8 lands.
+
+## Plan
+
+### Execution order
+
+Fixes are staged by the experiment they unblock. Gate A takes days and
+unblocks the calibration sweep (E0) and the mechanism smoke test (E1). Gate
+B is calibrated on E0's measured noise, b and G(n) and unblocks the
+closed-loop comparison (E2); setting its thresholds before E0 would tune
+them on desktop noise. Gate C unblocks elastic growth (E3). Every change
+respects the product constraints: where a change adds a constant, it is
+derived from measured noise or site data at a declared false-decision rate,
+or it is a documented internal safety bound. Developer options follow
+`TEST_OPTIONS` (`launch.py:32`) and are not user parameters. Gate A was
+verified on the desktop on 2026-09-25 and Gate B on 2026-09-26; each Gate A
+and Gate B row's Verification cell states what is done and what stays open.
+Gate B was implemented before E0, so its declared rates and bounds are
+still to be checked against E0's measured noise, autocorrelation and
+between-segment variance; that check is part of E0.
+
+| ID | Change | File:function | Covers | Gate | Verification |
+| --- | --- | --- | --- | --- | --- |
+| P0.8 | Developer option (e.g. `--no-grow`) that leaves the pool unset; the fixed-schedule branch acquires slots before a boundary whose count exceeds the held slots. Cluster runs pass it until Gate C is verified; afterwards growth follows the wall-time rule (P1.1) and the option stays for static baselines. | `launch.py` (`TEST_OPTIONS`); `manager.py:Manager._run` (fixed branch), `Manager.secure_slots` | review row 2 (critic-found) | A | **Done on the desktop, verified 2026-09-25; open: a real SLURM job.** Fake-SLURM test: the option leaves the pool untouched; a fixed-schedule growth acquires a satellite. A schedule of several boundaries (E1's 63 -> 126 -> 63 shape) passes a stop that falls inside a resumed segment's first chunk: the driver reads the control file before each chunk (repaired 2026-09-25; manager-loop test and `results/gateA_two_boundary_gpu` on the desktop), and the manager refuses boundaries that do not increase. Recorded: `--no-grow` is a `TEST_FLAGS` switch in `launch.py`, absent from `usage()` and `--help`; `Manager(grow=False)` leaves the pool unset inside SLURM and logs 'growth off (--no-grow)'; `plan_fixed_count` and `fixed_growth` acquire while the segment before the boundary runs, lower the count to the slots held on a short grant and never launch a batch allocation above what it holds (`test_no_grow_leaves_the_pool_unset_inside_slurm`, `test_fixed_schedule_acquires_slots_while_the_segment_runs`, `test_short_grant_lowers_the_scheduled_count_to_the_slots_held`); the E0 recipe (`--no-grow --boundaries 100000 -np 3`, CPU) ran one 3-rank segment with no decisions and 20 exchanges, and a `--no-grow` fixed schedule on the GPU matched `results/gateA_fixed_gpu` (both session scratch); `results/gateA_two_boundary_gpu` (10 + 10 + 40 exchanges). Open: `--no-grow` inside a real SLURM job; outside a batch system a developer `--ranks-at` count above the derived ceiling is launched as asked, with a log line. |
+| P0.9 | Slot-detection dry run printing `allocation.detect()`, `pool.active`, `idle_nodes()` and the held slots (the SLURM fallback `SLURM_JOB_CPUS_PER_NODE` counts logical CPUs). | `allocation.py:detect`; `elastic.py:SlurmPool` | critic-found | A | **Implemented, not done: the verification is on the cluster.** Printed values match `scontrol show job -d` on the target partition. Desktop, verified 2026-09-25: `python -m mscouple.allocation [--fixed-ranks N] [--no-grow]` prints JSON with what `detect()` found, the scheduler variables it read, hostname, logical CPUs and SMT-core count, whether the pool would be active and why not, and when active the idle nodes and held and reachable slots, plus the derived ceiling, start, held ceiling and reachable ceiling; `allocation.derive` is the Manager's own formula, and `DryRunTests` match the report to the Manager with and without a pool; on the desktop: node topology, 8 slots, ceiling 7, start 7, 'not inside a SLURM job'. Gate B added `--np auto` or `--np M` (an explicit `-np N` start shown as the Manager applies it), `node_slots`, `manager_core` and `job_end` to the report. Integration round 3: on the desktop 8 slots, ceiling 7, start 7 (auto), 3 (`--np 3`), and 12 with ceiling 12 (`--np 12`), reserve 0 (CPU 31); on a fake SLURM with 2 x 64 slots and `--np 40`, ceiling 127, start 40, reserve 1. Open: the comparison above; without `scontrol` the pool reason reads 'SLURM_JOB_NODELIST does not match the per-node task counts', misleading only on a machine without `scontrol`. |
+| P0.1a | Re-read statuses after the consult and after `secure_slots`; `stop_at` = fresh max cycle + 2 windows + a margin from the measured consult latency; refuse a `stop_at` at or below any reported cycle; skip empty statuses; read windows before statuses. | `manager.py:Manager._run` | C1 (minimum), M13 | A | **Done, verified 2026-09-25.** Manager-loop test with a fake pool that sleeps longer than 2 windows; M13 poll-gap test; simulator scenario h with the real code: no crash. Simulator: `mssim.py` takes `use_plan_stop` (statuses re-read after the consult and acquisition, then `manager.plan_stop`); scenario h3 (h with it): 0 of 5 seeds crash, median 6 boundaries, 2.07 h and 6.20 node-h, the same as the h2 patch under the same controller (`review-state-2026-09-25/scratch/sim/results_h3_plan_stop.json`). Recorded: `fresh_stop` re-reads the statuses after the consult and after `secure_slots`, and `plan_stop` places the stop at fresh cycle + 2 windows + ceil(latency / cycle) + 1, refusing a stop at or below the latest peer cycle + 1 window or past the current run; the loop reads windows before statuses and skips an iteration with no status (M13). Tests: a slow consult of 10 windows, a slow satellite acquisition of 15 windows, a status gap, an exhaustive no-read-past-stop sweep; the backup manager fails the first two as the review predicted (overshoot abort; `min()` of an empty list). Retained `results/gateA_auto_gpu`: stop 102 = fresh cycle 60 + 2 x 20 + margin 2. The verifier re-ran h3 against the final `manager.plan_stop`: 5 seeds, 0 crashes, final counts 142-146. Deferred: after a long acquisition the margin counts its latency a second time, so the boundary lands later than needed (P0.1c). |
+| P0.6a | Re-issue the user's `processors` command before `read_restart` on replay. Until P0.6b, choose grid-good fixed-schedule counts by hand (32 not 31, 126 not 127). | `driver.py:Driver.dispatch` (`BOX_DEFINING`) | M8 (part) | A | **Done, verified 2026-09-25 on the desktop (runs in session scratch, not retained).** Desktop replay shows `processors` restored. Recorded: `processors` left `BOX_DEFINING`, is deferred to the first system creator and issued before `read_restart` on replay, fitted to the count by `fit_processors` on rank 0 and broadcast. `processors 2 * *` under `-np 4`, 4 -> 3 -> 6 ranks: issued unchanged at 4 (2x1x2) and 6 (after `read_restart`, 'different 3d processor grid', 2x1x3), fitted to `processors * * *` at 3 (1x1x3); under `-np auto`, 7 -> 3: fitted at both (1x1x7, 1x1x3), with LAMMPS's 'Restart file used different # of processors' warning (`integration-r3/procs/run_np4`, `run_auto`); `ProcessorsTests` (7). Open: the fitting goes beyond re-issuing: on every launch, seg00 included, it rewrites a command the count cannot form (pinned factors become `*`, infeasible `grid twolevel`/`custom`/`numa` keywords are dropped) and says so only in `<peer>.driver.log`, not in `manager.log` (Gate B: the driver reports every substitution in its status, the manager copies it into `manager.log` each segment, and P0.6b's candidates honour pinned factors where a compatible count exists); retain a replay run. |
+| P0.7 | Full transition cost: timestamp process exit from a waiting thread; per-phase driver timestamps (interpreter start, imports, stop seen, `write_restart`, LAMMPS open, `read_restart`, first exchange); keep the maximum per (node count, launch path); label "measured". As implemented: a pick the held slots place is charged the largest cost of the current segment's (node count, launch path), a pick above them (`--held-ranks`, hidden) the largest of all paths, recorded as `cost_key`; the first chunk's compute is taken from the peer with the smaller first-window cycle time, so the start skew between the peers stays in the cost; a passed `--transition-cost-s` ranks above the harness's segment estimate (contract D). Contract B deviates from its wording in three documented ways, recorded per event: `first_chunk_compute_s` uses the first window of the peer with the smaller cycle time (`first_chunk_peer`), not always the CPU peer's; a segment that writes no window uses its first run's LAMMPS loop time (`first_chunk_basis` "loop-time" instead of "window"); and the cycles subtracted are capped at the resumed first chunk (`first_chunk_cycles`). The choice is conservative, since the start skew stays in the cost: in `gateA_auto_gpu` the CPU peer's window would give 0.706 s instead of 0.749 s. | `manager.py`; `driver.py`; `controller.py:measured_transition_cost` | m2, D6 | A | **Done on the desktop, verified 2026-09-25.** Recorded costs match the retained checkpoint-to-checkpoint times (0.50, 0.64, 0.63-0.90 s). Recorded: the driver stamps `T_START` before its other imports, `t_imports`, `t_lammps_open`, `t_replay_done` and `t_first_exchange` in every status write, and `t_stop_reached`, `t_restart_written` and `t_exit` (after `lmp.close` and Kokkos finalize, written atomically) in the checkpoint; mpirun is waited on in a thread (`wait_in_thread`); each transition event carries nodes, launch path and all 8 phase stamps per peer. Recorded costs: 0.673 s (`results/gateA_fixed_gpu`, loop-time basis), 0.749 s (`results/gateA_auto_gpu`, window basis), 0.679 and 0.707 s (`results/gateA_two_boundary_gpu`), recomputed from the stamps by the verifier; on the CPU 0.47-0.55 s over two two-boundary schedules (scratch). They are comparable with the retained checkpoint-to-checkpoint times: GPU 0.67-0.75 s against 0.64 s (`auto_gpu_from2`), CPU 0.47-0.55 s against 0.50 s (`auto_cpu_from2`) and 0.63-0.90 s (`auto_cpu_resource`). All 261 decisions of `results/gateA_auto_gpu` use `cost_source` "measured", `cost_key` [1, "local"]; replaying the pre-Gate-A and current controllers on that telemetry gives the same choice, pick and reason, only the cost fields differ. Open: costs per node count and launch path on the cluster, imports from the shared filesystem included (E1); the clock offset between hosts enters a multi-node cost, since each peer's rank 0 stamps its own clock; a path not yet measured is charged the largest measured cost, with no extra penalty for an unmeasured host; readers of contract B must use `first_chunk_peer`, not assume the CPU peer. |
+| P0.10 | Calibration telemetry: `recv_ms` (time in `acquire()` inside the barrier), peer count from `commit()`, bytes sent, minima of barrier, cycle and `mui_work`, per-window Timer deltas (PAIR, NEIGH, COMM, MODIFY; max and mean); hostnames and per-node solver time per segment. As implemented: each monitor window ends with `solver_by_host` (per processor name: ranks, mean and maximum of the ranks' solver means, group atoms; one gather to rank 0 per window), and each segment record carries the cycle-weighted steady-window values per peer and host. | `mscouple/src/fix_mui_multiscale.cpp`; `manager.py` | M9, m1 (telemetry parts) | A | **Done on the desktop, verified 2026-09-25; open: `remake_cluster.sh`.** Rebuild `lammps/build` and `lammps/build_kk`, then `remake_cluster.sh`; desktop CPU and GPU smoke in mean and atom modes with the fields present and exchange counts unchanged. Recorded: both builds rebuilt 15:04 and current (the fix sources reach them through the `lammps/src` symlinks; the site-packages `liblammps.so` is identical to the build). The 15 contract keys follow `monitor_overhead_ms` with the original 20 keys in order, then `recv_mpi_ms_max/mean` and `solver_by_host` (38 keys); `recv_ms` comes from a forwarding decorator (`TimedComm`) around MUI's own `comm_mpi_smart` endpoint, with MUI's sources unmodified; Timer deltas skip each run's first exchange. CPU atom with `EQUIL_CYCLES`, CPU mean and atom with `PROFILES=no` and warmup, GPU velocity-and-force and force-only in atom and mean modes: exchange counts as configured, dangerous builds 0, no MUI error or NaN, GPU on `pair dpd/kk` with a `kokkos_device` list (scratch). In the first seg01 window of `results/gateA_auto_gpu` md waits (barrier 18.9 ms, receive 0.034 ms) while dpd's barrier is receive work (0.489 of 0.491 ms); `peers_committed` equals the remote rank count; the Timer categories sum to 32.9 ms against a 33.97 ms cycle. Open: the `remake_cluster.sh` rebuild; a multi-host `solver_by_host`; `TimedComm` relies on `comm_mpi_smart` internals (message tag 0, `domain_remote_`, `mpi://` mapped to `comm_mpi_smart`) with no guard, so a MUI upgrade that changes the tag would hang in the extra `MPI_Probe` (documented in the rst; Gate B guards it: the probe uses `MPI_ANY_TAG`, a `static_assert` checks `domain_remote_`, and the fix warns once on an unexpected tag); the probe's overhead was not measured against pre-change binaries; a chunk run with `pre no` counts the pause before its first exchange as solver time, so a segment's first window can show `cycle_ms_mean` below `cycle_ms_min` (30.60 against 32.06 ms in a GPU driver run; documented, values unchanged by contract): skip that window in the controller or detect run starts (Gate B: the controller keeps each segment's first window apart as the post-restart transient). |
+| P0.2 | Decision rule as one change: floor-fit acceptance by conditioning, SE(b) = σ·√(n1²+n2²)/\|n2-n1\| small against G-b̂, with a relative-spread fallback (n_max-n_min)/(n_max+n_min) ≥ 0.13, both at a stated false-decision rate; pick tolerance 0 (owner decision); between-segment variance from the null relaunch fed into SE(b), the LCB and verification, and the null relaunch moved after the stationarity minimum (seg00 is about 5 windows today); trust region min(2 x largest observed count, n + one node), snapped to the candidate set (P0.6b); region bans (after a failed growth ban counts at or above the failed one, or halve the step) that expire on a detected regime change, then the next-best feasible count; revert records tagged, never re-verified, never to a banned count; prediction LCB with fit residuals and a penalty growing with m/n_max_observed, also on release; stationarity gate (half-versus-half medians, CUSUM, matched window counts; span from E0's autocorrelation); compare model with model: the saving must set the modelled T at the current count against the modelled T at the pick (or carry the measured-minus-model gap into every prediction), with ties broken toward the current count, because `gateA_auto_gpu` holds at 7 only through the 2% minimum improvement: each of its 261 decisions compares the measured T(7) with the modelled T(6) = G (the first: 32.42 against 31.92 ms; 1.2-1.7% "faster") although the model predicts G at 7 as well, and at tolerance 0 the pick falls to the balance count 4, so the constant cycle gap alone (3.6% near balance in the review) would release 7 -> 4; "CPU-bound at any allocation" label when b̂ ≥ G - 2·SE(b), then choose by the objective instead of holding with the misleading reason "CPU active service below the floor" (`controller.py:277-279` in the pre-Gate-A code); pass `--applied-ranks`. | `controller.py:fit_floor`, `controller.py:main`; `monitor.py:_balance_ranks`; `manager.py:consult_controller` | C2, M2, M3, M4, M15, review row 7, D5, D12 | B | Unit tests at 63, 126, 252 ranks; revert of a revert; partial grant; b ≥ G; a constant measured-over-model gap at the current count changes nothing (the `gateA_auto_gpu` telemetry replayed holds at 7). Simulator reruns of a, a2, b1, b2, b3, c, d, e2, g with the 1.2% cycle gap, heavy transitions and the static-at-start baseline. Target: median ≤ 4 boundaries, no transition to a banned count, within about 1% of use-all in the monotone cases, never worse than static at start beyond noise. **Not done (repair verifier, 2026-09-26): implemented, unit-tested and repaired, but the simulator targets are missed, literally and when only the controller's decisions are counted.** Verified in Gate B: the parts are present: conditioning CONDITIONING = (1 - 1/TRUST_FACTOR)/Z = 0.255 with the MIN_RELATIVE_SPREAD 0.13 fallback; between-segment variance pooled from null and closed-regime pairs, with Welch/Student-t quantiles; region bans that expire against the measured drift; revert records tagged `reverted_from`, never verified, never to a banned count; an LCB with misfit, a log2 extrapolation penalty and the release branch; stationarity from half-versus-half medians, MIN_EFFECTIVE x tau and CUSUM; `applied_ranks` as the verification target; tolerance 0, with TIE = 1e-9 as floating-point equality only; a release stands only if measured no slower. The unit tests above exist, plus the accelerator-bound label, and pass. The three retained Gate B telemetry sets replay with identical decisions before and after the round-3 label fix. Repair, confirmed by the repair verifier (D-numbers from the first verifier): (D1, fixed) counts closer than MIN_RELATIVE_SPREAD are pooled into one observation (`pool_counts`); a fit, slope and floor or "flat", is used only when identified, by conditioning or by a raw span (n_max - n_min)/(n_max + n_min) of at least MIN_RELATIVE_SPREAD; `floor_near_g` no longer accepts a fit; an unidentified fit falls back to the prior, extrapolated from the pooled observation, unless the service rises with the count beyond the noise or a growth failed its verification; the rollover term is fitted on pooled counts. With the real Controller, after a 62/62 null pair and 60, the run grows in 40 of 40 random trials (8 of 40 before). (D5, fixed) one lazy regret per move, accrued at the best eligible count's saving, reset on a change of side or when no count is predicted faster, kept at the reachable ceiling while the balance point lies beyond it. (D4, implemented) `_Model.calibrate` inverts Clark's E[max] for a per-cycle imbalance scatter at the count nearest balance whose excess is significant (ranked by \|ln(C/G)\|, so the filter is not circular), pools compatible counts, caps the scatter from contradicting counts, drops inversions that reach IMBALANCE_MAX, sets a model-form error of at least CONDITIONING·s for a single inversion and moves the scatter's error at the current and the candidate count together; records carry an `imbalance` status. (D6, implemented) a growth measured slower but inside the bound is reverted on its point estimate once no matched windows remain; only that count is banned (`ban_counts`), and the prior is not refuted by it; an observed count's own accelerator measurement stands against the anchored line beyond the measured drift (`_gpu_refutations`, which the retained 6 -> 3 release used). (D7, in P1.1.) Simulator re-run against the repaired code (evidence register; the round-3 matrix and seeds, 1186 runs including ablations, elastic stress and the pinned start): 0 crashes, controller errors or transitions to a banned count. Targets, literal (every boundary, whole wall time): not met. Median boundaries ≤ 4 in 3 of 34 rows (light 4-7, heavy 4-6); within about 1% of use-all in 5 of 12 monotone rows: light a +0.66% and e1-e4 +0.54 to +0.62% meet it, a2 light +1.63%, heavy a +2.45%, e1-e4 +2.41 to +2.54% and a2 +4.67% do not; static at start (noise 0.06%) is exceeded by g (+0.12% light, +0.91% heavy) and b3 (+0.19%, +1.17%). Targets on the controller's decisions alone (decision boundaries, loss beyond the null relaunch and safety boundaries): not met. Decision boundaries are 0-4 in every row and no transition goes to a banned count (met), but the controller loses 1.46-1.65 points in the heavy a and e1-e4 rows, 3.72 in a2 heavy and 1.20 in a2 light, and 0.47 (heavy) and 0.07 (light) points against static at start in b3, where g's controller share is -0.01. Structural loss (null relaunch plus safety boundaries) 0.12-0.42% light and 0.62-1.08% heavy of the best static wall (0.72-1.08% in the heavy monotone rows). With the lazy gate off the heavy a, e1-e4 and h rows lose 0.86-0.96 points to the controller (a2 2.31). Against the best static run, light / heavy: b1 +0.78 / +3.31% (3 heavy reverts; worst heavy seed +3.83%), b2 +1.84 / +3.83%, c +0.41 / +2.12%, c2 +0.51 / +2.21%, d +0.84 / +2.80% (worst heavy seed +4.95%; under strong drift the heavy median is +5.48%, bimodal, 3 of 5 seeds past the 3-node step); elastic h +0.84 / +2.73%, growth measured faster and no crash in all 40 elastic runs; slow satellites +4.57 / +6.47% (worst seed +10.58 / +12.47%, four failed 20 s acquisitions, not the fit). Against round 3 (same matrix): monotone rows 0.03-0.56 points worse, through the in-reservation pricing of D7 and the lazy gate (the ablation without it restores round 3 exactly); g 0.04-0.20 better; h 0.28-0.37 worse (first growth later: light 22 -> 58 s, heavy 52 -> 97 s); the slow-satellite worst seed 24 points better; b1 heavy strong drift +7.19 -> +3.84%. Consult p99 at most 12.6 ms (one 39.7 ms maximum under 28-way load); `decisions.jsonl` median 332 bytes per consult (1488 before), largest file 0.31 MB. Before the repair (simulator round 3, 1010 runs): boundaries 5-7 (2-4 without safety boundaries); monotone light a +0.63%, e1-e4 +0.53 to +0.57%, a2 +1.53%; heavy a +2.35%, e1-e4 +2.27 to +2.42%, a2 +4.11%; heavy a decomposed as null relaunch 0.21 + safety boundaries 0.74 + changes 0.66 + the lazy wait 0.55 + final count 0.11 points; static at start b3 light -0.00%, g light +0.16%, g heavy +1.11%, b3 heavy +1.20%; best static b1 +0.77 / +2.88% (heavy seed 3 +7.25%), b2 +1.38 / +3.55%, c +0.40 / +2.06%, c2 +0.54 / +2.07%, d +0.88 / +2.56%, h +0.56 / +2.36%; consult median 2.3 ms, p99 at most 11.2 ms, `decisions.jsonl` at most 3.2 MB per 2 h run. Open (repair verifier and simulator): (1) the simulator targets above. The literal boundary target cannot be met while P0.5's safety boundaries count, and about 1% of use-all is out of reach with heavy transitions under these rules (structural loss 0.72-1.08% in the heavy monotone rows); the lazy wait is the largest controller share in the heavy monotone rows. (2) b3: the one-count b = 0 prior carries no variance, so every seed tries 62 -> 72 and reverts, and the pooled 62/72 pair (7.5% apart, below MIN_RELATIVE_SPREAD) never predicts a release toward the optimum 55 (0.47 points heavy). (3) D4 half done: head room is now predicted (a2: 0.62% at 506 against a true 0.46%) but no simulator outcome changes, because the gain gate uses the lower bound; on the desktop it was overconfident once (`gateB_auto_gpu_from2`: 3 -> 6 predicted 3.5%, lower bound 1.5%, measured 0.6% ± 0.49%, 1.8 standard errors below the bound; with 10-25 s cluster transitions a 4.14 s gain like this one would not pass the gate). (4) D6's reverts have no gain gate: with heavy transitions a coin-flip slowdown between nearly equal counts costs a certain boundary (b1 heavy: 1 -> 3 reverts, median +2.88 -> +3.31%); two of those three reverts failed marginally on the significant branch (0.510% against a bound of 0.506%, 0.758% against 0.747%) where the truth is 0.1% faster, which suggests the verification noise understates mild drift; reverts also rose under strong drift (b1 light 0 -> 4, b2 light 1 -> 3, c2 light 3 -> 5). (5) A fit can be identified on pooled observations closer than the declared spread: counts 60, 72 and 80 pass on the raw span 0.143 while the pooled observations [60, 72] and [80] are 0.100 apart (noise amplification about 7.1 against the declared 5.5); the docstring's claim that pooled observations span MIN_RELATIVE_SPREAD is not exact. (6) Owner question: inside the held slots the growth gate uses the lower-bound saving, although owner decision 1 says predicted speed is never given up there (a2 holds at 442 of 511; with the lazy gate off 2 of 5 light seeds reach 506). (7) The linear g1 cannot represent a per-node step (D8, optional, not done; d is bimodal under strong drift). (8) Not addressed by the repair: late micro-releases predicted 0.4-0.6% faster fail verification, because the lower bound has no misspecification term between measured counts; under strong drift (±10%) a between-segment SD of about 5% blocks predicted 6-9% savings (the accelerator's same-window service as a common-mode drift reference is not implemented). **2026-10-08 (owner decisions, Status 2026-10-08):** (6) answered: the lower bound stays inside the slots held (a point-estimate gate there was simulated and chased the rollover model's error: b2 heavy +11.93 points, b1 heavy +5.07), and the lazy wait there is waived for a count not measured yet; (1) re-run on the decision-only definition: decision boundaries ≤ 4 in every row but c2 light (5 under a fixed consult charge, 4 or 5 with the consult time charged; first recorded as 4), no banned transition, monotone rows within 1% of use-all in 11 of 12 (the heavy a and e1-e4 rows now 0.85-0.95 points; a2 heavy 2.30 misses on its climb from the first node's share), b3 still +0.50 / +0.08 points against static at start (item (2), unchanged); the structural loss is reported apart (0.8-1.2% heavy, 0.1-0.4% light). Design limit O1 is addressed by the probe at a safety boundary (i: +24.6% -> +5.1% against the best static run, +5.3% after the review's fixes), and the accelerator floor is lifted one identification step below the counts measured for a conditioned g1 accepted from boundary pairs spanning MIN_RELATIVE_SPREAD. Still open: (2), (4), (5), (7), (8); new: a near-balance move inside the slots held back to a measured count, which passed its lazy gate, can be slower by less than its verification resolves (h_c_gpu light, one seed: 100 -> 104, 0.46% slower in the drift-free model and 0.27-0.43% under the run's drift, measured equal), releases near balance to counts not measured yet, taken without the lazy wait, add decision boundaries (c2 light: 140 -> 130 reverted in 3 of 5 seeds; 5 decision boundaries), the drift allowance does not grow with a measurement's age (2026-10-09: the flat rows' return to the probe's home), and the probe waits for the first safety boundary. |
+| P0.3 | Constant-cost controller: in-process with incremental per-count statistics; compact hold records; tail monitor files by offset; closed-form pick (smallest n with A/n+b ≤ max(G, best) at tolerance 0) or enumerate only to `max_ranks`; backoff after convergence, re-armed by drift; next window from the predicted cycle at the new count; one reserved, pinned manager core with the start snapped to the candidate set (60 = 4x5x3, not 62 = 31x2x1). | `controller.py:main`; `manager.py:Manager.windows` and window derivation; `monitor.py:_rank_pick` | M7, m4, review row 9, D10 | B | Benchmark at 10,800 windows with n* in the thousands under 50 ms per call with flat RSS; retained `example_couette` telemetry replays with identical decisions. **Done on the desktop, verified 2026-09-26: the constant cost in Gate B; the start snap and the record rate in the repair.** Verified in Gate B: the manager holds one `Controller` (G1; it reloads its history from `decisions.jsonl`), consults it in process after each window, and backs off 2 -> 64 windows once it reports converged and stationary, re-armed by non-stationarity (round-3 `gateB_auto_gpu_from2`, windows 200 and 263; the repaired `gateB_auto_gpu` backs off 2, 4, ... 64 windows and re-arms at its host-side step). The controller tails the monitor files by byte offset (`monitor.JsonlTail`), keeps at most STATS_SPAN windows and evaluates at most MAX_EVALUATED = 512 counts. Records are compact, without per-window arrays. The next window comes from the predicted cycle ("23 -> 33 cycles (30.7 ms per exchange predicted at 3 ranks)" in the repaired `gateB_auto_gpu_from2`; 30.5 ms in round 3). The manager pins itself to one core (desktop: CPU 31, an E-core, so no slot is reserved; a fake SLURM with 2 x 64 slots reserves one). Verifier benchmark (10,800 one-window consults, n = 2000, n* about 3333, 2210 candidates): median 4.94 ms, p99 5.26 ms, maximum 12.8 ms, 4.49 and 4.95 ms over the first and last 1000 calls; RSS flat at 15.4-16.1 MB. Replay: the retained `example_couette` telemetry holds at 7 in all 489 consults (controller step 2; the step-1 controller matched the old one in 488 of 488 choices). Repair, confirmed by the repair verifier: (start snap, D3) `start_snap_due` moves the derived start only for a pinned incompatibility or when `snap_pays` (the controller's fastest predicted count is the snap target and its saving over the horizon exceeds `required_gain_s`); `fold_start_snap` rides a safety boundary only when the target is predicted no slower (`snap_not_slower`); `wants_more_ranks` (the choice needs slots, a record pick above n, or a balance point above n) blocks both; the CPU-bound label is no snap reason. Pinned factors read from the script move the start before seg00 (P0.6b). Simulator: no manager snap in the main matrix (20 in round 3); g heavy against static at start +1.11 -> +0.91%, all structural (controller share -0.01). Desktop: an accelerator-bound start that is not a candidate was not snapped (`nc_auto`). This deliberately weakens the row's "start snapped to the candidate set": under owner decision 1 a non-candidate start (62 = 2x31x1) stays unless the controller predicts the move to pay, or, at a safety boundary, no slower. (Record rate, D9) a hold that repeats RECORD_STATE_KEYS is written after 1, 2, 4, ... unchanged consults and at least once every STATS_SPAN consults, carrying `consults`; actions, events and each segment's first stationary record are always written, and a verification waiting for windows is no event; a continuation recovers the exchanges of unwritten holds from the monitor files. Retained runs: 39 records for 109 consults (47.5 kB) and 12 records for 44 consults (8.1 kB); manager CPU 0.39 s over 340 and 355 s, RSS 22 MB (round 3: 45 records, 47.1 kB, and 60 records, 46.1 kB; 0.34 and 0.38 s over 335 and 362 s). Simulator: median 332 bytes per consult (1488 before), largest file 0.31 MB (3.24 MB before); consult p99 at most 12.6 ms (round 3: median 2.3 ms, p99 at most 11.2 ms). Open (minor): holds skipped at a run's end are never written (`gateB_auto_gpu`: 12 records stand for 44 of 61 consults), so `decisions.jsonl` covers fewer consults than ran, a reload takes a segment's first stationary operating point measured over fewer windows, and `figures.py`'s consult counts stay low; pins known only late at the ceiling (P0.6b). |
+| P0.6b | Grid-aware candidates from the manifest box, ghost cutoff and LAMMPS's minimum-surface rule (replica of `procmap.cpp`); keep one-swap-per-dimension counts or ghost/owned within ~10% of the best nearby, aligned to whole nodes; snap the model optimum, the start and fixed-schedule counts; when held slots fall short of the pick, take the best candidate at or below the held count (never `min(choice, held)`). | `monitor.py:_rank_pick`; `controller.py:main` | M8 | B | On the example box 96 (4x6x4) and 126 (6x7x3) kept; 97, 127, 191 rejected. **Done on the desktop, verified 2026-09-26: the grid replica and candidates against real LAMMPS in Gate B; the start with pinned factors in the repair. Open: pins known only late while the controller wants more ranks.** Verified: `grid.procmap` mirrors `ProcMap::factor`, `cull_user` and `best_factors`. The verifier launched real LAMMPS on the 100.56 x 100.56 x 51 box at n = 6, 12, 16, 18, 24 and 30 (2x3x1, 3x2x2, 4x2x2, 3x3x2, 3x4x2, 3x5x2) and with `processors 2 * *` on 20 x 20 x 40 at n = 4 and 6 (2x1x2, 2x1x3); the replica matched every grid, tie order included. LAMMPS's floating-point tie-break puts the larger factor on x, so on the exact box 96 is 6x4x4 and 126 is 7x6x3: the review's grids up to the x/y order. `candidates()` keeps 96 and 126 and rejects 97, 127 and 191; 62 = 2x31x1 (ghost ratio 17.2) against 60 = 4x5x3 (9.3). It honours pinned factors (2, 4, 6 for a pin of 2 up to 7) and falls back to the unpinned set. Every retained status carries the box, dimension, `procgrid`, `ghost_cutoff` (read with `info communication`, since the library interface has no accessor), `processors_pinned` and `processors_notice`, and `procgrid` matched the replica in every run. Integration round 3 (scratch): every `processors` substitution is copied into `manager.log` each segment; a fixed schedule used 3 as 2 and 5 as 4; an explicit `-np 3` was kept as asked, with a note; a revert may return to the count left, off the grid. Repair, confirmed by the repair verifier (D2): `driver.script_processors` reads the pinned factors from the script text before launch. It follows `include` files and `if` branches up to the first system creator, fills in `-var` values and index, world, universe, uloop, string and getenv variables, counts a `grid custom` file as pins, and returns "unknown" for an equal-style variable, `$(...)`, a `processors`, `dimension` or `include` command inside an `if`, or an unreadable file (SCRIPT_SCAN_MAX_FILES 64); importing the driver loads neither lammps nor mpi4py. `Manager.pinned_start` (at start, not on a continuation) moves a derived start that breaks known pins to the largest compatible count at or below it, else the smallest within the held slots, else leaves the driver's `*` fallback; the move is logged and written as a `start` event, and an explicit `-np N` is kept with a note. The late snap covers only pins the text could not show. Desktop (repair integration round 3, scratch): `processors 2 * *` under `-np auto` starts at 6 on a 2x1x3 grid with no substitution (candidates 2, 4, 6); under `-np 3` the count is kept and each segment's substitution is in `manager.log`; `variable px equal 2` is unknown from the text, so seg00 and seg01 run at 7 with `*` substituted and logged, and the manager moves to 6 at the first stationary hold after the null relaunch; a `-var` pin starts at 6. The verifier's probes of `script_processors` (literal, map, part, continuation line, comment, index variable, `-var`, equal-style variable, `if` branch, 2d, all pinned) return the expected pins or "unknown". In the simulator (the real `Manager.pinned_start`), pins `3 * *` and `4 * *` start the derived 62 at 60 and `2 * *` at 62, and none of 36 runs had a segment that breaks the pins. Open (minor): pins known only late (an equal-style variable, a command inside an `if`) are never snapped while the controller wants more ranks (`start_snap_due` and `fold_start_snap` test `wants_more_ranks` first), so a run holding at the ceiling keeps the `*` substitution in every segment although a compatible count exists, against owner decision 2; pins read before launch are applied even when the compatible count is predicted slower, so the two owner decisions are applied in a different order for early and late pins (an owner question). The P0.9 dry run (`allocation.report`) prints the start derived from the slots, not the pin-adjusted one (documented in its docstring). Before launch the box is unknown, so the early move settles only the pins; a start that keeps them but is not grid-good waits for the start-snap rules (P0.3). The replica covers the one-level grid of an orthogonal box only (no `twolevel`, `numa`, `custom` or triclinic). |
+| P0.1b | Collective stop through the coupling (contract G4, replacing the earlier `MPI_Sendrecv` plan): the driver hands the manager's stop S to its fix between chunks; every cycle each fix pushes its stop request (0 when none) under a `mui_ms` tag at one fixed point and, after that cycle's barrier, rank 0 fetches the peer's value and broadcasts it inside the peer; the stop is agreed when both requested S at a cycle <= S - 1; the driver clips a chunk to end at S and stops there only if agreed, else continues and reports `stop.state` "declined", and the manager issues a fresh stop. The manifest records `stop_agreed`. | `driver.py`; `mscouple/src/fix_mui_multiscale.cpp`; `manager.py` (`stop_declined`, `reissue_stop`) | M14 | B | A control write that lands between the two peers' checks does not hang. **Done on the desktop, verified 2026-09-26; open: the cluster.** Verified (code): rank 0 of each fix pushes `mui_ms_stop` at the fixed shared origin on every exchange and, after the barrier, fetches the peer's value and broadcasts it with `MPI_Bcast`. The stop is agreed when both requests equal S at an exchange c ≤ S, the same as a hand-over at a chunk boundary at or before S-1. The driver-internal `fix_modify ID stop C` refuses to change an agreed stop that is still ahead, and every new fix starts at 0. The manifest carries `stop_request`, `stop_peer` and `stop_agreed`. The driver clips chunks to S and stops only if the stop was agreed; otherwise it reports "declined" and withdraws its request. A build without the keyword gives a clear error. The driver treats a vanishing control file as no stop and tracks `unfix` of the coupling fix. Evidence: `LammpsStopTests` (the real fix on the CPU build: in atom mode at the fix level, the S versus S+1 edge and a one-sided request; in mean mode through the driver, a late control ends with neither peer stopped and no hang, and one handed over at S-1 stops both at S). Every boundary of the retained runs was agreed in both manifests (282 and 537, 302, 10 and 30), including the stop inside seg01's first resumed chunk. Kokkos in mean mode: the verifier's run (262 and 576) and the round-3 `kk_mean_fixed` run. A declined stop: md declined 342 and withdrew it, the manager re-issued 384, and both fixes agreed. The simulator re-issued 119 declined stops in 1010 runs and dropped none. Open: the `remake_cluster.sh` rebuild (a peer with an old binary fails at the hand-off, and one whose fix never pushes the tag makes every stop declined); an accelerator peer with more than one rank; multi-node runs; the per-exchange cost of the extra sample, fetch and broadcast against pre-change binaries (it is counted in the push and fetch phase timers). |
+| P0.5 | Time limits and failures without editing the job script: job end from squeue `%e`/`%L` with a final checkpoint ahead of it (SIGUSR1/SIGTERM when sent); horizon = min(remaining run, time to job end - reserve); watchdog (no progress for max(30 s, 20 windows)); one retry on base nodes with host blacklist; safety checkpoints every 30-60 min while holding; keep the last two verified restart pairs; continuation from a verified pair under a derived, stable run-directory name. | `manager.py`; `launch.py:main` | M12, review row 14 | B | Time-limit and kill-and-continue tests with `FakeLammps`; a real two-segment desktop run. **Done on the desktop, verified 2026-09-26; open: the cluster.** Verified. Job end from squeue `%L`/`%e` (`allocation.JobEnd`, polled at most once a minute; `SLURM_JOB_END_TIME` before the first answer). Horizon = min(exchanges left, deadline cycle - current cycle); the deadline is the job end less a reserve of max(30 s, 3 x the slowest measured checkpoint). A final boundary lands ahead of it (run.json "checkpointed", exit 0). SIGTERM or SIGUSR1 to the manager places a final stop. A watchdog at max(30 s, 20 windows) that knows whether the peers are inside a coupled run, at the stop, or outside one; resumed segments get `--uncoupled-chunk`, so uncoupled runs report progress. The startup limit is keyed by launch path and node count. One retry from the last verified pair. When the first segment at a new count fails, the retry runs at the previous count, and the failed count is banned when it failed before its first coupled window or failed twice. Hosts named in a crash are blacklisted; none after a hang. A segment whose peers both checkpointed at the stop is kept despite a non-zero exit at teardown. Safety boundaries while holding, every max(30 min, measured transition cost / 1%) (the prior capped at 60 min), deferred while a verification is pending and skipped near the end. The restarts of the last two verified boundaries are kept. Continuation under `mscouple-<peer>-<peer>-<identity>[-N]`, where the identity hashes the scripts, their options, the input files they name and the `getenv` values they read, with an `flock` on `manager.lock`. Evidence: unit tests with fake peers, a fake SLURM and a fake job end. Integration round 3 with real LAMMPS on the desktop (scratch): a killed dpd driver; a stopped dpd driver ("no progress for 30.0 s", terminated, retried); one of 7 md ranks killed; a failure right after 7 -> 3 retried at 7 (`failed_counts` {3: 1}); SIGTERM to the manager (final boundary at cycle 441), then SIGKILL of everything, then completion from seg01 without repeating the passed null relaunch (222 + 219 + 2559 = 3000 exchanges); a finished run not reused; retention over four boundaries. The retained runs have two and three segments. Open: a real job end, continuation and retry on the cluster. PBS time limits are not read. `driver.py` does not ignore SIGUSR1, so a job-wide SIGUSR1 kills the drivers; only a signal to the `mscouple` process is promised. In a fixed schedule the job end is honoured only after the last scheduled boundary. seg00's setup and uncoupled equilibration are not timed, and a long non-`run` command after the coupled phase of a later segment can exceed the watchdog allowance. On a filesystem without `flock` the run proceeds unlocked. The repository's example job script names its run directory after the job, so it never continues a run. Safety boundaries cost 0.6-0.9% of wall time in heavy simulated runs (P0.2). |
+| P0.1c | Asynchronous acquisition with DMR@Jobs semantics: submit and record a pending growth; a pending growth freezes proposals and does not count toward `held_ceiling`; cancel if the pick drops or the grace period expires; place the boundary only after squeue reports RUNNING and ssh is verified. | `manager.py:Manager.secure_slots`; `elastic.py:SlurmPool.acquire` | C1 (proper fix), D7 | C | Tests for double acquisition, a pick that drops while pending, a partial grant. |
+| P0.4 | Satellite path: `--prefix` from `which mpirun`; no tree spawn, or a pre-flight launch on new hosts; one launch path once growth is possible; slots = sockets x cores / cpus_per_task; only nodes exactly `idle` without GPU GRES; `--mem=0 --hint=nomultithread` on satellite `sbatch` lines only; CPU partition of the base node type from `scontrol`/`sinfo`; `sbatch --test-only` first; hold on a manager heartbeat plus repeated `scontrol show job`. | `elastic.py:SlurmPool.launch`, `idle_nodes`, `acquire`, `satellite_script`; `tests/test_elastic.py` | M5, M6, M11 | C | A fake-SLURM case for each item (SMT, GRES, planned and powered-down nodes, partitions); on the cluster, fixed-schedule growth 63 -> 126 through one satellite (needs P0.8) before any closed-loop elastic run. |
+| P1.1 | Objective, decided 2026-09-25: wall time in every mode. Static and elastic both minimize predicted wall time; elastic grows while predicted wall time falls, that is, while the LCB of the saving over the horizon exceeds acquisition plus transition cost; candidates in whole-node steps beyond the held node (never `min(choice, held)` on a partial node); release only when predicted wall time falls (past rollover, needs P1.3), by whole satellites, replacing `release_step=1`; the balance point caps useful ranks; tolerance 0 (P0.2). Record satellite start, end and node-seconds in `segments.jsonl` (reported, not optimized). The `resource` objective is removed from the code (neither the product nor the harness uses it). Mode is derived, not chosen: growth is considered only when the pool is active (a SLURM job whose node list matches its task counts, with `sinfo` answering, as P0.9 prints; the first satellite's ssh check disables growth if it fails) and an idle node's predicted wall-time saving over the horizon exceeds acquisition plus transition cost; otherwise the run behaves as a static reservation. The P0.8 developer option forces static behaviour for E0, the E2 arms and the baselines. | `controller.py:main`; `manager.py:consult_controller`, `secure_slots`; `elastic.py:SlurmPool.release` | M1, m5, D11 | decided; controller side in B; the rest before C | Simulator h2 wall time and node-hours; E3. **Controller side implemented in Gate B, verified 2026-09-26 on the desktop and in simulation; the rest open.** Verified: wall time is the only objective. The `resource` objective and `--objective`, `--allowed-slowdown` and `--release-step` are gone from product and harness. Tolerance is 0 and held slots are free. The trust region is 2x inside the held slots and one node above them. Every change needs LCB > 0, H·LCB above the transition cost, and a lazy regret at least that cost. A release stands only if measured no slower, and a failed release bans at and below the released count. Simulator round 3, elastic h (30 runs, drift none, mild and strong): 62 -> 126 -> 190, one node per step, with the cycle falling at each growth, then holding past balance; +0.56% (light) and +2.36% (heavy) against the best static run. Repair, confirmed by the repair verifier (D7): a boundary onto a node count not yet reached is priced "measured" (that node count and launch path), "extrapolated" (an affine bound from the nearest measured node count on the same path, also for more of the held nodes than the segment runs on) or "bound" (the largest measured cost + UNMEASURED_PATH_S 10 s + 0.1 s per rank, the review's heavy transition); a satellite acquisition is the slowest granted one ("measured") or ACQUISITION_BOUND_S 40 s ("bound", mirroring `elastic.acquisition_bound_s()`, tied by a unit test); a growth beyond the held slots must repay transition plus acquisition, while the lazy gate waits for the transition alone. The manager passes `new_nodes`, `launch_path` and `acquisition_s`, times each `pool.acquire`, writes `acquisition_s` only for grants (`blocked_s` otherwise), reloads it on a continuation and falls back for a controller without the keywords. After the repair elastic h is +0.84% (light) and +2.73% (heavy), growth measured faster and no crash in all 40 elastic runs, first growth later (light 22 -> 58 s, heavy 52 -> 97 s); the slow-satellite worst seed went from +34-36% to +11-12% (the floor-fit fix and the start-snap rule, P0.2, P0.3). Open: satellite start, end and node-seconds are not recorded in `segments.jsonl`; release by whole satellites is not verified; D7's declared bounds are conservative against the simulator's truth (21.4 s extrapolated against 15.4 s measured for 62 -> 121; 24.7 s + 40 s for a satellite against about 3.5 s + 2-8 s), cost 0.03-0.56 points in the in-reservation rows and are to be calibrated on E1; a satellite that starts later than the 20 s grace is cancelled and retried about every 330 s without a grant (the slow-satellite seed 4 spends 1440 s at 62 ranks); E3. |
+| P1.2 | Fixed peer's cost dependence: mean mode commits and fetches on rank 0 only, then `MPI_Bcast` of the mean (keeps the MPI-wide mean semantics); atom mode announces each rank's subdomain ∩ region as its span; count `recv_ms` as active service; fit G(n) = g0 + g1·n with P0.2's conditioning and use `_balance_ranks`' quadratic root. | `mscouple/src/fix_mui_multiscale.cpp`; `monitor.py:active_service_ms`; `controller.py:main` | M9, D2 | after E0 | `mui_work` and `recv_ms` at 7, 63, 126, 252 ranks; an ablation in which the fitted g1 changes a decision, otherwise drop the wording. |
+| P1.3 | Rollover term: once three counts exist, fit T = a/n + b + c·h(n), h the per-rank ghost count of the chosen grid; pick the minimum of max(T_cpu, G(n)) at tolerance 0. | `controller.py` | C2 item 5, m1 | after E0 | E0 telemetry predicts the measured optimum within the noise. **Implemented in Gate B, verified 2026-09-26 (unit tests, simulator); E0 open.** The manager passes the box, ghost cutoff and pinned factors; h is `grid.cube_ghost_ratio` (the smooth ghost/owned ratio of a cube of the per-rank volume: the exact grid's ratio jumps between neighbouring candidates, 9.4 at 88 against 12.9 at 100 on the review box, and a c fitted on three counts turned those jumps into reverted releases in the simulator). c's significance uses the drift-aware between-segment variance, which removed the spurious rollovers of the monotone drift scenarios (median share of stationary consults on the rollover model 0). In simulator round 3, b1 light ends at 160-182 around the optimum 171 (+0.77% against the best static run); on b2, whose true curve is flat within 1.4% over 242-442, it explores 242 -> 442 and then releases or reverts. |
+| P1.4 | Replace hand-set constants: improvement thresholds = k·SE of autocorrelation-corrected scatter including the between-segment term, at a declared false-revert rate; cost factor = lazy capacity provisioning adopted from Lin et al.; minimum windows from the stationarity test. | `controller.py:main` (`--cost-factor`, `--min-improvement`, `--scatter-k`, `--min-windows`) | N2, N4 | after E0 | Ablation, derived gate against 3x/2%, in the simulator and in E2. **Implemented in Gate B (Step 3, Constants), verified 2026-09-26; the ablation against 3x/2% open.** The lazy gate accumulates each eligible count's regret at its predicted saving between consults, keeps it through consults where the count is not eligible but still predicted faster, drops it once the count is no longer predicted faster, and carries it across regime changes and same-count relaunches. The review-round version reset it at every CUSUM alarm and segment; the first repair round still reset it on any single ineligible consult and accrued at the lower bound, which under strong drift held h at 126 and a2 at 242 for whole 2 h runs (+14.7% and +18.4%); after the second repair round h heavy strong-drift is +2.32% and a2 +4.43%. Round 3 found a stall of another kind: kept per count, the regret is split across a flat optimum (b1, P0.2). The repair keeps one regret per move (verified 2026-09-26; b1 heavy seed 3 +7.25 -> +2.93%). Bounds that rest on the between-segment variance take the Student-t quantile at its Welch degrees of freedom (`drift_quantile`), a derived value, not a tuning one. Open (verifier): MIN_RELATIVE_SPREAD = 0.13 is justified in part by keeping the retained desktop fits (2/3, 3/4, 4/7) and accepting 63/126, which reads as calibration, not as a bound from the declared rate; in simulator round 3 the lazy wait costs 0.4-0.9 points in the heavy monotone cases, and after the repair 0.5-1.4 points, because the costs it waits for are priced higher (D7, P1.1). **2026-10-08:** the lazy gate now applies beyond the slots held and to a move back to a count already measured; a change inside the slots held to a count not measured yet does not wait (owner decision (b) as implemented). The heavy monotone rows' controller loss falls from 1.46-1.65 to 0.85-0.95 points (a2 heavy 3.72 -> 2.30); without the gate for measured counts too, c2 light moved between 136 and 140 up to seven times, so the gate stays as the hysteresis between measured alternatives. |
+| P1.5 | Make N3 real: segment-derived seed offset on replay for stochastic styles (classifier list: `pair_style dpd`, `dpd/tstat`, `/kk` variants, `fix langevin`, `temp/csvr`, `gld`, ...), changing the replayed command, not the file; move `acceptance.py` into `mscouple/` with PCA decorrelation, multiple-testing control and a power analysis; ensemble-free pre/post block test with effective-sample-size correction plus physical-validity checks, run by the manager after every accepted transition with rollback. | `driver.py:Driver.dispatch`; new module in `mscouple/`; `manager.py` | D9, seed replay, ECT fixes | after E0 | Injected faults caught (dropped per-atom fix state, wrong restart, replayed seeds, perturbed thermostat); false-alarm rate on ≥ 20 null relaunches; ensemble ≥ 20 members. |
+| P1.6 | Placement: rankfile from hwloc or `nvidia-smi topo` (DPD host rank on a GPU-local core, L3/NUMA neighbours free); the null relaunch doubles as a placement relaunch, keeping the placement with the lower G. | `manager.py:command`; `allocation.py:detect` | M10 | after E0 | G with GPU-local placement against the default at 63 ranks on the cluster; otherwise drop "host topology". |
+| P1.7 | Product versus harness accelerator floor: A/B inside E0 at 63 ranks; same-day desktop A/B (executable vs driver, template vs plain inputs, current vs older build). On CPU the driver matches the executable (31.95 vs 31.97 ms), so the A/B targets the GPU path: the 09-23 shared-library rebuild and the Kokkos library loaded through Python are the untested candidates. | runs only | M17, D3 | E0 | The 14% difference is attributed or removed. |
+| P1.8 | Equilibration-phase decisions: uncoupled chunk of ~1 s; phase-tagged chunk timing; stop inside a phase (checkpoint without manifest); MD-only a/n+b fit carried into production as the prior. | `manager.py`; `driver.py` | M16 | only if claimed | Desktop run with the switch; the prior equals the production fit within SE. |
+| P1.9 | Baselines (use-all, static-at-start, Ko/MMCT equal-time, Wang O<NxW point estimate, DS2-style one-shot inversion, ParEfficiency threshold) behind a developer-only policy option in the manager/driver path, not `run.sh`; keep the evidence register; re-run the deleted ensemble and `converge_*` cases through the current manager or drop them; fix `figures.py:93-99` and `report_page.py:44-46,152,160`. | `manager.py`; `controller.py`; `md_dpd_couette/figures.py`, `report_page.py` | D1 | before E2 | Simulator screen, then E2. **Figures and page repaired in Gate B and regenerated 2026-09-26 from the retained runs (evidence register): runs are found from `segments.jsonl`, and applied changes and proposals are counted separately. The baselines, the ensemble and the `converge_*` reruns are open.** |
+
+Under the wall-time decision P1.1 reduces to one rule for both modes: static
+and elastic minimize predicted wall time, elastic grows while predicted wall
+time falls, the balance point caps useful ranks, and the tolerance is 0
+(P0.2). Using fewer ranks than the wall-time optimum is never chosen to save
+cost. Operationally, cluster runs pass the P0.8 developer option until
+Gate C is verified.
+
+P2, later:
+
+- Persistent fixed peer (spawn or connect/accept through a PRRTE DVM, with a
+  reconnect step in the fix); first put the fixed peer's restart on
+  node-local `$TMPDIR` or `/dev/shm`. Matters for N1 positioning and for
+  removing the DPD discontinuity from N3, not for time.
+- Distributed restarts (`write_restart ... nfile`) once MD reaches millions
+  of atoms.
+- Horizon over later `run` commands: pre-scan the script and tag windows
+  with a run index.
+- Lease satellites of 30-60 min with renew/shrink boundaries, or reuse
+  DMR@Jobs.
+- Parallel or cheaper receive-side service on the accelerator peer: the 2x
+  ceiling of Step 4 and the only route to a large gain at the desktop
+  balance point (fetch the peer's point cloud once and interpolate in a
+  threaded loop, give the accelerator peer several host ranks, or use mean
+  mode where the physics allows; P1.2's rank-0 mean-mode exchange is one
+  route).
+- Poiseuille and SPH resume paths; solver adapters beyond LAMMPS.
+
+### Minimum cluster experiments
+
+These replace the former Step 5 table.
+
+| ID | Experiment | Establishes | Prerequisites |
+| --- | --- | --- | --- |
+| E0 | Static calibration sweep of one production-size workload: enlarged Couette, at least 10⁵ cycles or MD replicated 20-100x. Node-fitting, grid-good counts (on the example box 63, 126, 189, 252 or 240; recompute for the E0 box), 3 seeds each, `PROFILES=no`, through the product path with the P0.8 option and `--boundaries` past the end. Include the product-vs-executable A/B at 63 ranks (P1.7). | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; the oracle static, use-all and static-at-start baselines; the cause of the 14% floor gap on the cluster. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
+| E1 | Mechanism smoke on the cluster, `example_couette` as a smoke case only: fixed schedule 63 -> 32 -> 63 on one GPU node; a static 2-node reservation 63 -> 126 -> 63; one satellite growth 63 -> 126 through the fixed schedule; 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency. | Gate A; P0.4 and P0.1c for the satellite step |
+| E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
+| E3 | Elastic growth: the reservation holds only the GPU node, idle CPU nodes available. Fixed controller vs a static 1-node job vs a static k-node job at the E0 optimum. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job, acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
+| E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
+| E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |
+| E7 (optional) | A second cluster or GPU type. | Generality. | E2 |
+
+Report total wall time including transitions, node-hours spent, change
+count, false changes, recovery time, telemetry cost and the guard outcome of
+every transition. Keep physical parameters, integration cadence and the
+coupling schedule fixed when comparing policies.
+
+## Step history and design
+
+Steps are numbered by dependency. Their status lines are historical; the
+current status is at the top of this document.
+
+### Step 0. Reference workloads
+
+The load of interest is steady, so the controller is tested on convergence
+and holding, plus the one regime change most runs contain.
+
+1. **Deliberate mis-allocation.** Start production below and above the
+   optimum; the controller must reach the optimum and hold, every accepted
+   transition passing the guard.
+2. **Equilibration to production.** Uncoupled equilibration has no coupling
+   tax, so its optimum differs from the coupled stage (about 8 versus 4-5 on
+   the desktop). The driver executes the user's `run` commands itself but
+   executes the equilibration `run` as a single call, so nothing is timed
+   and no decision is taken there (M16, P1.8).
+3. **Heavy Couette on the cluster.** Now E0 and E2.
+
+Not allowed as load variation: moving the MD ownership boundary for
+performance (a physics decision), or changing DPD density or exchange
+cadence as a stand-in for a production workload.
+
+Item 1 results (2026-09-21, desktop, launcher, deleted
+`autotune_controller.py`): 2 -> 4 at the first boundary, then hold (2 -> 4
+on a predicted 5.7 s gain, cycle 42.4 -> 27.9 ms against a 27.7 ms
+single-launch baseline at 4); hold at 6 under the time objective (predicted
+1.3%, below the 2% minimum); 6 -> 5 stepwise under the resource objective;
+6 -> 3 ran 8.6% slower than predicted and was reverted; a forced rejection
+reran from the previous checkpoint, the rejected attempt kept as
+`seg01.rejected1`. Only `revert_demo` and `rollback_test`
+survive, produced with other settings (evidence register): history, not
+current evidence.
+
+### Step 1. Mechanism
+
+Segmented checkpoint/relaunch inside a maximum CPU allocation with a fixed
+accelerator rank count, the route of DMR with GROMACS; reallocation between
+segments, not in-place communicator resizing. Engineering, not a claim.
+
+(1) Both peers finish the same shared cycle, including its exchange and
+received updates. (2) Each writes its LAMMPS restart and a manifest (local
+timesteps, shared time and cycle, maps, coupling settings, completed
+sampling blocks, physical controls); a partial pair is not resumable.
+(3) Both relaunch with the selected CPU ranks and rebuild the MUI interfaces
+with a fresh epoch and a common cycle origin, so no cycle is replayed,
+skipped or fetched stale. (4) Driving and sampling resume at the correct
+time with distinct segment outputs; nothing is regenerated or
+re-equilibrated. (5) The cycle time is checked and, where enabled, the
+continuity test runs, with rollback to the latest consistent checkpoint.
+
+Status (2026-09-18, launcher, desktop): items 1-4 implemented. Boundaries
+fall on exchange steps and profile block boundaries; the launcher checks
+equal cycles, exchange counts and periods and both restarts; the relaunched
+fix asserts the restored cycle so the next exchange is C+1. Same-rank
+continuation resumes with bit-identical thermodynamic state at the boundary
+step (`segments_det_*`); the launcher's 2 -> 4 change has no retained run,
+the driver's 4 -> 2 does (`plain_relaunch_2`). On a 4-rank GPU run of 600
+cycles split 200/200/200 (`segments_null_*`): 0.5 s non-loop time per
+boundary, 3.6 MB of restarts, a post-restart transient confined to the first
+20-exchange window (about 2 ms per exchange). The fixed GPU peer is
+relaunched at every boundary (m6).
+
+### Solver adapter contract
+
+The telemetry, manifest protocol, decision rule, continuity test and
+orchestration live at the coupling layer and are solver-agnostic. Each
+solver enters through an adapter that provides four things: (1) stop at a
+coupling cycle, after the exchange has been applied; (2) checkpoint its own
+restart there; (3) relaunch with a different rank count and read the
+restart with the new decomposition (native in LAMMPS; mesh codes usually
+need a re-decomposition whose cost the framework measures per solver);
+(4) resume at the manifest's cycle so the next exchange is C+1.
+
+The continuity test is generic in form (post-transition observables against
+reference bands) and solver-specific only in which observables it reads;
+deterministic peers can demand agreement to roundoff. LAMMPS is the first
+adapter, provided by the driver (Step 6) for any script without modifying
+it; the Couette template inputs remain the harness.
+
+### Step 2. Statistical-continuity test
+
+Continuity is defined statistically, not bitwise. Design: a reference
+ensemble of unreconfigured runs with independent seeds; per-block bands for
+received velocity per receive slab, temperature and density per slab and
+the raw profile bins; after a transition the next W blocks must fall inside
+the bands; a same-rank segmented run must pass (null test); failure triggers
+rollback. Bands, W and level are fixed before the controller experiments.
+
+Implementation (2026-09-21): `md_dpd_couette/acceptance.py` compares raw
+`fix ave/chunk` blocks of a segment against references generated with
+`SEED=1..N` (per peer, block and observable: z-scores against the ensemble
+mean and SD with a Student-t factor; pass on RMS z, mean z and outlier
+count). The launcher runs it through `SEGMENT_ACCEPT`, moving a failed
+segment aside and rerunning it from the previous checkpoint at most
+`SEGMENT_RETRIES` times.
+
+Role. The planned role is an in-run transition guard (P1.5, claim item 4):
+an ensemble-free pre/post block test plus physical-validity checks run by
+the manager after every accepted transition, with the ensemble-based ECT
+form as the research validation (E4). Until P1.5 lands the test is a
+harness-only validation instrument, is not a mode of the manager, and is
+not claimed. Its current weaknesses: the reference ensemble is deleted,
+every segment replays the same seeds, no decorrelation or multiple-testing
+control, no power analysis, and the only negative control is a steady
+wall-velocity change; its only false-alarm estimate is synthetic (iid Monte
+Carlo rejects 1 run in 40), and correlated bins make the real rate unknown
+(E4). The same-rank null relaunch the manager performs
+checks that the script can be resumed; it is not a continuity test.
+
+### Step 3. Decision rule
+
+Target model. With solver service C and coupling/host service M kept
+separate, the synchronized cycle for action a (change CPU ranks to m, or do
+nothing) is
+
+```text
+T(a, x) = max(C_cpu(a, x) + M_cpu(a, x),
+              C_gpu(a, x) + M_gpu(a, x))
+```
+
+and a change is proposed only when
+
+```text
+H * lower_confidence_bound(T(current, x) - T(a, x))
+    > upper_transition_cost(current, a) + safety_margin
+```
+
+with H the exchanges remaining before completion or the next regime change,
+and the transition cost covering both peers' checkpoint I/O, shutdown,
+launch, redistribution, MUI initialization and the post-restart transient.
+If H or T(a, x) lacks measured support, abstain or budget a bounded
+exploration counted in total runtime (P0.2's trust region); persistence,
+cooldown and rollback supplement the inequality but do not replace a
+credible prediction; estimates are updated after every change; grow and
+shrink are both handled.
+
+What is implemented (Gate B, `mscouple/controller.py`, held by the manager
+and consulted in process after each window; the module docstring is the
+full statement): the objective is wall time, pick tolerance 0. Each
+measured count keeps its stationary operating point (median cycle and each
+peer's active service, autocorrelation-corrected standard errors); the
+between-segment variance pools same-count segments and the regimes a
+detected change closed, so it carries the run's drift. An unmeasured count
+is predicted from the nearest measured one: CPU service a/n + b (prior b =
+0 from one count; the fit accepted by conditioning or relative spread,
+and since the repair used only when so identified, with counts closer
+than the relative spread pooled into one observation, else the prior;
+"flat", anchored on the current count, when the measurements show no
+scaling), plus c·h(n) from three counts spanning the relative spread, h
+the smooth ghost ratio of the CPU peer's box (P1.3); accelerator service
+G(n_current) + g1 (m - n_current), g1 fitted from the accelerator's
+service over matched windows across count-changing boundaries (operating
+points minutes apart read drift as a slope), accepted when significant
+and conditioned, floored at the smallest G measured; the cycle as Clark's
+E[max] of the two, model against model, with (since the repair) a
+per-cycle imbalance scatter inverted from the measured cycle excess near
+balance, capped by counts that contradict it. A change needs LCB > 0,
+H·LCB > transition cost (plus the acquisition time for a growth beyond
+the held slots; a boundary onto new nodes is priced measured,
+extrapolated or at a declared bound), and a lazy-capacity-provisioning
+regret (the time the move would have saved at the best eligible count's
+predicted saving, kept while some count is still predicted faster on the
+same side, carried across regime changes and same-count relaunches; kept
+per count before the repair) at least the transition cost. The LCB's error takes each error's adverse shift through
+max(C, G), a prediction anchored on the current count carries only that
+segment's own error, and its quantile is the Student-t one at the Welch
+degrees of freedom of the between-segment variance (12.7 at one
+same-count pair, 2.78 at four), since that variance is pooled from few
+pairs early in a run. Trust
+region: inside the slots held, from n_min/2 to 2 x the largest count
+observed (held slots are free, so the review's "n + one node" bound is
+applied only above them, where one whole node per boundary is the limit;
+a 4-node reservation can step 121 -> 242 in one boundary). Verification
+over matched windows with the relaunch variance measured across
+same-count boundaries: a growth fails when significantly slower (an
+inconclusive slowdown waits for more windows), a release unless no
+slower; region bans that expire only on a regime shift beyond the
+measured drift (at the t quantile of its degrees of freedom); after a
+failed change another count replaces the revert only when predicted
+significantly faster than the count left; revert records never
+verified. An inconclusive growth waits for more windows; since the
+repair it is reverted on a slower point estimate once the matched windows
+are used up, banning only that count (before, it stood). The
+"CPU-bound at any allocation" label requires b̂ ≥ G - Z·SE(b) and, since
+round 3, no observed count whose CPU service lies significantly below G;
+it feeds only the reason text and the result. The manager's start snap
+onto the candidate set is recorded but not verified; since the repair the
+start moves before launch for pinned factors read from the script, and
+otherwise only when the controller predicts the snap to pay, or at a
+safety boundary when it predicts the target no slower. Not implemented:
+M_gpu as a function of the allocation beyond the linear g1 (P1.2), a
+topology term on the batch path (P1.6).
+
+Limits of the model, replacing the earlier "conservative in both
+directions" text. The first five items describe the pre-Gate-B controller
+the review measured; each says what Gate B changed. The limits that remain
+after Gate B follow the history item.
+
+- The b = 0 prior overestimates the balance point when starting above it
+  (the desktop case) but underestimates it when growing: from 63 ranks the
+  pick undershoots and convergence is geometric at rate b/G, giving median
+  boundary counts of 4-34 in simulation (b = 0.5-9 ms). For
+  `example_couette`, n* is 108.7 at b = 0, 171 at b = 5 and 427 at b = 10.
+  Gate B: the b = 0 prior is used only from one observed count, the floor
+  is fitted online from two, and growth is bounded by the trust region.
+- The absolute 1/n spread gate disables the floor fit at 13 or more ranks
+  (M2); adjacent-count fits at desktop counts are ill-conditioned (7 and 6,
+  then 5-7, in `auto_cpu_resource`). Gate B replaced the gate with the
+  conditioning rule and a relative-spread fallback (P0.2); its
+  identification defect, found by the first final verifier, is fixed by
+  the repair (below).
+- a/n + b is misspecified: the retained secant floors drift 4.70, 3.16 and
+  1.45 ms for n = 2-3, 3-4 and 4-6, and a power law (79.4·n^-0.891)
+  predicts 29.65 ms at 3 ranks against 29.96 measured where the secant b
+  gives 27.3 ms. The over-release seen in `revert_demo` is this
+  misspecification, not an empirical direction bias. Gate B adds the fit's
+  misfit and a log2 extrapolation penalty to the LCB from three counts, and
+  the rollover term (P1.3).
+- Growth extrapolates without support: `example_couette` picks 94-112 ranks
+  (median 107) from one operating point at 7 ranks, about 14x, at 100%
+  predicted efficiency, into the strong-scaling region the model cannot
+  represent. Gate B's trust region (2x the largest observed count inside
+  the held slots, one node above them) and P1.3's rollover term address
+  it.
+- The confidence bound covers two-window timing noise only (scatter
+  0.017-0.117 ms against a real 0.1-0.4 ms) and cannot see between-segment
+  variance. Gate B uses autocorrelation-corrected standard errors and the
+  pooled between-segment variance at its Student-t quantile.
+- History (no backing run; the `converge_*` runs are deleted): replayed with
+  a zero prior, `converge_from2_full` reproduced 2 -> 4 and then fitted
+  b = 4.3 ms, a = 76 ms (offline fits b 4.7-5.5, a 71-75); the
+  adjacent-count 6/5 fit of `converge_from6_resource_step` gave b < 0 and
+  was rejected, which, with the `auto_cpu_resource` fits, led to the spread
+  gate. On synthetic telemetry the controller recovers b exactly at the
+  second boundary (`mscouple/tests/test_controller.py`).
+
+Limits that remain after Gate B (final verifier and simulator round 3,
+2026-09-26, updated after the repair verifier and the simulator re-run the
+same day; the P0.2 row gives the evidence):
+
+- Floor-fit identification: fixed by the repair (close counts pooled, a
+  fit used only when identified). A residual: a fit can be identified on
+  the raw span while its pooled observations are closer than the declared
+  spread (60, 72, 80: 0.143 raw, 0.100 pooled).
+- The cycle excess: the repair inverts a per-cycle imbalance scatter from
+  the measured excess, so head room past balance is predicted (a2: 0.62%
+  at 506 against a true 0.46%), but the lower-bound gain gate still holds
+  in the simulator, and on the desktop the one head-room move (3 -> 6)
+  measured 0.6% against a predicted 3.5% (lower bound 1.5%).
+- The one-count b = 0 prior carries no variance, and the extrapolation
+  penalty needs three counts, so the first growth from one count is
+  predicted with an overconfident lower bound (b3: every seed tries 62 ->
+  72, reverts, and the pooled pair never predicts the release to 55).
+- The revert of an inconclusive growth has no gain gate, so with heavy
+  transitions it can cost a boundary between nearly equal counts (b1).
+- Boundaries onto more nodes are priced by declared bounds until
+  measured, which delays growth in the simulator (P1.1); the lazy wait was
+  the largest controller share of the heavy monotone loss until
+  2026-10-08, when it was waived inside the slots held for a count not
+  measured yet (Status 2026-10-08).
+- Between measured counts the lower bound has no misspecification term
+  (late micro-releases reverted), and g1 is linear, with no per-node step
+  (d; D8 not done).
+- A start at the ceiling never explored a release (design limit O1). Since
+  2026-10-08 it probes the release direction at its first safety boundary
+  (Status 2026-10-08), once unless the probe segment fails before its
+  telemetry is steady, which on a 2 h run leaves the first 30 minutes at
+  the start; a run or job shorter than about an hour never probes, and a
+  probe folded on a boundary that turns final carries into the next job's
+  restart without its boundary pair (Status 2026-10-09); the probe's own
+  decisions rest on one boundary pair.
+- Inside the slots held a release to a count not measured yet waits for no
+  lazy regret (owner decision (b)), so near balance, where the predicted
+  saving is within the model's error, such releases add boundaries and
+  some are reverted (c2 light, Status 2026-10-09).
+- The drift allowance between two measured counts does not grow with the
+  older measurement's age, so a count measured long before can look
+  faster after a slow drift (the flat rows' return to the probe's home,
+  Status 2026-10-09).
+- `decisions.jsonl` credits the consults a segment left unwritten to the
+  next segment's first record, so per-segment consult counts are off.
+
+Constants (Gate B). The hand-set `--cost-factor`, `--scatter-k`,
+`--tolerance`, `--min-improvement`, `--min-windows` and
+`--allowed-slowdown` are gone. What remains is one declared
+false-decision rate (FALSE_DECISION_RATE 2.5%, one-sided, giving Z and
+Z_TWO_SIDED), from which CONDITIONING, the stationarity half test, the
+CUSUM decision interval (ARL0 one hour of windows), ARM_EFFECTIVE and every
+LCB and verification bound follow, and documented bounds: TRUST_FACTOR 2,
+MIN_RELATIVE_SPREAD 0.13, MIN_EFFECTIVE 8, STATS_SPAN 1024 windows,
+MAX_CLOSED_REGIMES 32, MAX_EVALUATED 512 and RECORD_DIGITS 7 (see
+`controller.py`). The cost factor is the adopted lazy-capacity-provisioning
+rule (Lin et al.). TIE = 1e-9 is floating-point equality, not a tolerance.
+The repair added only constants stated as bounds, which its verifier
+confirmed: IMBALANCE_MAX 1.0 (the largest per-cycle scatter the excess is
+inverted for; an inversion that reaches it is no estimate),
+EXCESS_RESOLUTION 1e-6 (the rounding of two values stored to
+RECORD_DIGITS digits), UNMEASURED_PATH_S 10 s and UNMEASURED_PATH_PER_RANK_S
+0.1 s (the review's heavy transition, for a launch path never measured),
+ACQUISITION_BOUND_S 40 s (a mirror of `elastic.acquisition_bound_s()`,
+GRACE_S + SSH_TIMEOUT_S + 5 s, tied by a unit test) and the driver's
+SCRIPT_SCAN_MAX_FILES 64 (include cycles).
+The final verifier found no new user-facing parameter: `launch.py` still
+has only `--boundaries`, `--ranks-at`, `--window` and `--no-grow`, the
+controller's command line keeps only the harness priors `--b-ms` and
+`--g1-ms-per-rank` plus hidden manager flags, and no new environment
+variable is read; the repair verifier found the same after the repair (no
+new argparse option, environment variable or Policy field). One caveat is
+open: MIN_RELATIVE_SPREAD is justified in part by
+keeping the retained desktop fits, which reads as calibration (P1.4). The
+manager's P0.3 and P0.5 constants are commented as bounds or declared
+rates: BACKOFF_MAX_WINDOWS 64, WATCHDOG_MIN_S 30, WATCHDOG_WINDOWS 20,
+KILL_WAIT_S 10, RESERVE_FACTOR 3, CHECKPOINT_PRIOR_S 60, SAFETY_OVERHEAD
+1%, SAFETY_MIN_S 1800, SAFETY_MAX_S 3600, RETAINED_BOUNDARIES 2, and
+`allocation.JOB_END_POLL_S` 60.
+
+The `run.sh` harness (`SEGMENT_DECIDER` calling `controller.py` once per
+segment) still works, but each segment now needs at least MIN_EFFECTIVE x
+tau steady windows to become stationary: at least 9 windows even with
+independent windows. The old example of 200-cycle segments at
+`MONITOR_WINDOW=20` (10 windows) often holds with "telemetry not
+stationary", keeping a pending verification until a later segment
+completes it. Forty windows per segment (for example `MONITOR_WINDOW=5`)
+absorb a tau up to 4.8 (module docstring). The earlier harness experiments
+(Step 0: 2 -> 4 convergence, the over-release revert) need such settings
+when they are rerun (P1.9).
+
+Shrinking. Under the wall-time objective a release is chosen only when it
+lowers predicted wall time, which needs the rollover term or a significant
+accelerator slope, and it stands only if measured no slower; releasing
+ranks to save cost is not an objective. Two moves bypass this: the
+manager's start snap onto the candidate set (recorded, not verified; since
+the repair made only for pinned factors, or when the controller predicts
+it to pay, or at a safety boundary when it predicts the target no slower;
+P0.3), and a forced release when the reachable ceiling falls below the
+running count. Since the repair an inconclusive growth that is slower on
+its point estimate is also reverted, with only that count banned. Fewer active ranks in a fixed reservation
+do not release the reservation. The `resource` objective (allowed slowdown,
+one rank per boundary) is removed from the code, the harness included.
+
+### Step 4. Exchange lag: measured and removed
+
+The fix's cycle is push, `commit(t)`, `barrier(t)`, fetch at `t`,
+`forget(t-2)`. A lagged variant (barrier and fetch at `t - l*period`,
+l = 1, 2) was measured on the desktop at 2, 4 and 6 MD ranks on 2026-09-21.
+It did not shorten the cycle: the cycle is the longer peer's serial chain,
+and on the MD peer the barrier time is message reception inside the barrier
+call, not waiting. The delayed feedback stayed accurate and stable: the
+lagged runs passed every acceptance criterion against the seed ensemble, and
+VRELAX=1 showed no instability at l = 1 or 2. The keyword, launcher control, inputs, runs and figures were removed on
+2026-09-22; no run backs the measurement. It stands for the ceiling
+argument: the accelerator chain is about 2.7 ms of device work and about
+25 ms of host-side coupling service, so the 2x gain needs cheaper or
+parallel receive-side service (P2). A delayed fetch returns only as part of
+that asynchronous service.
+
+### Step 6. Driver: run unmodified user scripts
+
+Requirement (2026-09-23): the user supplies two LAMMPS scripts, each with
+one `fix mui/multiscale` line; no resume branch, include, launcher-sized
+`run` or `write_restart` in the script. A driver process per peer runs the
+script through the LAMMPS library interface:
+
+1. **Execution and chunking**: commands are issued line by line (`include`
+   followed, `variable` and `if` passed through); every `run N` executes in
+   chunks of one coupling window once the coupling fix exists, so the driver
+   can stop after any exchange; before the coupling fix exists, a `run` is
+   issued as one LAMMPS call: it cannot be stopped and no chunk timing is
+   recorded (`--uncoupled-chunk` defaults to 0; since Gate B the manager
+   passes window x cadence to resumed segments once it knows the cadence,
+   so the watchdog sees progress, but no decision is taken there; M16,
+   P1.8).
+2. **Stop, checkpoint, exit** at the cycle the manager requests, with the
+   solver restart and the coupling manifest (Step 1 protocol).
+3. **Relaunch and replay**: the script is replayed from the top, issuing
+   `read_restart` in place of state-creating commands (`read_data`,
+   `create_box`, `create_atoms`, `lattice`, `mass`, `velocity`,
+   `displace_atoms`, `delete_atoms`, `change_box`, `reset_timestep`, `set`),
+   skipping or shortening `run` commands up to the restored timestep, and
+   re-issuing what the restart does not store (regions, fixes, computes,
+   dynamic groups, `timestep`, `thermo`, `neighbor`); the coupling fix gets
+   `resume C`. `processors` was dropped with the box-defining commands;
+   since Gate A it is re-issued before `read_restart` and fitted to the
+   count (P0.6a), and since Gate B every substitution reaches `manager.log`.
+   Stochastic styles are replayed with the same seeds (P1.5). Since Gate B
+   the driver also hands the manager's stop to its fix for the collective
+   agreement (P0.1b) and tracks `unfix` of the coupling fix.
+4. **Null relaunch as the script check**: at the first boundary the manager
+   relaunches at the same count and compares manifests, exchange counts and
+   the thermodynamic row at the boundary step; virial columns may differ
+   when stochastic pair forces are redrawn. Telemetry flows through status
+   files and the monitor JSONL.
+
+Verification (2026-09-23, desktop, pre-package code; directories in the
+evidence register):
+
+| Stage | Outcome |
+| --- | --- |
+| (a) template inputs, no segments | All 22 common thermo rows identical on both peers against the executables, velocity blocks byte-identical, 5 exchanges each. |
+| (b) same-rank relaunch; 4 -> 2 | Boundary at cycle 10; manifests at cycles 10 and 20, 10 exchanges each; LAMMPS notes the processor-count change on `read_restart`. Boundary thermo row identical in the continuous run and both segments; per-atom fix state restored; static groups skipped, dynamic group re-declared, completed run skipped, straddling run shortened. |
+| (c) CPU loop from 2 | Null relaunch verified at cycle 100; 2 -> 3 at cycle 215 on a predicted 3.6 s gain against a recorded 0.37 s cost (0.50 s checkpoint to checkpoint); held; floor fit b = 5.2-5.5 ms. CPU DPD peer at 34 ms, balance 3. |
+| (c) resource objective from 7 | 7 -> 6 -> 5 at -0.2% cycle time each, then hold. Adjacent-count fits ill-conditioned. Not the product objective. |
+| (d) GPU peer through the Kokkos library | `pair dpd/kk` with a `kokkos_device` neighbor list in every segment; loop 2 -> 2 (null) -> 3, converged at 31.9 ms. The harness converges to 4 at 27.8 ms; the A/B is open (P1.7). |
+| (e) `example_couette` under the driver | Ran unmodified in `results_driver`: data file resolved from the script directory, outputs in the segment directory, both peers stopped at cycle 1000 with 1000 exchanges. The relaunch was refused because the two legacy scripts declared different shared coupling periods (1.0: MD dt 0.1 every 10, against 0.1: DPD dt 2e-5 every 1 with time scale 5000; the experiment launcher refuses the same pair); the manager now checks this at the first window. The later `results_mscouple` run used edited example inputs: `step 1.0/tratio`, `run 5000` / `run 50000`, `thermo 100`, `ave/chunk 100 10 1000`. |
+
+Every segment above has zero dangerous builds, no errors, lost atoms or
+NaNs, and exchange counts that sum to the run's cycles. The one exception
+is a Kokkos::Cuda finalize error at exit in `plain_gpu_continuous` and
+`plain_gpu_relaunch_2`, which predate the driver calling the library's
+Kokkos finalizer at exit (the executable's `main()` does this; the library
+leaves it to the caller); `auto_gpu_from2` and later runs are clean. The
+stage (e) run
+caught a wrong file-resolution rule; resolution is now limited to
+file-reading commands (`read_data`, `read_restart`, `read_dump`, `molecule`,
+the `*_coeff` commands, `variable ... file`), with a unit test.
+
+Known limits: `jump` loops and `run ... every` are refused; a `run` inside
+an `if` branch is chunked, because the driver dispatches branch commands
+itself; a coupling fix
+defined before the system exists cannot be resumed; a state-creating command
+missing from the classifier lists would run twice, which the null relaunch
+is there to catch.
+
+### Step 7. Derivation of the parameter surface
+
+| Launcher parameter | In the software (2026-09-26) |
+| --- | --- |
+| `MD_RANKS` (start) | The first node's share of the ceiling: on the desktop the ceiling itself (7); under SLURM/PBS the first node's slots minus the fixed peer, minus one core reserved for the manager unless the node has a core beyond its slots (62 on a fully slotted 64-core node). Since the Gate B repair it is moved before launch to the largest count that keeps pinned `processors` factors read from the script, and otherwise to a grid candidate (60) only when the controller predicts the move to pay, or at a safety boundary when it predicts it no slower (P0.3, P0.6b). An explicit `-np N` is kept, with a log note. The wall-time objective releases only when fewer ranks are predicted, then verified, faster; from a single observed count nothing predicts that, so a start above the balance point holds (design limit O1, `gateB_auto_gpu`). The start policy is to be decided from the start-policy simulation (not yet run) and E0, gated on the `recv_ms` telemetry (P0.10) (P1.1); starting at use-all is not adopted, because a failed release there costs +6.8 to +112% in simulation. |
+| `DECIDER_MAX_MD_RANKS` (ceiling) | Desktop: SMT-capable cores minus the accelerator peer's ranks (8 - 1 = 7). SLURM/PBS: all held slots minus the fixed peer, plus the slots of idle partition nodes while the pool is armed. No socket or NUMA term (P1.6). |
+| `MONITOR_WINDOW` | Derived from the measured cycle: about 1 s of wall time, at least 10 cycles (desktop: 20 -> 23 at 42.6 ms; 20 -> 28 -> 29 at 35 ms). Before Gate B it was derived from the pre-change cycle, so after a k-fold speedup windows spanned about 1/k s (m4); since Gate B it comes from the controller's predicted cycle at the new count (`gateB_auto_gpu_from2`: 23 -> 33 at a predicted 30.7 ms), or from the latest measured cycle after a partial grant or a same-count relaunch (P0.3). |
+| `SEGMENT_CYCLES` | Removed: a boundary is placed for the null relaunch (at the first stationary consult), when the controller proposes a change, and, since Gate B, for safety while the count holds, ahead of the job's end and for a retry (P0.5). |
+| `SEGMENT_DECIDER`, `SEGMENT_ACCEPT`, `SEGMENT_RETRIES` | Removed from the product: the controller is built in; the continuity test is not wired (P1.5); since Gate B a failed or hung segment is retried once from the last verified pair (P0.5). The harness keeps `SEGMENT_DECIDER` with `controller.py` as a thin command-line wrapper (segment length requirement in Step 3). |
+| `--b-ms` | Fitted online, prior 0 (limits in Step 3). |
+| `DPD_RANKS` | The fixed peer's `-np`: the device count, not a tuning parameter. |
+| `MONITOR`, `PROFILES`, `OUTPUT_DIR`, physical variables | Telemetry always on; profiles and physics belong to the user's script; the output directory is the run directory. |
+
+Package (2026-09-24). `mscouple/` sits next to LAMMPS like MUI: the coupling
+fix (symlinked into `lammps/src` by `mscouple/install.py`) and the Python
+runtime, run as `python -m mscouple <mpirun line>` with `-np auto`; each
+peer loads the `liblammps.so` beside its executable. The developer options
+`--boundaries`, `--ranks-at` and `--window` give fixed schedules. No run
+directory of the 2026-09-24 `mscouple/examples/couette` verification (a CPU
+fixed schedule and an automatic GPU run) is retained;
+`example_couette/results_mscouple` is the one retained package run.
+
+Batch systems (2026-09-24). `mscouple/allocation.py` takes the ceiling from
+the SLURM or PBS allocation, the fixed peer launches first so it lands on
+the first node, and the CPU peer starts at the first node's share. Growth
+was chosen as the starting direction because starting at hundreds of ranks
+could leave MD past rollover; growth itself is limited by the same missing
+rollover term (Step 3), which P0.2's trust region and P1.3 address. The
+controller reports a pick clipped by the ceiling as `balance_pick`, and the
+manager ends with each peer's busy and waiting fractions.
+`example_couette/results_mscouple` (desktop, pre-`balance_pick` code): MD at
+7 ranks 206.0 ms per exchange (seg00 172.7 ms), DPD about 13 ms busy; picks
+of 94-112 ranks, clipped to the ceiling of 7, so it held. The 94-112 figure
+is the b = 0 value, a lower bound only within a/n+b, and ignores rollover.
+`example_couette` is too short (about 2 min at 63 ranks) for performance
+evidence: a mechanism smoke case on the cluster (E1); E0 carries performance.
+
+Elastic growth (2026-09-24). `mscouple/elastic.py` offers the controller the
+held slots plus the idle nodes of the job's partition; a pick above the held
+slots submits one satellite job for whole idle nodes that must run within
+20 s or is cancelled (5-minute backoff); the next segment launches from a
+hostfile over ssh with the SLURM environment removed; released ranks cancel
+satellites at the boundary. It needs ssh into nodes of one's own jobs
+(pam_slurm_adopt). This is DMR's expand/shrink against the scheduler, done
+from outside the application, as in DMRv2: engineering, not a claim. The
+manager blocks for up to about 40 s during acquisition (squeue polled up to
+20 s, then an ssh check of up to 20 s) and then writes a stop cycle computed
+before the block, so a successful acquisition very likely aborts the run
+(C1); P0.1a is
+the minimum fix and P0.1c makes acquisition asynchronous, after which the
+acquisition latency is off the critical path. `job_mscouple.slurm` reserves
+one GPU node. Unit-tested against a fake SLURM (`mscouple/tests/test_elastic.py`);
+never run on a cluster.
+
+## Hardware venue
+
+Development and mechanism work happen on the desktop workstation (8
+performance cores plus efficiency cores, one GPU). Publication runs happen
+on the Clemson cluster. Between them:
+
+- The performance-core cliff disappears; SLURM slot counts prevent the
+  desktop's oversubscription. The topology question becomes cores per GPU
+  node, socket and NUMA placement of the accelerator host rank, and whether
+  MD shares the GPU node (P1.6).
+- The host-service floor moves: MUI fetch scales with the particle count in
+  the receive region, and peers on different nodes pay interconnect latency
+  in the barrier and fetch.
+- Slurm controls placement and binding. `md_dpd_couette/job_autotune.slurm`,
+  `example_couette/job_couette.slurm` and `example_couette/job_mscouple.slurm`
+  are the starting points; site-specific module paths and partitions stay
+  documented overrides. Use `PROFILES=no` and explicit binding for timing;
+  the same 4-rank probe has measured very differently bound and unbound.
+
+Measure on the cluster before any efficiency claim (E0, E1): b and G(n)
+with `mui_work` and in-barrier receive time at grid-good counts; transition
+cost per (node count, launch path), including imports of Python, mpi4py and
+the 212 MB Kokkos `liblammps.so` of `lammps/build_kk` from a shared
+filesystem; satellite start latency
+and the queue wait of an equivalent static job; window noise, its
+autocorrelation and between-segment variance; product against harness G;
+slot detection under the site's SMT settings; per-node solver time
+(`solver_by_host`), since satellites of different speed confound the
+cross-segment fit of b.
+
+Desktop results stay valid as motivating examples (the host-service floor,
+the 14% product-path gap), not as the publication's performance numbers.
+
+## Physical reporting rules
+
+Retain raw velocity blocks and thermodynamic logs for matched physical times
+in named `results/` directories. Plot selected blocks directly with the bin
+averages LAMMPS already wrote. Use particle and state continuity, exchange
+counts and the statistical continuity test for restart correctness; visual
+agreement alone is not proof, and bitwise agreement is not the stochastic
+target.
+
+## Claim
+
+**What the current evidence supports (desktop only).** For the Couette
+workflow on one desktop, the repository runs two unmodified LAMMPS scripts
+as a coupled CPU/GPU pair, verifies once by a same-rank relaunch that they
+survive checkpoint and replay, moves the CPU peer between rank counts at
+0.50-0.90 s per boundary checkpoint to checkpoint (0.67-0.75 s measured
+from the drivers' phase stamps with the Gate A and B code), and on the
+product GPU path went from 2 ranks to its balance point of 3 at the first
+proposed change. With the Gate B code that change was verified over
+matched windows (-26.1% with the repaired code); the repaired code then
+tried 6 ranks on predicted head room, measured no significant gain, and
+after a host-side step at 6 released to 3, verified faster, ending on the
+count measured fastest; every boundary was a stop both fixes agreed (Steps
+1, 6, 7; evidence register). Failure, time-limit and continuation handling
+ran on the desktop in session scratch only. With the owner decisions of
+2026-10-08 a start at the ceiling probed the release direction at its
+first safety boundary on the desktop (7 -> 5, 3-7% faster than 7 after the
+host-side step), the probe's boundary pair fitted the accelerator's slope,
+and a start at 2 moved to 4 at once and was verified -26.6% (Status
+2026-10-08); on the code after the second review's fixes the same start at
+the ceiling went on from the probe count 5 to 4 by a verified release
+(-2.75%; Status 2026-10-09). The Gate B decision rule meets its
+decision-only simulator targets except in five rows of four scenarios: a2
+heavy and b3 (heavy and light), where the start count or one exploratory
+growth makes the loss structural, and two of the rule's own near balance
+(c2 light's 5 decision boundaries from releases to counts not measured
+yet, one elastic-stress seed about 0.3-0.5% slower; P0.2, Status 2026-10-09). The
+statistical continuity test exists in the harness only, its reference
+ensemble is deleted, and it is not a mode of the manager. Nothing has run
+on a cluster, and the cluster path has the open Gate A-C items listed at
+the top.
+
+**Claim to aim for** (the review's section 5; each item conditional as
+stated):
+
+1. **System.** mscouple is, to our knowledge (pending the missing search
+   angles), the first tool to perform process-level malleability of only the
+   CPU peer in a concurrent, two-way CPU/GPU particle coupling: it runs the
+   user's unmodified LAMMPS scripts, restarts both stochastic peers at a
+   shared coupling cycle, and, after Gate C and E3, grows into idle nodes
+   through satellite jobs (engineering, following DMRv2). Cite Ko 2010 and MMCT (two-sided, CPU),
+   Wang 2023, DYFLOW and Colza (in situ), and SC '25 ICON (static CPU/GPU).
+2. **Decision rule (after P0.2 and P1.4).** A combination of known pieces:
+   online-measured transition cost with a same-count null relaunch, a
+   prediction-variance LCB, region bans and grid-aware candidates, with
+   constants adopted from lazy capacity provisioning. An ablation on the same
+   runs shows it avoids the false or futile moves of a Wang-style
+   point-estimate gate, a Ko/MMCT equal-time rule, a DS2-style one-shot
+   inversion and a ParEfficiency threshold policy.
+3. **Regime map, measured on the cluster.** Where malleability pays over
+   both static at start and use-all (rollover inside the ceiling, a fixed-peer
+   cost that grows with n); what it costs elsewhere (target within about 1%
+   of use-all in the monotone regime); what elastic growth buys in wall time
+   and costs in node-hours, with the queue wait of the equivalent static job.
+4. **Physics guard (after P1.5).** An ECT-style test used in-run as a
+   transition guard that catches injected transition faults at a measured
+   false-alarm rate, with the seed-replay hazard removed.
+
+The "Do not claim" list in the novelty section applies to every write-up.

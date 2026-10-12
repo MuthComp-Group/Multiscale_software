@@ -1,0 +1,7 @@
+fix couple dpd_fluid mui/multiscale mpi://dpd/interface &
+    dpd_push dpd_receive ${dpd_every} &
+    scale ${dpd_length_scale} ${dpd_time_scale} ${dpd_mass_scale} &
+    exchange velocity velocity x mode ${coupling_mode} &
+    radius ${sample_radius} relax ${velocity_relax} 0.0 &
+    monitor ${monitor_file} window ${monitor_window} &
+    manifest ${manifest_file} resume ${resume_cycle}

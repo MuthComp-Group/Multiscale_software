@@ -100,17 +100,16 @@ fix couple all mui/multiscale mpi://md/interface pregion fregion ${nevery} &
 
 compute cc1 all chunk/atom bin/1d z lower 5.0 units box
 compute mychunk all vcm/chunk cc1
-fix out all ave/chunk 100 100 10000 cc1 vx norm sample file v_md.out 
+fix out all ave/chunk 100 10 1000 cc1 vx norm sample file v_md.out 
 # fix density haha ave/chunk 100 10 1000 cc1 density/mass density/number norm sample file mddensity.out
 # fix temp all ave/time 100 10 1000 c_newT1 c_newT2 c_newT3 c_newT4 file mdtemp.out
 
 #dump temperature all custom 1000 dump.out c_newT  
 timestep ${dt}
 
-thermo 10000
+thermo 100
 #thermo_modify temp mobile
 thermo_modify lost warn
 dump mydump all atom 10000 md.lammpstrj
 #restart 10000 md.*restart
-run 5000000
-#run 50000                     
+run 50000               

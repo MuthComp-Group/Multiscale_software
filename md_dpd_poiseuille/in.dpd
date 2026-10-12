@@ -1,0 +1,121 @@
+# Upper, coarse-grained three quarters of the shared Poiseuille channel
+
+variable equil_steps        index 0
+variable production_steps   index 10000
+variable thermo_every       index 1000
+variable profile_enabled    index 1
+variable dpd_every          index 10
+variable profile_samples    index 100
+variable profile_frequency  index 1000
+variable profile_bins       index 45
+variable profile_bin_width  index 1.0
+variable profile_file       index velocity_dpd.out
+variable coupling_enabled   index 1
+variable monitor_file       index none
+variable monitor_window     index 100
+variable drive_enabled      index 1
+variable sample_radius      index 3.0
+variable coupling_mode      index atom
+variable velocity_relax     index 1.0
+variable run_style_name     index verlet
+variable dpd_temperature    index 0.375
+variable particle_density   index 1.0
+variable dpd_length_scale   index 2.0
+variable dpd_time_scale     index 2.0
+variable dpd_mass_scale     index 2.6667
+variable dpd_conservative   index 26.0
+variable dpd_dissipative    index 4.5
+variable dpd_dt             index 0.0025
+variable dpd_xlo            index 0.0
+variable dpd_xhi            index 10.0
+variable dpd_ylo            index 0.0
+variable dpd_yhi            index 10.0
+variable dpd_zlo            index 5.0
+variable dpd_zhi            index 50.0
+variable wall_zlo           index 49.0
+variable push_zlo           index 13.0
+variable push_zhi           index 15.0
+variable receive_zlo        index 10.0
+variable receive_zhi        index 12.0
+variable buffer_zhi         index 10.0
+variable buffer_damp        index 0.05
+variable dpd_body_force     index 0.004
+variable dpd_parabola_coeff index 0.00043478
+variable surface_lo         index 2.0
+variable surface_hi         index 98.0
+
+variable dpd_particles equal round(${particle_density}*(${dpd_xhi}-${dpd_xlo})*(${dpd_yhi}-${dpd_ylo})*(${dpd_zhi}-${dpd_zlo}))
+
+units          lj
+dimension      3
+boundary       p p f
+atom_style     atomic
+
+region         dpd_box block ${dpd_xlo} ${dpd_xhi} ${dpd_ylo} ${dpd_yhi} ${dpd_zlo} ${dpd_zhi} units box
+create_box     1 dpd_box
+create_atoms   1 random ${dpd_particles} 32413 dpd_box
+mass           1 1.0
+
+region         upper_wall block INF INF INF INF ${wall_zlo} ${dpd_zhi} units box
+group          dpd_wall region upper_wall
+group          dpd_fluid subtract all dpd_wall
+
+neighbor       0.5 bin
+neigh_modify   delay 0 every 1 check yes
+comm_modify    vel yes
+
+pair_style     dpd ${dpd_temperature} 1.0 64739
+pair_coeff     1 1 ${dpd_conservative} ${dpd_dissipative} 1.0
+
+velocity       dpd_fluid create ${dpd_temperature} 45216 mom yes rot no dist gaussian
+velocity       dpd_wall set 0.0 0.0 0.0
+
+compute        thermal dpd_fluid temp/profile 1 0 0 z ${profile_bins}
+
+fix            integrate dpd_fluid nve
+fix            integrate_wall dpd_wall nve
+fix            hold_wall dpd_wall setforce 0.0 0.0 0.0
+fix            bounds dpd_fluid wall/reflect zlo EDGE zhi EDGE units box
+
+# lscale maps the DPD upper push slab onto the MD receive slab and the DPD
+# lower receive slab onto the MD push slab. Velocity and force scales are derived.
+region         dpd_push block INF INF INF INF ${push_zlo} ${push_zhi} units box
+region         dpd_receive block INF INF INF INF ${receive_zlo} ${receive_zhi} units box
+region         dpd_outer block INF INF INF INF ${dpd_zlo} ${buffer_zhi} units box
+group          dpd_outer dynamic dpd_fluid region dpd_outer every ${dpd_every}
+
+run_style      ${run_style_name}
+timestep       ${dpd_dt}
+thermo         ${thermo_every}
+thermo_style   custom step atoms c_thermal ke pe etotal
+
+run            ${equil_steps}
+reset_timestep 0
+
+# Same analytic Poiseuille parabola as the MD side, expressed in DPD-local
+# units: the atom's local z is mapped to the shared frame by dpd_length_scale,
+# and the resulting shared velocity target is mapped back by dividing out the
+# velocity scale (folded into dpd_parabola_coeff by run.sh). The upper wall
+# stays stationary here (unlike Couette's moving wall).
+variable       init_vx atom "v_dpd_parabola_coeff*(v_dpd_length_scale*z-v_surface_lo)*(v_surface_hi-v_dpd_length_scale*z)"
+velocity       dpd_fluid set v_init_vx 0.0 0.0 sum no units box
+
+# The lower DPD outer overlap is outside DPD ownership. Keep it as a matched
+# fluid-surface analytic reservoir, using the same parabola as the MD side,
+# rather than allowing the reflecting zlo boundary to feed an unrelated shear
+# state into the DPD receive slab.
+variable       buffer_fx atom "(v_init_vx-vx)/v_buffer_damp"
+fix            buffer_reservoir dpd_outer addforce v_buffer_fx 0.0 0.0
+
+if             "${drive_enabled} == 1" then &
+                 "fix drive dpd_fluid addforce ${dpd_body_force} 0.0 0.0"
+
+if             "${coupling_enabled} == 1" then &
+                 "include couple_dpd.in"
+
+if             "${profile_enabled} == 1" then &
+                 "compute zbin dpd_fluid chunk/atom bin/1d z lower ${profile_bin_width} units box" &
+                 "fix profile dpd_fluid ave/chunk ${dpd_every} ${profile_samples} ${profile_frequency} zbin vx density/number temp norm sample bias thermal adof 3.0 cdof -1.0 file ${profile_file}"
+
+run            ${production_steps}
+if             "${coupling_enabled} == 1" then "include mui_timing.in"

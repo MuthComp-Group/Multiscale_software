@@ -1,0 +1,110 @@
+# Upper, coarse-grained three quarters of the shared Couette channel:
+# user-style script without resume branch, include or checkpoint.
+
+variable equil_steps        index 0
+variable warmup_steps       index 5000
+variable production_steps   index 10000
+variable thermo_every       index 1000
+variable dpd_every          index 10
+variable profile_samples    index 400
+variable profile_frequency  index 4000
+variable profile_bins       index 45
+variable profile_bin_width  index 4.0
+variable profile_file       index velocity_dpd.out
+variable seed               index 0
+variable sample_radius      index 3.0
+variable coupling_mode      index atom
+variable velocity_relax     index 1.0
+variable run_style_name     index verlet
+variable dpd_temperature    index 0.375
+variable particle_density   index 1.0
+variable dpd_number_density index ${particle_density}
+variable dpd_length_scale   index 2.0
+variable dpd_time_scale     index 2.0
+variable dpd_mass_scale     index 2.6667
+variable dpd_conservative   index 26.0
+variable dpd_dissipative    index 4.5
+variable dpd_xlo            index $(0.0/v_dpd_length_scale)
+variable dpd_xhi            index $(40.0/v_dpd_length_scale)
+variable dpd_ylo            index $(0.0/v_dpd_length_scale)
+variable dpd_yhi            index $(40.0/v_dpd_length_scale)
+variable dpd_zlo            index $(38.0/v_dpd_length_scale)
+variable dpd_zhi            index $(200.0/v_dpd_length_scale)
+variable wall_zlo           index $(196.0/v_dpd_length_scale)
+variable push_zlo           index $(52.0/v_dpd_length_scale)
+variable push_zhi           index $(60.0/v_dpd_length_scale)
+variable receive_zlo        index $(40.0/v_dpd_length_scale)
+variable receive_zhi        index $(48.0/v_dpd_length_scale)
+variable buffer_zhi         index $(40.0/v_dpd_length_scale)
+variable buffer_damp        index 0.05
+variable wall_velocity      index 1.0
+variable initial_vlo        index 0.1
+variable initial_vhi        index 1.0
+variable dpd_dt             index $(0.005/v_dpd_time_scale)
+
+variable dpd_particles equal round(${dpd_number_density}*(${dpd_xhi}-${dpd_xlo})*(${dpd_yhi}-${dpd_ylo})*(${dpd_zhi}-${dpd_zlo}))
+
+units          lj
+dimension      3
+boundary       p p f
+atom_style     atomic
+
+region         dpd_box block ${dpd_xlo} ${dpd_xhi} ${dpd_ylo} ${dpd_yhi} ${dpd_zlo} ${dpd_zhi} units box
+create_box     1 dpd_box
+create_atoms   1 random ${dpd_particles} $(32413+v_seed) dpd_box
+mass           1 1.0
+
+region         upper_wall block INF INF INF INF ${wall_zlo} ${dpd_zhi} units box
+group          dpd_wall region upper_wall
+group          dpd_fluid subtract all dpd_wall
+
+velocity       dpd_fluid create ${dpd_temperature} $(45216+v_seed) mom yes rot no dist gaussian
+velocity       dpd_wall set 0.0 0.0 0.0
+
+neighbor       0.5 bin
+neigh_modify   delay 0 every 1 check yes
+comm_modify    vel yes
+
+pair_style     dpd ${dpd_temperature} 1.0 $(64739+v_seed)
+pair_coeff     1 1 ${dpd_conservative} ${dpd_dissipative} 1.0
+
+compute        thermal dpd_fluid temp/profile 1 0 0 z ${profile_bins}
+
+fix            integrate dpd_fluid nve
+fix            integrate_wall dpd_wall nve
+fix            hold_wall dpd_wall setforce 0.0 0.0 0.0
+fix            bounds dpd_fluid wall/reflect zlo EDGE zhi EDGE units box
+
+region         dpd_push block INF INF INF INF ${push_zlo} ${push_zhi} units box
+region         dpd_receive block INF INF INF INF ${receive_zlo} ${receive_zhi} units box
+region         dpd_outer block INF INF INF INF ${dpd_zlo} ${buffer_zhi} units box
+group          dpd_outer dynamic dpd_fluid region dpd_outer every ${dpd_every}
+
+run_style      ${run_style_name}
+timestep       ${dpd_dt}
+thermo         ${thermo_every}
+thermo_style   custom step atoms c_thermal ke pe etotal
+
+# uncoupled equilibration, the initial ramp, and the wall drive
+run            ${equil_steps}
+reset_timestep 0
+velocity       dpd_fluid ramp vx ${initial_vlo} ${initial_vhi} z ${dpd_zlo} ${dpd_zhi} sum yes units box
+velocity       dpd_wall set ${wall_velocity} 0.0 0.0
+
+variable       buffer_fx atom "(v_initial_vlo+(z-v_dpd_zlo)*(v_initial_vhi-v_initial_vlo)/(v_dpd_zhi-v_dpd_zlo)-vx)/v_buffer_damp"
+fix            buffer_reservoir dpd_outer addforce v_buffer_fx 0.0 0.0
+
+# the coupling: one line; the manager adds its telemetry and manifest keywords
+fix            couple dpd_fluid mui/multiscale mpi://dpd/interface &
+               dpd_push dpd_receive ${dpd_every} &
+               scale ${dpd_length_scale} ${dpd_time_scale} ${dpd_mass_scale} &
+               exchange velocity velocity x mode ${coupling_mode} &
+               radius ${sample_radius} relax ${velocity_relax} 0.0
+
+run            ${warmup_steps}
+compute        zbin dpd_fluid chunk/atom bin/1d z lower ${profile_bin_width} units box
+fix            profile dpd_fluid ave/chunk ${dpd_every} ${profile_samples} ${profile_frequency} zbin vx density/number temp norm sample bias thermal adof 3.0 cdof -1.0 file ${profile_file}
+run            ${production_steps}
+
+print "MUI_TIMING exchanges=$(f_couple[1]:%.0f) push=$(f_couple[2]:%.9g) commit=$(f_couple[3]:%.9g)"
+print "MUI_TIMING barrier=$(f_couple[4]:%.9g) fetch=$(f_couple[5]:%.9g) forget=$(f_couple[6]:%.9g)"

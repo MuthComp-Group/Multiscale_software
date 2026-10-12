@@ -1,0 +1,466 @@
+# mscouple
+
+Couple two LAMMPS simulations through MUI and let the software choose the CPU
+peer's rank count while the run is in progress. You write ordinary LAMMPS
+scripts with one `fix mui/multiscale` each and launch them with the mpirun
+line you would type anyway, with `python -m mscouple` in place of `mpirun`
+and `-np auto` for the CPU peer. There is no launcher script, no parameter
+file and nothing to tune.
+
+```bash
+python -m mscouple --bind-to core \
+    -np auto lmp -in in.md : \
+    -np 1 lmp_kk -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.dpd
+```
+
+The same scripts also run without mscouple, with a fixed allocation:
+
+```bash
+mpirun -np 4 lmp -in in.md : -np 1 lmp_kk -k on g 1 -sf kk -in in.dpd
+```
+
+## Install
+
+Like MUI, mscouple sits next to LAMMPS and adds a command to it.
+
+1. Put `mscouple/` next to your LAMMPS tree and link the fix into it (the MUI
+   headers must already be in `lammps/src/mui`):
+
+   ```bash
+   python mscouple/install.py lammps        # --copy to copy instead of symlink
+   ```
+
+2. Build LAMMPS as a shared library, once for each build you use (for
+   example CPU and Kokkos/CUDA):
+
+   ```bash
+   cmake -S lammps/cmake -B lammps/build -D BUILD_SHARED_LIBS=on -D PKG_MOLECULE=on \
+         -D CMAKE_CXX_COMPILER=mpicxx
+   cmake --build lammps/build -j
+   cmake --build lammps/build --target install-python   # the lammps Python module
+   ```
+
+3. Make mscouple importable: `pip install ./mscouple` (this also provides a
+   `mscouple` command and installs `mpi4py`), or run it without installing
+   as `python path/to/mscouple ...`.
+
+Every rank loads `liblammps.so` from the directory of the executable named
+on the command line, so `lammps/build/lmp` and `lammps/build_kk/lmp` select
+their own builds, and no library symlinks are needed.
+
+## The command line
+
+```
+python -m mscouple [--run-dir DIR] [mpirun options] -np auto|N EXE [LAMMPS options] -in SCRIPT \
+                                                  : -np M     EXE [LAMMPS options] -in SCRIPT
+```
+
+- **Malleable peer:** the peer written `-np auto`. Outside a batch system it
+  starts at the rank ceiling derived from the node, which is the
+  SMT-capable cores minus the fixed peer's ranks; under a scheduler, see
+  below. Without `auto`, mscouple picks the first peer that
+  does not request a GPU and starts it at the `-np` you wrote.
+- **Fixed peer:** keeps `-np M` for the whole run.
+- **Pass-through:** everything else goes where mpirun would send it.
+  Options before the first `-np` go to mpirun. Options between `-np` and
+  the executable go to that app context. Everything after the executable
+  goes to LAMMPS, `-var` included.
+- **Peer names:** taken from the script names (`in.md` gives `md`). They
+  are used for file names only.
+- **Output:** written to `DIR`, which defaults to
+  `mscouple-<peer>-<peer>-<id>/` in the current directory, named after the
+  two scripts and the first eight hex digits of the run's identity
+  (`mscouple-md-dpd-3f2a9c1e/`), so runs of other scripts, inputs or `-var`
+  values never share a directory.
+  It holds one `segNN/` directory per segment with that segment's LAMMPS
+  logs, output files, restarts and telemetry, plus `manager.log`,
+  `segments.jsonl`, `decisions.jsonl` and `run.json`. The same command
+  started again continues an unfinished run there; see "Time limits,
+  failures and continuing a run".
+
+## Batch systems
+
+Inside a SLURM or PBS job the command line is the same. mscouple reads the
+allocation from the scheduler (`SLURM_TASKS_PER_NODE`, or
+`SLURM_JOB_CPUS_PER_NODE` over `SLURM_CPUS_PER_TASK`, or `PBS_NODEFILE`):
+
+- **Ceiling:** every allocated slot minus the fixed peer's ranks.
+- **Placement:** the fixed (GPU) peer is launched first, so it takes the
+  first slot of the first node.
+- **Start:** the CPU peer starts at the first node's remaining slots, less
+  one that is kept for mscouple's own process when every core of the node
+  carries a slot (so a 64-slot GPU node with one GPU rank starts 62 CPU
+  ranks). It grows across nodes only when the model predicts that the extra
+  ranks shorten the run, and a growth that does not deliver is reverted. If
+  that count forms a poor processor grid for your box (a prime count gives
+  LAMMPS a thin slab), it moves to a grid-good count below it when that is
+  needed or pays, or with the first safety checkpoint when the controller
+  predicts that count no slower; an accelerator-bound start probes the
+  release direction at that checkpoint instead. See "Rank counts and the
+  processor grid" and "Probe of the release direction".
+- **Manager core:** mscouple's own process polls files, runs the
+  controller and asks the scheduler, so it pins itself to one core of the
+  first node: a core beyond the node's slots when there is one (on the
+  desktop, an efficiency core), else the last core, whose slot the start
+  leaves free. On a single-node allocation the ceiling stays one below the
+  slots as well, and a launch over satellites lists the first node with one
+  slot less, so the core stays free at any count. On a job of several nodes
+  a count past the first node fills it (mpirun places by slot), and the
+  manager then shares its core. `mpirun` itself is started with the CPU set
+  mscouple had before pinning, so your `--bind-to` options apply unchanged.
+  `manager.log` names the core.
+- **Relaunch:** each segment is a new `mpirun` inside the same allocation.
+  The run directory must be on a filesystem every node sees.
+- **MPI:** use `mpirun` or `mpiexec` (Open MPI or MPICH). `srun` does not set
+  `MPI_APPNUM`, which MUI needs to split the two peers.
+
+To check what mscouple sees in a job before running anything, put
+`python -m mscouple.allocation --fixed-ranks M` (M is the fixed peer's `-np`)
+in the job script; add `--np N` when the CPU peer is written `-np N` rather
+than `-np auto`. It prints JSON: the slots it detected and the scheduler
+variables they came from, this node's logical CPUs and SMT cores, the job's
+end as squeue reports it, whether growth into idle SLURM nodes would be
+active and the idle nodes it sees, the rank ceiling, starting count and
+node size the manager would derive, and the core it would pin itself to.
+Nothing is launched or submitted. Compare it with `scontrol show job -d`,
+since a job script that sets only `--cpus-per-task`, or counts hardware
+threads, changes what mscouple reads.
+
+### Growing into idle nodes (SLURM)
+
+A SLURM job only needs to reserve the GPU node. mscouple works like DMR
+malleability, but starts on its own: the controller may aim above the slots
+the job holds, up to those plus the idle nodes in the job's partition
+(`sinfo -t idle`). With each decision the manager tells it the node count
+and launch path a move onto new nodes would take, which no boundary may have
+measured yet, and how long a satellite takes to start (the slowest start
+measured in the run, else the 40 s the pool allows for it and its ssh
+check). When its pick needs more slots than the job holds:
+
+- **Acquire:** `elastic.py` submits one extra job ("satellite") for whole
+  idle nodes (`--exclusive`, same partition and account, the parent's
+  remaining time limit). The satellite may only start right away: if it is
+  not running after 20 s it is cancelled, the run carries on at the slots it
+  already holds, and idle nodes are not offered again for 5 minutes. The
+  simulation keeps running while the manager waits for the satellite, and
+  the stop cycle is placed only afterwards, ahead of the cycle the peers have
+  reached by then.
+- **Launch:** the next segment's `mpirun` reads a hostfile
+  (`<run-dir>/hosts.segNN`) that lists the job's own nodes first, then the
+  satellites (the first node with one slot less when the manager keeps a
+  core there). The SLURM variables are removed from its environment and
+  remote ranks are started over ssh, because the job's own startup reaches
+  only its own nodes. The cluster must allow ssh into nodes of your own
+  jobs (`pam_slurm_adopt`). The first satellite is checked with a
+  non-interactive ssh; if that fails, it is cancelled and growth is turned
+  off for the run.
+- **Release:** when the controller gives ranks back, satellites no longer
+  needed are cancelled at the boundary and their nodes return to the
+  cluster. All satellites are cancelled when the run ends, and a satellite
+  also exits by itself once the parent job is gone.
+
+Segments that fit in the job's own allocation launch exactly as before.
+Satellites are always whole nodes, so a pick of 70 ranks on 64-core nodes
+holds two nodes. PBS jobs keep the slots of their allocation.
+
+`example_couette/job_mscouple.slurm` is a complete job script: SBATCH
+resources, site modules, and the one mscouple line. `remake_cluster.sh`
+builds both LAMMPS targets as shared libraries, links the fix, puts the
+`lammps` package (`lammps/python`) on the active venv's path, and checks each
+build; `cluster/README.md` runs it as a batch job and then the cluster
+checks. That script names its run
+directory after the job (`--run-dir results_mscouple_${SLURM_JOB_ID}`), so
+every job starts a new run; leave `--run-dir` out, or give a fixed name, to
+let a resubmitted job continue the previous one.
+
+## What happens during a run
+
+- **Driver:** each rank runs `driver.py`, which feeds your script to LAMMPS
+  through the library interface one command at a time. It adds telemetry,
+  a manifest and resume keywords to the `fix mui/multiscale` line; your
+  physics commands are unchanged. It splits `run` commands into chunks of
+  one telemetry window, so the run can stop after any coupling exchange.
+- **Manager:** `manager.py` reads both peers' telemetry files by offset
+  and asks the controller (`controller.py`, in the same process) for a rank
+  count after every new window. The controller keeps each measured count's
+  operating point (median cycle and each peer's active service, with a
+  noise estimate that includes the load drift the run shows) and predicts
+  an unmeasured count from the nearest measured one: the CPU peer's service
+  as `a/n + b`, fitted from the run itself, plus a strong-scaling rollover
+  term shaped by your box's ghost volume once three counts are measured;
+  the accelerator peer's service from its current measurement plus a
+  per-rank slope when the run shows one (never below the smallest service
+  measured; a slope measured precisely across rank changes far enough apart
+  to identify it is followed one such step further, so each further
+  release is measured first), except at a measured count whose own measurement
+  differs by more than the drift the run shows (then that measurement, so
+  a count measured faster can be returned to); the cycle as the expected
+  maximum of the two. Candidate counts respect the processor grid LAMMPS builds,
+  including your `processors` command. Once the controller reports
+  converged, stationary telemetry, the manager asks after 2, 4, 8, ... up
+  to 64 windows; the controller still reads every window, and
+  non-stationary telemetry brings the manager back to every window.
+- **Rank change:** the objective is wall time. A change is made only when
+  its predicted saving is significant against the measured noise and
+  repays the measured cost of a relaunch over the remaining exchanges (onto
+  more nodes than a boundary has reached, also inside your allocation, a
+  bound scaled from the launch measured at the nearest node count). A
+  growth beyond the slots you hold, and a move back to a count already
+  measured, must also have been predicted for long enough that the time it
+  would have saved repays that cost (lazy capacity provisioning); a change
+  inside your allocation to a count not measured yet is made at once.
+  Ranks you already hold are never given up to save resources, only when
+  fewer are predicted, and then measured, to be faster (and once to probe
+  the release direction, below). After each change the new count is compared with
+  the old over matched telemetry windows; a change that made the run
+  significantly slower is undone and the counts beyond it are not tried
+  again, and one measured slower within the noise is undone and only that
+  count is set aside. Both peers
+  then stop at the same coupling cycle and write restarts; the two peers
+  agree on that cycle through the coupling, and a stop they could not agree
+  on in time is placed again further ahead. mpirun is relaunched with the
+  new count, and the driver replays your script from the top: it restores
+  the restart and skips completed runs and state-creating commands. The
+  telemetry window of the new segment is sized from the cycle time the
+  controller predicts at the new count.
+- **Null relaunch:** before any rank change, one relaunch at the same count
+  confirms that your script survives checkpoint and replay with identical
+  thermodynamic output. It is placed once the controller first reports
+  stationary telemetry.
+
+## Time limits, failures and continuing a run
+
+Nothing here needs a setting or a change to your job script.
+
+- **Job end:** inside a SLURM job mscouple asks `squeue` for the job's time
+  left once a minute (falling back to its end time, then to
+  `SLURM_JOB_END_TIME`). The controller weighs a rank change only against
+  the exchanges that fit before the job's end, and once the end comes within
+  reach both peers stop at a cycle chosen so that their checkpoint completes
+  a reserve ahead of it: three times the slowest checkpoint measured so far
+  (one minute is assumed before the first), at least 30 s. The run then
+  stops without a relaunch, and `run.json` says `checkpointed`. A boundary
+  after which a new segment could not reach its own final checkpoint ends
+  the run the same way. PBS time limits are not read yet.
+- **Signals:** SIGTERM or SIGUSR1 sent to the mscouple process itself
+  (`kill -USR1 <pid>`) makes both peers checkpoint at the earliest safe
+  cycle, and the run stops. A signal sent to every process of the job also
+  reaches mpirun and the peers; if they die with it, as they do at SLURM's
+  time limit, the run keeps its last verified checkpoint and is not
+  relaunched.
+- **Watchdog:** inside a coupled run, a segment that writes no telemetry
+  and no status for 30 s, or for 20 telemetry windows when that is longer,
+  is taken as hung. At a stop and after the script the allowance grows to
+  three checkpoint times. Between `run` commands and in uncoupled runs after
+  the coupled phase (after an `unfix` of the coupling fix) the same
+  allowance holds once the drivers split uncoupled runs into chunks of one
+  telemetry window, which they do from the second segment on, when both
+  peers' coupling cadences are known; in the first segment the watchdog is
+  off there. The silence of the first segment's setup and uncoupled
+  equilibration is not timed. A relaunch's setup is timed at three times
+  the slowest relaunch measured in this job over the same launch path and
+  node count; the first launch over a new path or onto new nodes (the first
+  satellite) is allowed three times the replay measured elsewhere plus one
+  minute. A command other than `run` that computes longer than the
+  allowance after the coupled phase of a later segment (a long `minimize`)
+  is taken as a hang.
+- **Retry:** a hung segment is terminated, and a segment whose `mpirun`
+  fails ends; either is relaunched once from the last verified checkpoint
+  pair (or from the start, before the first boundary). When the failed
+  segment was the first at a new rank count, the retry returns to the count
+  that ran up to that checkpoint, and a continuation of the run does too.
+  The new count is banned for the rest of the run when it failed before its
+  first coupling exchange (a decomposition, memory or launch fault) or fails
+  a second time, unless a satellite host took the blame or the hung launch
+  spanned satellites (the launch, not the count, is then the suspect). When the failed launch spanned satellite nodes, the host
+  `mpirun` names in its error message is dropped for the rest of the run; if
+  it names none, or if mscouple terminated a hung segment (the messages
+  `mpirun` writes then name the nodes of the ranks mscouple's own signal
+  ended), the retry runs on the job's own nodes and no host is blamed. A
+  second failure from the same checkpoint stops the run, with that
+  checkpoint kept for a continuation. A segment whose peers both wrote
+  their checkpoint at the stop (or finished the scripts) before `mpirun`
+  exited with an error or hung at teardown keeps its result; the exit is
+  logged.
+- **Safety checkpoints:** while the rank count holds, a boundary at that
+  count (unless the start snap or the probe below rides on it) is placed
+  every 100 times the measured relaunch cost, at least every 30
+  minutes, so that these boundaries cost at most 1% of the run. Up to a
+  relaunch of 36 s that is every 30 to 60 minutes; a costlier relaunch
+  spaces them further, and a failure then loses more than an hour of work.
+  None is placed when the job's final checkpoint, or the end of the run,
+  comes soon enough to keep the work at risk within that interval (an hour
+  at least), and while the
+  controller is still verifying a rank change, up to the same bound. If the
+  controller has not yet found the telemetry stationary, the first one also
+  serves as the null relaunch. Developer schedules (`--boundaries`) get
+  none.
+- **Probe of the release direction:** a run that holds a count no
+  measurement lies below, typically mscouple's own start at the ceiling,
+  cannot predict fewer ranks faster: below it neither the CPU peer's
+  scaling nor the accelerator peer's dependence on the CPU count has been
+  measured. Its first safety checkpoint, which it pays for anyway, then
+  relaunches at the largest candidate count far enough below to measure
+  both (at most about 0.77 times the count: 7 -> 5, or 62 -> 45 on a box
+  whose grid skips 46 and 47) when the controller predicts that count no
+  slower, and the controller decides from the count measured there: back
+  up (the count left stays a return target, grid-good or not), further
+  down, or stay. Its own measurement ends further probing, so it happens
+  once per run unless the probe's segment fails before its telemetry is
+  steady; it never happens while the controller wants more ranks or
+  verifies a change. It replaces the start snap below when the start is
+  merely off the grid (the probe lands on a candidate); a start that breaks
+  pinned `processors` factors snaps first. The move goes into the
+  controller's history as a release marked `probe`, which is neither
+  verified nor undone. If the probe's segment is cut by the job's end
+  before its telemetry is steady, the run stays at the probe count, which
+  was predicted no slower. If it fails, the retry returns to the count it
+  left and nothing is compared across the retry: a failure before the
+  probe count's telemetry is steady leaves no measurement, and the probe
+  may be made again; a later one keeps what the probe measured (the probe
+  count and its comparison with the count left), which ends probing. A run
+  or job shorter than about an hour has no safety checkpoint and so never
+  probes. A continuation job's restart is not itself a probe, but a probe
+  on a checkpoint that the job's end turns into the final one carries over
+  to the next job's restart, without the comparison across its boundary.
+- **Restarts kept:** only the restart files of the last two verified
+  boundaries stay on disk; older ones are deleted, with their checkpoint
+  records, logs and telemetry kept.
+- **Continuing:** `run.json` records the run's identity, its state and its
+  last verified boundaries. The identity is a hash of both scripts, their
+  LAMMPS options (`-var` values included), the files they read (data,
+  restart, molecule and potential files, file-style variables and
+  `include`d scripts, found as the driver finds them, after `-var` and
+  index/string variables are substituted) and the environment variables
+  they read with `variable ... getenv`. Start the same command again in the
+  same directory, for example from a resubmitted job, and mscouple continues
+  a `mscouple-<peer>-<peer>-<id>[-N]/` of that identity (or a
+  `mscouple-<peer>-<peer>[-N]/` from an earlier version) when that run did
+  not finish, a verified checkpoint pair is on disk and no other mscouple
+  process holds the directory. The continuation resumes from that pair at
+  the rank count the run had reached (lowered to what the new allocation
+  holds), does not repeat a null relaunch that passed, and keeps the
+  controller's history: a rank change the previous job made just before it
+  ended is still compared with the count it left, in the continuation's
+  first segment. A finished run or a run that cannot continue (a
+  failed null relaunch, peers with different coupling cadences) leaves the
+  next start a new directory with the next suffix
+  (`mscouple-md-dpd-3f2a9c1e-2/`), and so does a directory another mscouple
+  process holds: two jobs of one identity started at once run side by side.
+  Changed scripts, inputs or options give another identity and so another
+  name. With `--run-dir DIR` the same rules apply to DIR, and a non-empty
+  DIR that cannot be continued is refused. A script whose file names come
+  from something else (`shell`, `python`, an equal-style variable) is
+  identified by its text alone; give such runs their own `--run-dir`.
+
+## Rank counts and the processor grid
+
+LAMMPS splits the CPU peer's box into a grid of `px x py x pz` sub-domains,
+one per rank, choosing the factorization with the smallest surface among
+those your `processors` command allows. Some counts make poor grids: a prime
+count can only form a `1 x n x 1` slab much thinner than the ghost cutoff.
+Once the CPU peer's driver reports the box, the ghost cutoff and the factors
+your `processors` command pins, `grid.py` replicates that choice, and the
+controller only moves to grid-good counts (up to the slots held; above them,
+whole nodes), with two exceptions that return to a count already run: a
+revert to the count a failed change left, and a return to the count a probe
+left. The manager logs the candidate list in `manager.log`, and:
+
+- **Start:** your `-np N` is launched as written, with a note in
+  `manager.log` if its grid is poor or cannot keep your `processors`
+  factors. A start mscouple derived itself is launched before the box is
+  known, but the factors your `processors` command pins are read from the
+  script first (literal numbers, `-var` values and index or string
+  variables; not equal-style variables or commands inside an `if`), so it
+  starts at the largest count at or below the derived one that keeps them.
+  If the start is not grid-good, it moves to the best candidate below it
+  only when that is needed or pays: at the first stationary decision after
+  the null relaunch when it breaks pinned factors the script text did not
+  show, or when the controller's fastest predicted count is that candidate
+  and the time it is predicted to save over the rest of the run repays the
+  boundary; otherwise with the next safety boundary once the controller
+  predicts the candidate no slower (or with the next rank change, which
+  lands on a candidate anyway). It never moves onto a count predicted
+  slower (a run near balance or CPU-bound stays), nor while the controller
+  wants more ranks, for example while it holds at the ceiling for want of
+  slots. A return to the start (a rank change that failed and was undone,
+  or a return to the count a probe left) arms the move again. That move
+  goes into the controller's history as a release marked `start_snap`: it
+  corrects the launch count onto the candidate set rather than being
+  predicted faster, so the controller measures the new count like any other
+  but does not verify or revert the move and bans nothing below it. It does
+  not return to the count left, which is not a candidate, unless a probe
+  left that count too.
+- **Short grants:** when idle nodes give fewer slots than the pick, the next
+  segment uses the best candidate that fits, not simply every slot held.
+- **Your `processors` command:** counts that keep its factors are preferred.
+  When the driver has to relax it for a count (a pinned factor becomes `*`,
+  or an infeasible `grid` keyword is dropped), the driver's notice is copied
+  into `manager.log` for every segment where it happens.
+- **Script restrictions:** `jump` loops and `run ... every` stop the run
+  with a message, because the replay rule cannot place them. Every other
+  command is classified in `driver.py`.
+
+## Developer options
+
+These options are for mechanism tests and calibration. They are not part of
+the user interface, and a production run needs none of them. Put them before
+the first `-np`:
+
+- `--boundaries C1,C2,...` gives a fixed list of stop cycles, one per
+  segment, in increasing order. It replaces the controller and skips the
+  null relaunch. A boundary may lie inside the first chunk of the segment
+  before it; that chunk then ends at the boundary. A scheduled stop binds
+  both peers from the segment's launch, so the job's end is honoured only
+  after the last scheduled boundary, and no safety boundaries are added.
+- `--ranks-at C=N,...` sets the malleable peer's count after boundary C,
+  which must be one of the boundaries.
+  A count above the slots held is acquired from the idle-node pool while the
+  segment before C runs. If the grant is short, that boundary uses the slots
+  held, and the change is logged. A batch allocation without a pool is never
+  launched with more ranks than it holds. A count that is not grid-good is
+  moved to the best candidate below it, with a log line; outside a batch
+  system a count above the derived ceiling is launched as asked.
+- `--window W` sets the first telemetry window in coupling cycles.
+- `--safety-interval S` places the safety checkpoints every S seconds
+  instead of every 30 to 60 minutes, and takes S as the work a failure may
+  lose near the run's or the job's end, for short tests of what rides on
+  them (the start snap, the probe). A rank change being verified still
+  holds a checkpoint off as in production. The option is logged at start
+  and recorded in `run.json`; with `--boundaries` it has no effect (a fixed
+  schedule gets no safety checkpoints), which the log says.
+- `--no-grow` keeps a SLURM run on the slots its job holds, with no satellite
+  jobs. For a calibration run at a fixed count, use
+  `--no-grow --boundaries <a cycle past the run's end> ... -np N ...`: the
+  scripts run once, with no controller, no pool and no relaunch.
+
+## Contents
+
+| Path | Role |
+| --- | --- |
+| `src/fix_mui_multiscale.{h,cpp}` | The `fix mui/multiscale` coupling command (C++), linked into `lammps/src` by `install.py`. |
+| `doc/fix_mui_multiscale.rst` | Its command documentation. |
+| `launch.py`, `__main__.py` | The `python -m mscouple` command line. |
+| `manager.py` | Segments, boundaries, relaunch, verification, time limits, retries, continuation. |
+| `allocation.py` | Rank slots from SLURM, PBS, or the node topology; the SLURM job's end. |
+| `elastic.py` | Growing into idle SLURM nodes through extra jobs, and giving them back. |
+| `driver.py` | One peer's script through the LAMMPS library, with chunked runs and replay. |
+| `controller.py`, `monitor.py` | Rank decision from the run's own telemetry. |
+| `grid.py` | Grid-good rank counts from the box, the ghost cutoff and the `processors` factors. |
+| `examples/couette/` | CPU-MD/GPU-DPD Couette channel; see below. |
+| `tests/` | `python -m unittest discover -s mscouple/tests`. |
+
+## Example
+
+```bash
+cd mscouple/examples/couette
+python -m mscouple --bind-to core --map-by slot \
+    -np auto ../../../lammps/build/lmp -in in.md : \
+    -np 1 ../../../lammps/build_kk/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd
+```
+
+The scripts contain every physical and coupling setting of the reference
+channel: 2000 uncoupled equilibration steps and 6000 coupled steps at 600
+exchanges. To run the DPD peer on the CPU, drop the Kokkos options and use
+`lammps/build/lmp` for both peers. `-var production_steps 200` shortens the
+run without editing the scripts.

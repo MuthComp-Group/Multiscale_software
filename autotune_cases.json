@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "cases": {
+    "md_dpd_couette": {
+      "directory": "md_dpd_couette",
+      "launcher": "run.sh",
+      "cpu_rank_env": "MD_RANKS",
+      "accelerator_rank_env": "DPD_RANKS",
+      "cpu_log": "md.log",
+      "accelerator_log": "dpd.log",
+      "coupling_env": "COUPLING",
+      "peer_selector_env": "PEERS",
+      "both_peers_value": "both",
+      "pre_coupling_sections": 1,
+      "fixed_env": {
+        "PROFILES": "no",
+        "THERMO_CYCLES": "1000000",
+        "WARMUP_CYCLES": "0"
+      },
+      "reference_tuning": true
+    },
+    "md_dpd_poiseuille": {
+      "directory": "md_dpd_poiseuille",
+      "launcher": "run.sh",
+      "cpu_rank_env": "MD_RANKS",
+      "accelerator_rank_env": "DPD_RANKS",
+      "cpu_log": "md.log",
+      "accelerator_log": "dpd.log",
+      "coupling_env": "COUPLING",
+      "peer_selector_env": "PEERS",
+      "both_peers_value": "both",
+      "pre_coupling_sections": 1,
+      "fixed_env": {
+        "PROFILES": "no",
+        "THERMO_CYCLES": "1000000",
+        "WARMUP_CYCLES": "0"
+      },
+      "reference_tuning": true
+    },
+    "sph_sph_coupling": {
+      "directory": "sph_sph_coupling",
+      "launcher": "run.sh",
+      "cpu_rank_env": "CPU_RANKS",
+      "accelerator_rank_env": "GPU_RANKS",
+      "cpu_log": "cpu.log",
+      "accelerator_log": "gpu.log",
+      "pre_coupling_sections": 0,
+      "fixed_env": {},
+      "reference_tuning": false,
+      "disabled_reason": "The retained input writes two profile blocks while enforced analysis requires five frames."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# Segment-0 system creation for in.dpd. A resumed segment reads a restart file
+# instead, which restores the box, particles, velocities, and static groups,
+# so nothing here may be repeated on resume.
+
+units          lj
+dimension      3
+boundary       p p f
+atom_style     atomic
+
+region         dpd_box block ${dpd_xlo} ${dpd_xhi} ${dpd_ylo} ${dpd_yhi} ${dpd_zlo} ${dpd_zhi} units box
+create_box     1 dpd_box
+create_atoms   1 random ${dpd_particles} $(32413+v_seed) dpd_box
+mass           1 1.0
+
+region         upper_wall block INF INF INF INF ${wall_zlo} ${dpd_zhi} units box
+group          dpd_wall region upper_wall
+group          dpd_fluid subtract all dpd_wall
+
+velocity       dpd_fluid create ${dpd_temperature} $(45216+v_seed) mom yes rot no dist gaussian
+velocity       dpd_wall set 0.0 0.0 0.0

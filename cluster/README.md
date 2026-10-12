@@ -1,0 +1,111 @@
+# Cluster jobs
+
+Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
+(`REALLOCATION.md`, Plan) on one GPU node. The defaults are Palmetto 2's
+(Clemson): the modules in `env.sh`, the partition and GPU type in the
+`#SBATCH` lines. For another site, change those, or override them on the
+`sbatch` command line.
+
+| File | Role |
+|---|---|
+| `env.sh` | Modules (`MSC_MODULES`), the venv (`MSC_VENV`) and the Python it is made from (`MSC_PYTHON`); every job sources it. |
+| `setup_venv.sh` | Makes the venv, with mpi4py built against the module MPI; `job_build.slurm` runs it when the venv is missing. |
+| `job_build.slurm` | `remake_cluster.sh` on an A100 node: `lammps/build` and `lammps/build_kk_ampere80`, each checked by `check_build.sh`. |
+| `check_build.sh` | Opens one build the way mscouple does: shared libraries, styles, the fix's collective stop, GPU start-up. |
+| `job_check.slurm` | `check.sh` on one whole A100 node (64 slots). |
+| `check.sh`, `check_report.py` | The Gate A steps and their PASS/FAIL report, `results/check_<job id>/report.txt`. |
+
+Palmetto 2 rules behind these steps:
+- Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
+  Compiling, installing, testing and AI assistants (Claude Code included) run
+  inside a job.
+- Keep the clone and the venv in `/home`; `/scratch` purges files after 30 days.
+- Transfers above 100 MB go through the data transfer nodes,
+  `hpcdtn01.rcd.clemson.edu` or `hpcdtn02.rcd.clemson.edu`.
+- When you poll Slurm, leave at least 60 s between commands.
+
+## 1. Get the code
+
+Branch `cluster-gate-a` holds the code; `main` has an older fix and no mscouple.
+
+If Palmetto has a GitHub key (`ssh -T git@github.com` greets you):
+
+```bash
+git clone --branch cluster-gate-a git@github.com:MuthComp-Group/Multiscale_software.git ~/Multiscale_software
+```
+
+Without one, make a bundle on the desktop and copy it through a transfer node:
+
+```bash
+git bundle create ~/ms.bundle cluster-gate-a                         # desktop, in the repository
+scp ~/ms.bundle <user>@hpcdtn01.rcd.clemson.edu:                     # desktop
+git clone --branch cluster-gate-a ~/ms.bundle ~/Multiscale_software  # Palmetto
+```
+
+Either way, check two things:
+- `git rev-parse HEAD` prints the desktop's commit.
+- `git status --porcelain --untracked-files=no` prints nothing.
+
+Later fixes arrive with `git pull --ff-only`, or with a bundle of the new
+commits. Resubmit the build job only when `mscouple/src` or `lammps/` changed.
+
+## 2. Pre-flight on the login node
+
+```bash
+cd ~/Multiscale_software
+module purge
+module load gcc/12.3.0 openmpi/4.1.6 cuda/12.3.0
+module list                                                     # all three listed
+which g++ mpicxx mpirun nvcc cmake && cmake --version | head -1    # cmake >= 3.16
+sinfo -p work1 -N -o '%N %c %G' | grep a100 | head -3           # 64 CPUs per node
+sacctmgr -nP show assoc user=$USER format=account | sort -u     # more than one: set --account
+module load miniforge3/24.3.0-0 && command -v python3 && python3 --version   # MSC_PYTHON, >= 3.8
+module purge
+sbatch --test-only cluster/job_build.slurm
+sbatch --test-only cluster/job_check.slurm
+```
+
+If something doesn't match:
+- **`module list` drops a module:** use `gcc/12.3.0 cuda/12.3.0 openmpi/5.0.1`.
+  Pass it to both jobs as `--export=ALL,MSC_MODULES="..."`.
+- **The A100 nodes don't have 64 CPUs:** give the check job
+  `--ntasks-per-node=<CPUs>`.
+- **`--exclusive` is refused:** drop it and give the check job `--mem=200G`.
+
+## 3. Build, then check
+
+```bash
+sbatch --export=ALL,MSC_PYTHON=<python3 path from step 2> cluster/job_build.slurm   # job B
+sbatch --dependency=afterok:<B> cluster/job_check.slurm                             # job C
+squeue -u $USER
+```
+
+Once it starts, the build takes up to about an hour and the check about 20-30
+minutes. If the build fails, the check never starts: `scancel <C>` and read
+`build-<B>.out`.
+
+## 4. Read the result
+
+A good build ends `build-<B>.out` with two `check_build.sh` blocks
+(`== lammps/build`, `== lammps/build_kk_ampere80`) followed by `done.`.
+
+`cluster/results/check_<C>/report.txt` has one PASS, FAIL, WARN or SKIP line
+per check. A pass on a 64-core A100 node has no FAIL and no SKIP, and its notes
+show:
+- ceiling 62 and start 62: 64 slots, less the GPU rank and the manager's core;
+- the fixed schedule 16 → 8 → 45, where the manager moved 46 to the grid
+  candidate 45;
+- static at 62;
+- auto starting at 62, with the null relaunch passed;
+- resume continued from its checkpoint;
+- every unit test OK, with LammpsStopTests 3 of 3.
+
+Copy the whole directory back, for the record and the desktop comparison:
+
+```bash
+scp -r <user>@hpcdtn01.rcd.clemson.edu:Multiscale_software/cluster/results/check_<C> cluster/results/   # desktop
+```
+
+If a job ended before writing `report.txt`, run
+`python3 cluster/check_report.py cluster/results/check_<C>` on the desktop
+copy; it needs only the standard library.

@@ -18,10 +18,11 @@ kokkos_bin="${KOKKOS_BIN:-${repo_root}/lammps/build_kk/lmp}"
 
 visible_gpus="$(nvidia-smi --list-gpus | wc -l)"
 dpd_ranks="${DPD_RANKS:-${visible_gpus}}"
-md_ranks="${MD_RANKS:-$((visible_gpus * 20))}"
+md_ranks="${MD_RANKS:-$((visible_gpus * 10))}"
 
+gpu_run="${GPU_RUN:-1}"
 
-if [[ "${dpd_ranks}" ]]; then
+if [[ "${gpu_run}" != "0" ]]; then
     dpd_args=(
         -np "${dpd_ranks}" "${kokkos_bin}"
         -k on g "${dpd_ranks}" t "${OMP_NUM_THREADS}" -sf kk

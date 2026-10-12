@@ -8,3 +8,29 @@ __pycache__/
 
 # Local editor settings.
 .vscode/
+
+# Builds: remake_cluster.sh writes lammps/build and lammps/build_kk_<arch>;
+# sph_sph_coupling/build.sh writes lammps/build_gpu (its files tracked since
+# the first commit stay tracked).
+lammps/build*/
+
+# Run outputs, never source: workflow results, mscouple run directories,
+# cluster checks (cluster/results), SLURM job logs, restarts, trajectories,
+# LAMMPS logs and scratch outputs written into the workflow directories.
+# Add an intentional reference log with git add -f.
+results/
+results_*
+mscouple-*/
+seg[0-9][0-9]/
+slurm-*.out
+check-*.out
+build-*.out
+*.restart
+*.lammpstrj
+*.log
+log.lammps
+*.jsonl
+run-config.txt
+example_couette/*.out
+example_couette/spec_*.json
+*.orig

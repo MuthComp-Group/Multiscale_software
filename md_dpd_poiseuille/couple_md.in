@@ -1,0 +1,6 @@
+fix couple md_fluid mui/multiscale mpi://md/interface &
+    md_push md_receive ${md_every} &
+    scale 1.0 1.0 1.0 exchange velocity velocity x &
+    mode ${coupling_mode} radius ${sample_radius} &
+    relax ${velocity_relax} 0.0 &
+    monitor ${monitor_file} window ${monitor_window}
