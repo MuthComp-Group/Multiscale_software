@@ -74,6 +74,12 @@ If something doesn't match:
   Pass it to both jobs as `--export=ALL,MSC_MODULES="..."`.
 - **The A100 nodes don't have 64 CPUs:** give the check job
   `--ntasks-per-node=<CPUs>`.
+- **Whole A100 nodes are slow to come free** (the check job pends with
+  `(Resources)`): a quarter node covers the same Gate A checks, and the
+  expected counts follow from the slots (ceiling and start 14, fixed 4 → 2 →
+  10 or so). Submit
+  `sbatch --ntasks-per-node=16 --mem=32G --time=01:00:00 cluster/job_check.slurm`;
+  command-line options override the `#SBATCH` lines.
 
 ## 3. Build, then check
 
