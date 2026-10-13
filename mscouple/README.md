@@ -40,6 +40,13 @@ Like MUI, mscouple sits next to LAMMPS and adds a command to it.
    cmake --build lammps/build --target install-python   # the lammps Python module
    ```
 
+   For a Kokkos/CUDA build (compiler `nvcc_wrapper`), also pass
+   `-D CMAKE_BUILD_TYPE=Release -D "CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG"`.
+   A cache whose first configure failed keeps the release flags empty, and
+   nvcc_wrapper then compiles all host code, MUI and the fix included, at
+   -O0: the GPU peer's MUI work runs about 16 times slower.
+   `remake_cluster.sh` in the repository root pins the flag.
+
 3. Make mscouple importable: `pip install ./mscouple` (this also provides a
    `mscouple` command and installs `mpi4py`), or run it without installing
    as `python path/to/mscouple ...`.

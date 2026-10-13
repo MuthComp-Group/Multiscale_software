@@ -28,14 +28,19 @@ smoothing, fits, or scores.
 
 - `cmake -S lammps/cmake -B lammps/build -D PKG_MOLECULE=on -D BUILD_SHARED_LIBS=on -D CMAKE_BUILD_TYPE=Release -D CMAKE_CXX_COMPILER=mpicxx`: configure CPU/MPI as a shared library plus executable.
 - `cmake --build lammps/build -j "$(nproc)"`: build the CPU executable and `liblammps.so`.
-- `cmake --build lammps/build_kk -j "$(nproc)"`: rebuild the configured
-  Kokkos/CUDA executable and library (also `BUILD_SHARED_LIBS=on`).
+- `SKIP_CPU=1 bash remake_cluster.sh`: configure and build the Kokkos/CUDA
+  executable and library for this GPU, `lammps/build_kk_<arch>` (here
+  `lammps/build_kk_ada89`, also `BUILD_SHARED_LIBS=on`), with
+  `CMAKE_CXX_FLAGS_RELEASE` pinned to `-O3 -DNDEBUG`. The older
+  `lammps/build_kk` has that cache entry empty, so nvcc_wrapper compiled its
+  host code (MUI, the coupling fix, host fixes) at -O0; its GPU-peer timings
+  are not representative, and it stays only to reproduce older desktop runs.
 - `python mscouple/install.py lammps`: link the fix sources into a LAMMPS tree.
 - `cmake --build lammps/build --target install-python`: install the `lammps`
   Python module; the runtime also needs `mpi4py` in the same Python (here
   `~/wenv/bin/python`). Each peer loads the `liblammps.so` beside the
   executable on its command line, so the GPU build needs no symlink.
-- From `mscouple/examples/couette`: `~/wenv/bin/python -m mscouple --bind-to core --map-by slot -np auto ../../../lammps/build/lmp -in in.md : -np 1 ../../../lammps/build_kk/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd`:
+- From `mscouple/examples/couette`: `~/wenv/bin/python -m mscouple --bind-to core --map-by slot -np auto ../../../lammps/build/lmp -in in.md : -np 1 ../../../lammps/build_kk_ada89/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd`:
   the automatic closed loop exactly as a user runs it (with `python ../..` in
   place of `-m mscouple` when the package is not installed).
 - Adding `--run-dir DIR --boundaries 10 --ranks-at 10=2 --window 5` before the
@@ -136,7 +141,7 @@ selected frame only.
 
 ## Testing Guidelines
 
-Build both `lammps/build` and `lammps/build_kk` after C++ changes. Exercise
+Build both `lammps/build` and `lammps/build_kk_ada89` after C++ changes. Exercise
 `mean` and `atom` modes on CPU, including `EQUIL_CYCLES` and `PROFILES=no`.
 Run GPU smoke tests with `FIELDS=both`, then force-only tests in both modes;
 force receive still needs the Kokkos velocity data mask because the impulse is

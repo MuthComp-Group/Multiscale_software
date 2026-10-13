@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-12. Supersedes the
+Status: plan and implementation status, 2026-10-13. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -9,7 +9,9 @@ each checked by an adversarial verifier. The review report and its digests
 live in the session directory `review-state-2026-09-25/`, outside the
 repository. Gate A was verified on the desktop the same day (integration
 round 3 and a final verifier); its single-node cluster checks passed on
-Palmetto 2 (Clemson) on 2026-10-12 (Status 2026-10-12). Gate B was
+Palmetto 2 (Clemson) on 2026-10-12 (Status 2026-10-12). On 2026-10-13 the
+desktop GPU build was found to compile its host code at -O0, which inflates
+every desktop GPU-peer host timing (Status 2026-10-13). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -41,6 +43,112 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-13
+
+**The desktop GPU build compiled its host code at -O0.** `lammps/build_kk`
+was configured on 2026-07-09 with an empty `CMAKE_CXX_FLAGS_RELEASE` (a
+failed first configure keeps it empty). nvcc_wrapper then passes no -O to the
+host compiler, so all host code ran unoptimized: MUI (header-only, compiled
+into the coupling fix), the fix itself, LAMMPS's host-side fixes, the KOKKOS
+package's host code and kokkoscore. Device kernels were optimized (the ptxas
+default). The desktop GPU-path runs used this build: the Gate A and Gate B
+desktop runs, `autotune_verify_20260805` and the `example_couette` runs. No
+run records its build flags, but the build tree dates from 2026-07-09 and
+every retained GPU run's MUI fetch (15-22 ms per exchange) matches the -O0
+build, not the -O3 one (about 1 ms). The CPU build `lammps/build`, the SPH build
+`lammps/build_gpu` and both Palmetto builds are -O3 (`remake_cluster.sh`
+pins the flag). An adversarial review found it while checking the E0 sizing
+job, and its measurements were re-checked the same day:
+
+- **A new desktop build.** `lammps/build_kk_ada89` (`SKIP_CPU=1 bash
+  remake_cluster.sh`, host -O3) passed `cluster/check_build.sh`;
+  `cluster/check.sh` and `cluster/size.sh` select it. `lammps/build_kk` stays
+  only to reproduce older runs. AGENTS.md and `mscouple/README.md` now say to
+  pin the flag.
+- **The size of the effect.** These numbers are for the package example,
+  profiles off, from the sizing script's desktop test on both builds.
+  - At width 1, the GPU peer's active service is 12.4-12.5 ms at -O3 against
+    30.4-30.5 ms at -O0, and its MUI work is 1.0-1.1 ms against 18.0-18.2 ms.
+  - At twice the width (4x the area) the active service is 30.1 ms against
+    107.1-107.8 ms, and the MUI work 4.5-4.6 ms against 79.4-79.6 ms.
+  - The retained same-case runs agree: the DPD peer's MUI fetch is 15.19 ms per
+    exchange on the GPU at -O0 (`segments_null_continuous`) and 0.97 ms on
+    the -O3 CPU build (`segments_det_continuous`).
+  - On Palmetto at -O3 and width 1 it is 2.1-2.5 of 15.1-17.4 ms, on a
+    slower core.
+  - With an optimized GPU peer the desktop is MD-bound at width 1: md's a/n + b
+    (a 73 ms·ranks, b 6.0 ms) meets 12.4 ms at about 11 md ranks, above the
+    7-rank ceiling.
+- **P1.7's 14% gap.** It was the -O0 build. The review's desktop A/B found
+  MUI fetch 15.0 ms in a statically linked -O0 executable against 18.0 ms in
+  the shared library: unoptimized code calls through the PLT. With the MUI
+  code at -O3, the fetch was 1.00, 1.00 and 0.99 ms static, shared and through
+  the driver. On `lammps/build_kk_ada89` the same pair (width 1, 3 md ranks,
+  100 exchanges, two repeats each) gives:
+  - MUI fetch 0.98-0.99 ms per exchange as plain executables against
+    0.99-1.00 ms through mscouple;
+  - coupled loops of 29.8-30.0 against 30.2 ms per 10 steps.
+- **What remains of the GPU peer's time is mostly host-device copies.** With
+  the MUI code at -O3, compiling the host-only LAMMPS files at -O3 as well
+  moved its solver part by 4% (12.44 to 11.97 ms). The rest is device-host
+  synchronization that non-Kokkos styles in the user script force: the
+  reservoir's dynamic group and its addforce with an atom-style variable.
+  - The desktop -O0 build's Nsight trace shows about 19 cudaMemcpy per step.
+  - Alone at twice the width (`cluster/size_dpd.in`), the DPD peer takes
+    24.7 ms per 10 steps. 17.0 ms of that is those two styles; the device
+    floor without them is 6.3 ms.
+- **Affected, marked "host -O0" where they stand:**
+  - the host-service figures and their consequences: item 3 of the Summary,
+    the desktop testbed (MUI fetch 15.3 ms, the 27 ms
+    floor, zero headroom, the 2x ceiling) and Step 4's ceiling argument;
+  - the evidence register rows for the testbed, the accelerator's MUI slope,
+    the product-path gap and `example_couette`;
+  - the structural caution about g1 (the desktop slope is 8-10x Palmetto's
+    0.008-0.012 ms/rank);
+  - the desktop balance point and the Gate B desktop g1 fits and
+    percentages (Desktop v5 and 10-08, the Claim);
+  - the research question's host-service regime, the P2 receive-side item,
+    and "Hardware venue".
+- **Unaffected:**
+  - the mechanism evidence (stop agreement, null relaunch, replay, restart,
+    continuation, transition costs);
+  - everything measured on the CPU build, including the CPU-DPD runs and the
+    md-side fits;
+  - the physics and acceptance results (device code was optimized, and the
+    host -O level does not change the dynamics);
+  - all Palmetto results.
+- **Owner decisions open (not applied):**
+  1. The research question's "regime where the accelerator's cycle is
+     dominated by host-side coupling service". It is seen only on the -O0
+     build; at -O3 MUI work is 8-15% of this workload's GPU cycle. Keep it
+     with another workload, rephrase it as transfer-bound service, or drop it.
+  2. P1.7: close it on the A/B above, and drop E0's 63-rank
+     product-versus-executable A/B, or keep one confirmation run on the
+     cluster.
+  3. The P2 receive-side item and the 2x ceiling: retire them, or motivate
+     them from -O3 shares.
+  4. Desktop loop percentages (the Claim, Gate B desktop runs): re-run one
+     GPU closed loop on `lammps/build_kk_ada89` before citing any. The
+     desktop is MD-bound there up to its ceiling, so those decisions happened
+     in a regime only the -O0 build produced.
+
+**E0 sizing job.** `cluster/job_size.slurm`, with `cluster/size.sh`,
+`size_dpd.in` and `size_report.py`, was reviewed before submission. Widening
+the package example raises both peers' work with the particle count, so its
+balance count tends to a limit. The review predicts 25-50 md ranks on
+Palmetto, below one node, and the desktop -O3 test levels off near 16 within
+its 7-rank ceiling. So the job also prices the levers in the same allocation:
+- the DPD peer alone, with and without the reservoir's host-side styles and
+  the profile fix, on one and two GPUs;
+- one coupled run in mode mean.
+
+In the desktop test, removing the reservoir's host-side styles would raise
+the balance count at twice the width from 15 to about 59, and with mode mean
+to about 195 (estimates that add the parts). Which E0 workload to run (the
+widened example, Kokkos-resident replacements for those two styles, a
+two-GPU accelerator peer, mode mean, or a heavier MD side) is for the owner
+to decide from the job's report.
 
 ## Status 2026-10-12
 
@@ -314,7 +422,8 @@ released to 98. The elastic-stress check flags it because it compares
 whole-segment medians (18.4 -> 19.5 ms), which the segment's drift
 confounds.
 
-**Desktop (v5).** `results/gateB1009_auto_gpu_v5` repeats
+**Desktop (v5).** (Host -O0 GPU build: its accelerator figures and g1 fit are
+inflated, Status 2026-10-13.) `results/gateB1009_auto_gpu_v5` repeats
 `gateB1008_auto_gpu_fix` (derived start 7, the ceiling, `--safety-interval
 120`) on the v5 code: an end-to-end pass of the manager's run loop, which
 the simulator copies rather than runs. The v5 start log line; the null
@@ -548,7 +657,8 @@ boundaries between re-runs: the simulator charged each consult's real CPU
 time to its clock (a fixed charge since 2026-10-09 gives 5 in v3, v4 and
 v5).
 
-**Desktop** (evidence register). `results/gateB1008_auto_gpu` (derived
+**Desktop** (evidence register; host -O0 GPU build, so its accelerator
+figures and g1 fits are inflated, Status 2026-10-13). `results/gateB1008_auto_gpu` (derived
 start 7, the ceiling, with `--safety-interval 120`): after the null
 relaunch every stationary consult named the probe 5; the first safety
 boundary relaunched 7 -> 5 and wrote the `probe` record, which was not
@@ -623,7 +733,8 @@ cores, one GPU):
   released 6 -> 3 (predicted 7.3%, verified -5.8%), ending at 3, the count
   measured fastest. Its balance point is 3, not the harness's 4,
   because the product path's accelerator floor is 30.8-31.5 ms against the
-  harness's 27.2-27.8 ms, mostly MUI work (+3 ms); the cause is open (P1.7).
+  harness's 27.2-27.8 ms, mostly MUI work (+3 ms); the cause was the host -O0
+  build (P1.7, Status 2026-10-13).
   The product path converged to 3 at 31.9 ms (31.83-31.96 ms in the
   repaired Gate B run); the harness converges to 4 at
   27.8 ms. The online floor fit engaged after the first change at desktop
@@ -949,8 +1060,10 @@ stage). Five facts shape the plan:
 3. **One-sided malleability is what the heterogeneous setting forces.** The
    accelerator peer's rank count is fixed by the device count; only the CPU
    peer can change. Host-service dominance (on the desktop about 25 of the
-   27 ms accelerator cycle) is a motivating regime to demonstrate, not a
-   defining property: `example_couette` spends 2.4 of 12.8 ms in MUI work.
+   27 ms accelerator cycle, host -O0: with an -O3 build MUI work is 1.0-1.1
+   of 12.4 ms, Status 2026-10-13) is a motivating regime to demonstrate, not
+   a defining property: `example_couette` spends 2.4 of 12.8 ms in MUI work
+   (host -O0).
 4. **The product has no user knobs** (direction set 2026-09-23). Users bring
    two LAMMPS scripts with one coupling fix each and run their ordinary MPMD
    mpirun line with `python -m mscouple` in place of `mpirun` and `-np auto`
@@ -1006,7 +1119,7 @@ On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` 
 
 | Claim | Retained run | Produced by | Status |
 | --- | --- | --- | --- |
-| Desktop testbed table; optimum 4-5 ranks; MUI fetch 15.3 ms; 8-rank cliff; uncoupled optimum about 8 ("co-resident solver-balance ranks: 8" in its `report.md`) | `results/autotune_verify_20260805` | `autotune.py`, 2026-08-05 | Backed. |
+| Desktop testbed table; optimum 4-5 ranks; MUI fetch 15.3 ms; 8-rank cliff; uncoupled optimum about 8 ("co-resident solver-balance ranks: 8" in its `report.md`) | `results/autotune_verify_20260805` | `autotune.py`, 2026-08-05 | Backed for the CPU peer; the accelerator figures (the ~27 ms floor, MUI fetch 15.3 ms, the GPU side of the 8-rank cliff) are host -O0 (Status 2026-10-13). |
 | Testbed table with 16 ranks and optimum 4 | `results/autotune_reference` | `autotune.py` | No backing run (deleted); replaced by the row above. |
 | 6 -> 5 shrink at `DPD_EVERY=2` about 10% slower | none (every retained `run-config` has `dpd_every=10`) | `results/autotune_*` probes | No backing run; dropped from the argument. |
 | Launcher same-rank continuation bit-identical at the boundary, aligned profile blocks | `results/segments_det_continuous`, `results/segments_det_segmented` (4, 4 ranks) | `run.sh`, 2026-09-18 | Backed. |
@@ -1015,7 +1128,7 @@ On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` 
 | Step 0 start at 2 -> 4 at the first boundary; hold at 6 (time); 6 -> 5 stepwise (resource) | `converge_from2_full`, `converge_from6_time`, `converge_from6_resource_step` | `run.sh` + deleted `autotune_controller.py` | No backing run (deleted). |
 | Over-release 6 -> 3, slower than predicted, reverted and banned | `results/revert_demo` | deleted `autotune_controller.py --b-ms 5.0 --objective resource --allowed-slowdown 0.05 --release-step 3` | Retained; produced by other code and a 5% slowdown, not the stated 2%. Archived 2026-09-25 (out of date). |
 | Forced rejection, rerun from the previous checkpoint, count banned | `results/rollback_test` | `run.sh`; decider `autotune_controller.py` (deleted); reject hook in another session's `/tmp` | Retained; hook not retained. Archived 2026-09-25 (out of date). |
-| Secant floor drift (4.70, 3.16, 1.45 ms for n = 2-3, 3-4, 4-6) and power-law fit 79.4·n^-0.891 (29.65 against 29.96 ms at 3 ranks); accelerator MUI-work slope +0.064 to +0.082 ms/rank at n = 2-6 | `results/rollback_test` (n = 2), `results/revert_demo` (3, 6), `results/segments_null_*` (4) | `run.sh` GPU launcher | Backed (review re-derivation from the retained per-segment medians). Archived 2026-09-25 (out of date). |
+| Secant floor drift (4.70, 3.16, 1.45 ms for n = 2-3, 3-4, 4-6) and power-law fit 79.4·n^-0.891 (29.65 against 29.96 ms at 3 ranks); accelerator MUI-work slope +0.064 to +0.082 ms/rank at n = 2-6 (host -O0; Palmetto at -O3: 0.008-0.012 ms/rank, Status 2026-10-13) | `results/rollback_test` (n = 2), `results/revert_demo` (3, 6), `results/segments_null_*` (4) | `run.sh` GPU launcher | Backed (review re-derivation from the retained per-segment medians). Archived 2026-09-25 (out of date). |
 | Two-window decision scatter 0.017-0.117 ms at every retained product transition, against 0.1-0.4 ms real window scatter | `results/auto_cpu_from2`, `results/auto_gpu_from2`, `results/auto_cpu_resource` (`t_scatter_ms` in `decisions.jsonl`) | pre-package code | Backed (review re-derivation). Archived 2026-09-25 (out of date). |
 | Acceptance: 8 leave-one-out references and null segmented runs pass | `results/ens_seed*` (references), `results/segments_null_segmented/acceptance.json` | `acceptance.py` | Reference ensemble deleted: no backing run for the leave-one-out result; the null verdict cannot be re-evaluated. |
 | Acceptance: a 20% wall-velocity change fails | `results/negative_wall08` | `acceptance.py` | Retained; MD z_shift (-3.0, -4.4, -3.1) passes the 5.02 limit, DPD (-45.0, -37.9, -30.1) fails. A steady change, not a transition defect. |
@@ -1025,10 +1138,10 @@ On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` 
 | Stage (c): CPU loop 2 -> 2 (null) -> 3, floor fit b = 5.2-5.5 ms; window 20 -> 23 at 42.6 ms | `results/auto_cpu_from2` | pre-package code, spec start 2 | Backed; transition 0.50 s checkpoint to checkpoint (0.37-0.39 s recorded). Archived 2026-09-25 (out of date). |
 | Stage (c): resource objective 7 -> 6 -> 5, then hold; window 20 -> 28 -> 29 at 35 ms | `results/auto_cpu_resource` | pre-package code | Backed; the resource objective is not used by the product. Archived 2026-09-25 (out of date). |
 | Stage (d): GPU peer through the Kokkos library; loop 2 -> 2 (null) -> 3 at 31.9 ms; floor fit b = 4.7-4.9 ms; window 20 -> 23 | `results/plain_gpu_continuous`, `results/plain_gpu_relaunch_2`, `results/auto_gpu_from2` | pre-package code | Backed. Archived 2026-09-25 (out of date). |
-| Product-path accelerator floor 14% above the harness | `results/plain_gpu_*`, `results/auto_gpu_from2` vs `results/segments_null_continuous`, `results/rollback_test`, `results/revert_demo` | both paths | Backed; cause open (P1.7). Archived 2026-09-25 (out of date). |
+| Product-path accelerator floor 14% above the harness | `results/plain_gpu_*`, `results/auto_gpu_from2` vs `results/segments_null_continuous`, `results/rollback_test`, `results/revert_demo` | both paths | Backed; explained by the host -O0 build: no gap at -O3 (P1.7, Status 2026-10-13). Archived 2026-09-25 (out of date). |
 | Fixed-schedule 4 -> 2 through the manager | `results/smoke_manager` | pre-package code | Backed. Archived 2026-09-25 (out of date). |
 | Stage (e): `example_couette` unmodified under the driver; relaunch refused by the period check | `example_couette/results_driver` | pre-package code | Backed. |
-| `example_couette` under `mscouple`: MD at 7 ranks 206.0 ms per exchange, picks 94-112, hold; GPU `mui_work` 2.4 of 12.8 ms; seg01 verification-geometry SD 1.8%, lag-1 autocorrelation 0.854, 15% step about 70 s after launch; n* 108.7/171/427 at b = 0/5/10 (computed) | `example_couette/results_mscouple` | `mscouple` 2026-09-24, run on example inputs edited after `results_driver` (see Step 6 stage (e)) | Backed but stale: predates the current code (no `balance_pick` field). |
+| `example_couette` under `mscouple`: MD at 7 ranks 206.0 ms per exchange, picks 94-112, hold; GPU `mui_work` 2.4 of 12.8 ms (host -O0); seg01 verification-geometry SD 1.8%, lag-1 autocorrelation 0.854, 15% step about 70 s after launch; n* 108.7/171/427 at b = 0/5/10 (computed) | `example_couette/results_mscouple` | `mscouple` 2026-09-24, run on example inputs edited after `results_driver` (see Step 6 stage (e)) | Backed but stale: predates the current code (no `balance_pick` field). |
 | 2026-09-24 package runs of `mscouple/examples/couette` (a CPU fixed schedule and an automatic GPU run) | none | `mscouple` | No backing run; the results formerly quoted from these runs are withdrawn and must not be cited. |
 | Gate A product path, fixed schedule 7 -> 2 at cycle 10 (GPU): boundary verified (both checkpoints at cycle 10, timestep 100, manifests agree), 10 + 10 exchanges; contract-A phase and host stamps, with each peer's `t_exit` before `t_mpirun_exit`; a transition of 0.673 s (stop to first exchange 1.089 s, less the 0.415 s LAMMPS loop time of dpd's 10-exchange first chunk, `first_chunk_basis` "loop-time"; md's 0.451 s holds its wait for dpd), 1 node, local launch; 38-key monitor windows (contract-C calibration keys, `recv_mpi_ms_*`, `solver_by_host`) and per-host segment records | `results/gateA_fixed_gpu` | `mscouple` code of 2026-09-25 13:59-15:49, builds of 15:04 (`run-config.txt` lists the file times) | Backed (desktop mechanism test), verified by the final verifier; integration round 3 of 15:57, which replaces the round-2 run of 15:21. |
 | Gate A repair, fixed schedule 7 -> 2 at cycle 10 -> 5 at cycle 20 (GPU): the stop at 20 falls inside the first chunk of seg01 (resumed at 10, derived window 30), which now ends at the stop (100-step first run on both peers); both boundaries verified, 10 + 10 + 40 exchanges; transitions 0.679 s (loop-time basis) and 0.707 s (window basis) | `results/gateA_two_boundary_gpu` | `mscouple` code of 2026-09-25 15:48-15:49 (driver and manager repaired) | Backed (desktop mechanism test). The same command aborted before the repair ("overshot the requested stop cycle 20"), also with the pre-Gate-A package. Round 3 reproduced 0.68 and 0.71 s in scratch; the retained run was kept. |
@@ -1090,12 +1203,18 @@ is 15.3 ms. At 8 ranks the accelerator's cycle inflates to 41 ms because CPU
 ranks plus the accelerator host rank oversubscribe the performance cores, a
 property of this workstation, not of the coupling. These are harness-path
 numbers; the product path's accelerator floor is about 31 ms (P1.7).
+All accelerator figures here come from the desktop GPU build with host code
+at -O0 (Status 2026-10-13). With an -O3 build the accelerator's cycle at this
+width is 12.4-12.5 ms, of which MUI work is 1.0-1.1 ms, and md is the slower
+peer up to the desktop's 7-rank ceiling.
 
 Consequences on the desktop:
 
 - At the balance point a rank change cannot take the coupled cycle below the
-  accelerator's host-service floor; headroom is zero once converged.
-- Removing or parallelizing the host service has roughly a 2x ceiling;
+  accelerator's host-service floor; headroom is zero once converged (host
+  -O0 figures, Status 2026-10-13).
+- Removing or parallelizing the host service has roughly a 2x ceiling (host
+  -O0; an -O3 build alone cuts the accelerator's cycle 2.4x at this width);
   overlapping it with device work hides at most the 2.7 ms of device time
   (Step 4, P2).
 - Steady Couette and Poiseuille runs have no load change, so after
@@ -1150,12 +1269,13 @@ in the barrier, as the real fix books it, and a start-policy study.
 Open evidence items: the cause of the 15% step in
 `example_couette/results_mscouple/seg01` (a PL2 -> PL1 power-limit change is
 a hypothesis); whether the E0 workload is host-service dominated
-(`example_couette` is not: 2.4 of 12.8 ms); the simulator's unclosed
+(`example_couette` is not: 2.4 of 12.8 ms at host -O0; on Palmetto at -O3 the
+package example's MUI work is 12-15% of the GPU peer's cycle at width 1); the simulator's unclosed
 fidelity gaps (the review's emulator lacked the 1.2%/3.6% cycle gap, load
 drift and heavy transitions, which the Gate B simulator adds; neither books
 g1 inside the barrier or models failures, the watchdog or continuation),
 so real boundary and revert counts may be higher than the table shows; the cause of the 14% product-path gap
-(P1.7).
+(P1.7; the host -O0 build, Status 2026-10-13).
 
 ## Prior art and what it leaves open
 
@@ -1276,7 +1396,8 @@ before the first change; revert-and-ban; topology ceiling).
   imbalance-dependent cycle gap; the missed simulator targets keep P0.2
   open.
 - Structural caution about g1: the observed growth of the accelerator
-  peer's MUI work with n (+0.064 to +0.082 ms/rank at n = 2-6) comes from
+  peer's MUI work with n (+0.064 to +0.082 ms/rank at n = 2-6 on the host -O0
+  desktop build; 0.008-0.012 ms/rank on Palmetto at -O3) comes from
   every MD rank committing to and receiving from the GPU rank. In mean mode
   a rank-0-only exchange makes it O(1), so a reviewer can answer "fix the
   coupling, do not model it". g1 is defensible only where the cost is
@@ -1361,7 +1482,8 @@ own telemetry and guarded by an in-run ensemble-consistency test.
 
 The question covers MD-bound, accelerator-bound and strong-scaling-rollover
 regimes, including the regime where the accelerator's cycle is dominated by
-host-side coupling service. It covers static reservations and growth into
+host-side coupling service (seen so far only on the host -O0 desktop build;
+an owner decision is open, Status 2026-10-13). It covers static reservations and growth into
 idle nodes, with no offline probes and no user-set parameters.
 
 This is the review's revised question with one adaptation to the
@@ -1412,7 +1534,7 @@ between-segment variance; that check is part of E0.
 | P1.4 | Replace hand-set constants: improvement thresholds = k·SE of autocorrelation-corrected scatter including the between-segment term, at a declared false-revert rate; cost factor = lazy capacity provisioning adopted from Lin et al.; minimum windows from the stationarity test. | `controller.py:main` (`--cost-factor`, `--min-improvement`, `--scatter-k`, `--min-windows`) | N2, N4 | after E0 | Ablation, derived gate against 3x/2%, in the simulator and in E2. **Implemented in Gate B (Step 3, Constants), verified 2026-09-26; the ablation against 3x/2% open.** The lazy gate accumulates each eligible count's regret at its predicted saving between consults, keeps it through consults where the count is not eligible but still predicted faster, drops it once the count is no longer predicted faster, and carries it across regime changes and same-count relaunches. The review-round version reset it at every CUSUM alarm and segment; the first repair round still reset it on any single ineligible consult and accrued at the lower bound, which under strong drift held h at 126 and a2 at 242 for whole 2 h runs (+14.7% and +18.4%); after the second repair round h heavy strong-drift is +2.32% and a2 +4.43%. Round 3 found a stall of another kind: kept per count, the regret is split across a flat optimum (b1, P0.2). The repair keeps one regret per move (verified 2026-09-26; b1 heavy seed 3 +7.25 -> +2.93%). Bounds that rest on the between-segment variance take the Student-t quantile at its Welch degrees of freedom (`drift_quantile`), a derived value, not a tuning one. Open (verifier): MIN_RELATIVE_SPREAD = 0.13 is justified in part by keeping the retained desktop fits (2/3, 3/4, 4/7) and accepting 63/126, which reads as calibration, not as a bound from the declared rate; in simulator round 3 the lazy wait costs 0.4-0.9 points in the heavy monotone cases, and after the repair 0.5-1.4 points, because the costs it waits for are priced higher (D7, P1.1). **2026-10-08:** the lazy gate now applies beyond the slots held and to a move back to a count already measured; a change inside the slots held to a count not measured yet does not wait (owner decision (b) as implemented). The heavy monotone rows' controller loss falls from 1.46-1.65 to 0.85-0.95 points (a2 heavy 3.72 -> 2.30); without the gate for measured counts too, c2 light moved between 136 and 140 up to seven times, so the gate stays as the hysteresis between measured alternatives. |
 | P1.5 | Make N3 real: segment-derived seed offset on replay for stochastic styles (classifier list: `pair_style dpd`, `dpd/tstat`, `/kk` variants, `fix langevin`, `temp/csvr`, `gld`, ...), changing the replayed command, not the file; move `acceptance.py` into `mscouple/` with PCA decorrelation, multiple-testing control and a power analysis; ensemble-free pre/post block test with effective-sample-size correction plus physical-validity checks, run by the manager after every accepted transition with rollback. | `driver.py:Driver.dispatch`; new module in `mscouple/`; `manager.py` | D9, seed replay, ECT fixes | after E0 | Injected faults caught (dropped per-atom fix state, wrong restart, replayed seeds, perturbed thermostat); false-alarm rate on ≥ 20 null relaunches; ensemble ≥ 20 members. |
 | P1.6 | Placement: rankfile from hwloc or `nvidia-smi topo` (DPD host rank on a GPU-local core, L3/NUMA neighbours free); the null relaunch doubles as a placement relaunch, keeping the placement with the lower G. | `manager.py:command`; `allocation.py:detect` | M10 | after E0 | G with GPU-local placement against the default at 63 ranks on the cluster; otherwise drop "host topology". |
-| P1.7 | Product versus harness accelerator floor: A/B inside E0 at 63 ranks; same-day desktop A/B (executable vs driver, template vs plain inputs, current vs older build). On CPU the driver matches the executable (31.95 vs 31.97 ms), so the A/B targets the GPU path: the 09-23 shared-library rebuild and the Kokkos library loaded through Python are the untested candidates. | runs only | M17, D3 | E0 | The 14% difference is attributed or removed. |
+| P1.7 | Product versus harness accelerator floor: A/B inside E0 at 63 ranks; same-day desktop A/B (executable vs driver, template vs plain inputs, current vs older build). On CPU the driver matches the executable (31.95 vs 31.97 ms), so the A/B targets the GPU path: the 09-23 shared-library rebuild and the Kokkos library loaded through Python are the untested candidates. | runs only | M17, D3 | E0 | The 14% difference is attributed or removed. **Status 2026-10-13: explained by the desktop GPU build's host -O0 code (calls through the shared library in unoptimized code); on `lammps/build_kk_ada89` MUI fetch is 0.98-0.99 ms as plain executables against 0.99-1.00 ms through mscouple. Whether E0 keeps the A/B is an owner decision.** |
 | P1.8 | Equilibration-phase decisions: uncoupled chunk of ~1 s; phase-tagged chunk timing; stop inside a phase (checkpoint without manifest); MD-only a/n+b fit carried into production as the prior. | `manager.py`; `driver.py` | M16 | only if claimed | Desktop run with the switch; the prior equals the production fit within SE. |
 | P1.9 | Baselines (use-all, static-at-start, Ko/MMCT equal-time, Wang O<NxW point estimate, DS2-style one-shot inversion, ParEfficiency threshold) behind a developer-only policy option in the manager/driver path, not `run.sh`; keep the evidence register; re-run the deleted ensemble and `converge_*` cases through the current manager or drop them; fix `figures.py:93-99` and `report_page.py:44-46,152,160`. | `manager.py`; `controller.py`; `md_dpd_couette/figures.py`, `report_page.py` | D1 | before E2 | Simulator screen, then E2. **Figures and page repaired in Gate B and regenerated 2026-09-26 from the retained runs (evidence register): runs are found from `segments.jsonl`, and applied changes and proposals are counted separately. The baselines, the ensemble and the `converge_*` reruns are open.** |
 
@@ -1437,7 +1559,8 @@ P2, later:
   DMR@Jobs.
 - Parallel or cheaper receive-side service on the accelerator peer: the 2x
   ceiling of Step 4 and the only route to a large gain at the desktop
-  balance point (fetch the peer's point cloud once and interpolate in a
+  balance point (host -O0 figures; an owner decision is open, Status
+  2026-10-13) (fetch the peer's point cloud once and interpolate in a
   threaded loop, give the accelerator peer several host ranks, or use mean
   mode where the physics allows; P1.2's rank-0 mean-mode exchange is one
   route).
@@ -1449,7 +1572,7 @@ These replace the former Step 5 table.
 
 | ID | Experiment | Establishes | Prerequisites |
 | --- | --- | --- | --- |
-| E0 | Static calibration sweep of one production-size workload: enlarged Couette, at least 10⁵ cycles or MD replicated 20-100x. Node-fitting, grid-good counts (on the example box 63, 126, 189, 252 or 240; recompute for the E0 box), 3 seeds each, `PROFILES=no`, through the product path with the P0.8 option and `--boundaries` past the end. Include the product-vs-executable A/B at 63 ranks (P1.7). | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; the oracle static, use-all and static-at-start baselines; the cause of the 14% floor gap on the cluster. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
+| E0 | Static calibration sweep of one production-size workload: enlarged Couette, at least 10⁵ cycles or MD replicated 20-100x. Node-fitting, grid-good counts (on the example box 63, 126, 189, 252 or 240; recompute for the E0 box), 3 seeds each, `PROFILES=no`, through the product path with the P0.8 option and `--boundaries` past the end. Include the product-vs-executable A/B at 63 ranks (P1.7; possibly unnecessary, Status 2026-10-13). Widening the package example alone is predicted to keep its balance count below one node; `cluster/job_size.slurm` measures it and prices the levers (Status 2026-10-13). | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; the oracle static, use-all and static-at-start baselines; the cause of the 14% floor gap on the cluster. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` as a smoke case only: fixed schedule 63 -> 32 -> 63 on one GPU node; a static 2-node reservation 63 -> 126 -> 63; one satellite growth 63 -> 126 through the fixed schedule; 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
 | E3 | Elastic growth: the reservation holds only the GPU node, idle CPU nodes available. Fixed controller vs a static 1-node job vs a static k-node job at the E0 optimum. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job, acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
@@ -1817,7 +1940,7 @@ lagged runs passed every acceptance criterion against the seed ensemble, and
 VRELAX=1 showed no instability at l = 1 or 2. The keyword, launcher control, inputs, runs and figures were removed on
 2026-09-22; no run backs the measurement. It stands for the ceiling
 argument: the accelerator chain is about 2.7 ms of device work and about
-25 ms of host-side coupling service, so the 2x gain needs cheaper or
+25 ms of host-side coupling service (host -O0, Status 2026-10-13), so the 2x gain needs cheaper or
 parallel receive-side service (P2). A delayed fetch returns only as part of
 that asynchronous service.
 
@@ -1952,7 +2075,8 @@ on the Clemson cluster. Between them:
   desktop's oversubscription. The topology question becomes cores per GPU
   node, socket and NUMA placement of the accelerator host rank, and whether
   MD shares the GPU node (P1.6).
-- The host-service floor moves: MUI fetch scales with the particle count in
+- The host-service floor moves (on the desktop it was mostly host code built
+  at -O0, Status 2026-10-13): MUI fetch scales with the particle count in
   the receive region, and peers on different nodes pay interconnect latency
   in the barrier and fetch.
 - Slurm controls placement and binding. `md_dpd_couette/job_autotune.slurm`,
@@ -1986,7 +2110,8 @@ and 23-24 ms on a 56-core node (Status 2026-10-12). The site refuses
 `--exclusive`, and it asks for at least 60 s between Slurm calls.
 
 Desktop results stay valid as motivating examples (the host-service floor,
-the 14% product-path gap), not as the publication's performance numbers.
+the 14% product-path gap; both are figures of the desktop GPU build with host
+code at -O0, Status 2026-10-13), not as the publication's performance numbers.
 
 ## Physical reporting rules
 
@@ -2005,7 +2130,8 @@ as a coupled CPU/GPU pair, verifies once by a same-rank relaunch that they
 survive checkpoint and replay, moves the CPU peer between rank counts at
 0.50-0.90 s per boundary checkpoint to checkpoint (0.67-0.75 s measured
 from the drivers' phase stamps with the Gate A and B code), and on the
-product GPU path went from 2 ranks to its balance point of 3 at the first
+product GPU path went from 2 ranks to its balance point of 3 (a balance point
+of the host -O0 desktop GPU build, Status 2026-10-13) at the first
 proposed change. With the Gate B code that change was verified over
 matched windows (-26.1% with the repaired code); the repaired code then
 tried 6 ranks on predicted head room, measured no significant gain, and

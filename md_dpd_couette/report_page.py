@@ -200,7 +200,7 @@ def stat_tiles():
         best = min(med, key=med.get)
         floor = min(statistics.median(r[3] for r in rows if r[0] == n) for n in med)
         tiles.append(("Desktop optimum, fixed-rank probes", f"{best} ranks, {med[best]:.1f} ms",
-                      f"accelerator active-service floor {floor:.1f} ms per exchange"))
+                      f"accelerator active-service floor {floor:.1f} ms per exchange (host -O0 build)"))
     trans = [ev for _, ev, _, _ in figures.transitions()]
     if trans:
         costs = [ev["cost_s"] for ev in trans]
@@ -329,7 +329,11 @@ TEXT = {
         "Active service is the loop time minus the MUI barrier wait. The coupled cycle follows the CPU peer at "
         "low rank counts and the accelerator peer's host-service floor beyond; at eight ranks the MD ranks and "
         "the accelerator host rank contend for the performance cores and the accelerator's cycle grows. This is "
-        "the offline comparison baseline; the loop takes nothing from it."),
+        "the offline comparison baseline; the loop takes nothing from it. The accelerator peer's host code in "
+        "these probes was compiled without optimization (<code>lammps/build_kk</code> has an empty "
+        "<code>CMAKE_CXX_FLAGS_RELEASE</code>): its floor is mostly unoptimized MUI work, and an -O3 build "
+        "(<code>lammps/build_kk_ada89</code>) puts it at about 12.5 ms per exchange (REALLOCATION.md, Status "
+        "2026-10-13)."),
     "product": (
         "The manager replays the unmodified user scripts through the driver, stops both peers at the same cycle, "
         "checks their manifests and relaunches the CPU peer at the new count. The fixed-schedule runs test that "
@@ -443,7 +447,7 @@ def main():
     cap = captions()
     sections = [
         section("Desktop testbed", TEXT["testbed"], [
-            figure_block("testbed_scaling.svg", "Coupled cycle and each peer's active service per exchange against the MD rank count, one dot per probe. The minimum lies where the CPU peer's falling curve meets the accelerator's flat host-service floor."),
+            figure_block("testbed_scaling.svg", "Coupled cycle and each peer's active service per exchange against the MD rank count, one dot per probe. The minimum lies where the CPU peer's falling curve meets the accelerator's flat host-service floor, which comes from a host -O0 build."),
             table_html(["MD ranks", "probes", "coupled median (ms)", "coupled min (ms)", "CPU active (ms)", "accelerator active (ms)"],
                        testbed_table(), numeric_cols=(0, 1, 2, 3, 4, 5))]),
         section("Product path: relaunches and the automatic loop", product_intro(), [
