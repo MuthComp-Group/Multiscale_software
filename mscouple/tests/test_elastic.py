@@ -33,10 +33,15 @@ ENV = {"SLURM_JOB_ID": "100", "SLURM_JOB_PARTITION": "work", "SLURM_JOB_NODELIST
 
 class FakeSlurm:
     def __init__(self, idle=("c01", "c02", "c03"), cores=64, starts=True, ssh=True, mpi="Open MPI",
-                 left="1:30:00", end="2026-09-25T18:00:00"):
+                 left="1:30:00", end="2026-09-25T18:00:00", announce_dir=None):
         self.idle, self.cores, self.starts, self.ssh, self.mpi = list(idle), cores, starts, ssh, mpi
         self.left, self.end = left, end         # the parent job's time left and end (squeue %L, %e)
+        self.announce_dir = announce_dir        # where a started satellite writes its start file
         self.calls, self.jobs, self.cancelled, self.next_job = [], {}, [], 200
+
+    def status_queries(self, job):
+        """The squeue calls that asked for satellite `job`'s state."""
+        return [a for a in self.calls if a[0] == "squeue" and a[a.index("-j") + 1] == job]
 
     def __call__(self, args, timeout=30):
         self.calls.append(args)
@@ -56,6 +61,8 @@ class FakeSlurm:
             nodes = self.idle[:count] if self.starts else []
             self.idle = self.idle[count:] if self.starts else self.idle
             self.jobs[job] = ("RUNNING" if self.starts else "PENDING", ",".join(nodes), args)
+            if self.starts and self.announce_dir:
+                pathlib.Path(self.announce_dir, f"satellite.{job}.nodes").write_text(",".join(nodes) + "\n")
             return f"{job}\n"
         if tool == "squeue":
             job = args[args.index("-j") + 1]
@@ -73,13 +80,13 @@ class FakeSlurm:
         return ""
 
 
-def make_pool(fake):
+def make_pool(fake, run_dir=None):
     clock = [0.0]
 
     def sleep(dt):
         clock[0] += dt
     return elastic.SlurmPool(env=ENV, runner=fake, clock=lambda: clock[0], sleep=sleep,
-                             say=lambda msg: None), clock
+                             say=lambda msg: None, run_dir=run_dir), clock
 
 
 class ElasticTests(unittest.TestCase):
@@ -96,9 +103,10 @@ class ElasticTests(unittest.TestCase):
         self.assertEqual(pool.acquire(70), 128)
         self.assertEqual(pool.held_slots(), 136)
         args = fake.jobs["200"][2]
-        for flag in ("--nodes=2", "--exclusive", "--ntasks-per-node=64", "--partition=work",
+        for flag in ("--nodes=2", "--ntasks-per-node=64", "--partition=work",
                      "--account=lab", "--time=1:30:00"):
             self.assertIn(flag, args)
+        self.assertNotIn("--exclusive", args)              # Palmetto 2 refuses it; every slot keeps the node
         self.assertTrue(any(a.startswith("--wrap=") and "squeue -h -j 100" in a for a in args))
 
     def test_acquisition_bound_until_the_first_ssh_check(self):
@@ -130,8 +138,9 @@ class ElasticTests(unittest.TestCase):
 
     def test_release_keeps_enough_slots_newest_first(self):
         fake = FakeSlurm()
-        pool, _ = make_pool(fake)
+        pool, clock = make_pool(fake)
         pool.acquire(64)
+        clock[0] += elastic.SLURM_POLL_S
         pool.acquire(64)
         self.assertEqual(pool.held_slots(), 136)
         self.assertEqual(pool.release(keep=70), 64)
@@ -184,6 +193,71 @@ class ElasticTests(unittest.TestCase):
 
     def test_outside_slurm_there_is_no_pool(self):
         self.assertIsNone(elastic.pool(env={}))
+
+
+class SlurmPacingTests(unittest.TestCase):
+    """Scheduler calls in loops at least SLURM_POLL_S apart, as Palmetto 2 asks; no --exclusive."""
+
+    def test_start_file_ends_the_wait_without_polling_squeue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(announce_dir=tmp)
+            pool, clock = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(10), 64)
+            self.assertEqual(fake.status_queries("200"), [])           # the file answered, not squeue
+            self.assertLess(clock[0], elastic.GRACE_S)
+            wrap = next(a for a in fake.jobs["200"][2] if a.startswith("--wrap="))
+            self.assertIn(os.path.join(os.path.abspath(tmp), "satellite."), wrap)
+            self.assertIn(f"sleep {elastic.SLURM_POLL_S:.0f}", wrap)   # the parent checked once a minute
+            pool.close()
+            self.assertFalse(pathlib.Path(tmp, "satellite.200.nodes").exists())
+
+    def test_start_file_the_filesystem_shows_late_falls_back_to_one_squeue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm()                                          # running, but no file seen
+            pool, clock = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(10), 64)
+            self.assertEqual(len(fake.status_queries("200")), 1)
+            self.assertGreaterEqual(clock[0], elastic.GRACE_S)
+
+    def test_pending_satellite_is_asked_about_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(starts=False)
+            pool, _ = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(10), 0)
+            self.assertEqual((len(fake.status_queries("200")), fake.cancelled), (1, ["200"]))
+
+    def test_satellite_script_runs_under_sh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = os.path.join(tmp, "run dir")                      # a space to quote
+            os.mkdir(run_dir)
+            pool, _ = make_pool(FakeSlurm(), run_dir=run_dir)
+            script = pool.satellite_script().split("; while ")[0]      # the announcement alone
+            subprocess.run(["sh", "-c", script], check=True, timeout=30,
+                           env=dict(os.environ, SLURM_JOB_ID="321", SLURM_JOB_NODELIST="c[01-02]"))
+            self.assertEqual(pathlib.Path(run_dir, "satellite.321.nodes").read_text(), "c[01-02]\n")
+            self.assertFalse(pathlib.Path(run_dir, "satellite.321.tmp").exists())
+
+    def test_acquisitions_are_a_minute_apart(self):
+        fake = FakeSlurm()
+        pool, clock = make_pool(fake)
+        self.assertEqual(pool.acquire(10), 64)
+        before = len(fake.calls)
+        self.assertEqual(pool.acquire(10), 0)                           # too soon: no scheduler call at all
+        self.assertEqual(len(fake.calls), before)
+        clock[0] += elastic.SLURM_POLL_S
+        self.assertEqual(pool.acquire(10), 64)
+
+    def test_idle_list_is_cached_for_a_minute(self):
+        fake = FakeSlurm()
+        pool, clock = make_pool(fake)
+        sinfo = lambda: [a for a in fake.calls if a[0] == "sinfo" and "--version" not in a]   # noqa: E731
+        pool.reachable_slots()
+        clock[0] += elastic.SLURM_POLL_S - 1
+        pool.reachable_slots()
+        self.assertEqual(len(sinfo()), 1)
+        clock[0] += 1
+        pool.reachable_slots()
+        self.assertEqual(len(sinfo()), 2)
 
 
 class StubPool:

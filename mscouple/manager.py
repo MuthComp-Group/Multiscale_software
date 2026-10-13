@@ -1136,7 +1136,8 @@ class Manager:
         self.batch_nodes = allocation.batch_nodes() if self.batch else []   # slots per node, fill order
         if sum(self.batch_nodes) != slots["total"]:
             self.batch_nodes = []
-        self.pool = elastic.pool(say=self.say) if grow and slots["source"] == "slurm" else None
+        self.pool = (elastic.pool(say=self.say, run_dir=self.run_dir)
+                     if grow and slots["source"] == "slurm" else None)
         # The manager's own core (P0.3): a core of the first node beyond its slots, else one
         # first-node slot the derived start leaves free; pinned while run() lives.
         self.reserve, self.manager_cpus = allocation.manager_core(slots, self.acc_ranks,

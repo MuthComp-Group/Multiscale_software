@@ -145,10 +145,18 @@ measured in the run, else the 40 s the pool allows for it and its ssh
 check). When its pick needs more slots than the job holds:
 
 - **Acquire:** `elastic.py` submits one extra job ("satellite") for whole
-  idle nodes (`--exclusive`, same partition and account, the parent's
-  remaining time limit). The satellite may only start right away: if it is
-  not running after 20 s it is cancelled, the run carries on at the slots it
-  already holds, and idle nodes are not offered again for 5 minutes. The
+  idle nodes: every slot of each node, which keeps other jobs off their cores
+  without `--exclusive` (some sites refuse that flag), in the same partition
+  and account, with the parent's remaining time limit. The satellite may only
+  start right away. Once running it writes its node list to a file in the run
+  directory, and the manager waits for that file. If no file has appeared
+  after 20 s, one `squeue` decides (a shared filesystem may show the file
+  late). A satellite that is not running then is cancelled, the run carries
+  on at the slots it already holds, and idle nodes are not offered again for
+  5 minutes. Scheduler queries that repeat are at least a minute apart, as
+  sites ask of Slurm commands in a loop: the idle-node list is reused for a
+  minute, acquisitions start at least a minute apart, and a satellite checks
+  for its parent job once a minute. The
   simulation keeps running while the manager waits for the satellite, and
   the stop cycle is placed only afterwards, ahead of the cycle the peers have
   reached by then.
