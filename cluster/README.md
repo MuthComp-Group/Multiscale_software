@@ -139,7 +139,9 @@ small for that: on a 64-core A100 node its md side already waits for the GPU
 side from about 14 md ranks on. `job_size.slurm` widens the example channel in
 x and y, 10, 4 and 1 times, so the area and both particle counts grow up to
 100 times; z and the physics stay as they are. Each width runs as a static
-mscouple run at 60, 32 and 16 md ranks.
+mscouple run at three md rank counts derived from the job's slots: the md
+ceiling, about half and about a quarter of it (60, 30 and 15 on a whole
+64-core node).
 
 Widening alone probably does not reach two nodes. It raises the GPU peer's
 work with the particle count too. Most of that work is not GPU compute: each
@@ -149,17 +151,30 @@ and atom mode's MUI work runs on the GPU rank's one core. So the job also
 prices the levers that could raise the balance count, in the same allocation:
 - the DPD peer alone (`size_dpd.in`, no coupling) with and without those
   styles and the profile fix;
-- the same on two GPUs;
+- the same on two GPUs, when the job has two;
 - one coupled run in mode mean.
 
 ```bash
 sbatch cluster/job_size.slurm   # job S
 ```
 
-The job takes every core and both A100s of one 64-core node; the script
-excludes the 4x and 8x A100 nodes, so it runs on the type E0 will use. It may
-wait like the whole-node check did. Once it starts, the runs take about an
-hour, the widest first, and each run has its own time bound.
+The job takes every core and one A100 of a 64-core node; the script excludes
+the 4x and 8x A100 nodes, so it runs on the type E0 will use. It may wait
+like the whole-node check did. Once it starts, the runs take about an hour,
+the widest first, and each run has its own time bound.
+
+When no such node comes free, a part of a node is enough for sizing:
+
+```bash
+sbatch --ntasks-per-node=40 --mem=32G cluster/job_size.slurm   # md counts 36, 18, 9
+```
+
+It runs the same steps at the md counts its 38-rank ceiling gives. The
+balance count is expected well below 38, so they still bracket it. The cost
+is precision, not the answer: other jobs on the node add timing noise, and
+the node may be the 56-core type (`report.txt` names it), whose GPU peer is
+slower. `--gpus-per-node=a100:2` adds the 2-GPU lever runs, but two free
+GPUs on one node are much rarer than one.
 
 `cluster/results/size_<S>/report.txt` holds:
 - each coupled run's per-exchange times: the cycle, each peer's active

@@ -35,7 +35,9 @@
 #
 # Environment: SIZE_DIR (default cluster/results/size_<job id or date>),
 # SIZE_WIDTHS (lateral factors s, widest first, default "10 4 1"),
-# SIZE_COUNTS (md ranks, grid-good on every width, default "60 32 16"),
+# SIZE_COUNTS (md ranks; default: the job's md ceiling, about half and about a
+# quarter of it, each moved down to a grid candidate of every width's box, so
+# 60 30 15 on a 64-core node and 36 18 9 on 40 cores),
 # SIZE_EXCHANGES (coupled exchanges per run, default 300), SIZE_LEVERS (0
 # skips the lever runs).
 set -euo pipefail
@@ -48,7 +50,6 @@ size_dir="${SIZE_DIR:-${repo_root}/cluster/results/size_${stamp}}"
 mkdir -p "${size_dir}"
 size_dir="$(cd "${size_dir}" && pwd)"
 read -r -a widths <<< "${SIZE_WIDTHS:-10 4 1}"
-read -r -a counts <<< "${SIZE_COUNTS:-60 32 16}"
 exchanges="${SIZE_EXCHANGES:-300}"
 levers="${SIZE_LEVERS:-1}"
 export PYTHONPATH="${repo_root}${PYTHONPATH:+:${PYTHONPATH}}"
@@ -79,7 +80,7 @@ else
 fi
 gpu_opts=(-k on g 1 t 1 -sf kk -pk kokkos newton on neigh half)
 mpi_opts=(--bind-to core --map-by slot)
-log "size directory ${size_dir}; widths ${widths[*]}; md ranks ${counts[*]}; ${exchanges} exchanges each; ${n_gpus} GPU(s)"
+log "size directory ${size_dir}; widths ${widths[*]}; ${exchanges} exchanges each; ${n_gpus} GPU(s)"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
 
 # Slurm calls (scontrol, squeue at each mscouple start) at least 60 s apart in a job
@@ -130,7 +131,25 @@ fi
 python -m mscouple.allocation --fixed-ranks 1 --no-grow > "${size_dir}/alloc_nogrow.json"
 read -r ceiling < <(python -c "import json, sys; print(json.load(open(sys.argv[1]))['ceiling'])" \
                     "${size_dir}/alloc_nogrow.json")
-log "md rank ceiling ${ceiling}"
+if [[ -n "${SIZE_COUNTS:-}" ]]; then
+    read -r -a counts <<< "${SIZE_COUNTS}"
+else
+    # md's box is 20s x 20s x 40 with ghost cutoff 2.8 (lj/cut 2.5 plus skin 0.3)
+    read -r -a counts < <(python -c '
+import sys
+from mscouple import grid
+ceiling, widths = int(sys.argv[1]), [int(w) for w in sys.argv[2:]]
+good = set(range(1, ceiling + 1))
+for s in widths:
+    good &= set(grid.candidates(ceiling, (20.0 * s, 20.0 * s, 40.0), 2.8, node_slots=ceiling + 2))
+picks = []
+for target in (ceiling, ceiling / 2, ceiling / 4):
+    below = [c for c in good if c <= target]
+    if below and max(below) not in picks:
+        picks.append(max(below))
+print(" ".join(map(str, picks)))' "${ceiling}" "${widths[@]}")
+fi
+log "md rank ceiling ${ceiling}; md ranks ${counts[*]}"
 
 # --- the runs ------------------------------------------------------------------
 steps=$(( exchanges * 10 ))   # md_every = dpd_every = 10 in the example

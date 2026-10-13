@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # E0 sizing (cluster/size.sh): the package example's Couette channel widened
-# 10x, 4x and 1x in x and y, each width at 60, 32 and 16 md ranks with the DPD
-# peer on one GPU, as static mscouple runs, plus the lever runs (the DPD peer
-# alone with and without its host-side styles, on one and two GPUs; one
+# 10x, 4x and 1x in x and y, each width at three md rank counts derived from
+# the slots (60, 30 and 15 on a whole 64-core node) with the DPD peer on one
+# GPU, as static mscouple runs, plus the lever runs (the DPD peer alone with
+# and without its host-side styles; on two GPUs too when the job has two; one
 # coupled run in mode mean). size_report.py turns the result into the balance
 # count per width, its limit as the width grows, and what each lever would do
 # to it. Needs the builds of job_build.slurm.
@@ -18,12 +19,14 @@
 #SBATCH --job-name=mscouple-size
 #SBATCH --nodes=1
 # Every core of a 64-core node (Palmetto 2 refuses --exclusive): one slot for
-# the GPU peer, one for the manager, the rest for md.
+# the GPU peer, one for the manager, the rest for md. When whole nodes are
+# scarce, fewer work: sbatch --ntasks-per-node=40 --mem=32G ... (md counts
+# 36, 18 and 9; the node may then be shared and may be the 56-core type).
 #SBATCH --ntasks-per-node=64
 #SBATCH --cpus-per-task=1
-# Both A100s of the node: the coupled runs use one, the 2-GPU lever runs both.
-# A job that holds every core keeps the second GPU idle anyway.
-#SBATCH --gpus-per-node=a100:2
+# One A100 for the coupled runs. Two free GPUs on one node are much rarer
+# than one; sbatch --gpus-per-node=a100:2 ... adds the 2-GPU lever runs.
+#SBATCH --gpus-per-node=a100:1
 #SBATCH --mem=64G
 # about 1 h of runs (the widest first); each run has its own bound in size.sh
 #SBATCH --time=02:00:00
