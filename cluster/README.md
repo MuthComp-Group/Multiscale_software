@@ -14,6 +14,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `check_build.sh` | Opens one build the way mscouple does: shared libraries, styles, the fix's collective stop, GPU start-up. |
 | `job_check.slurm` | `check.sh` on every core of one A100 node (64 slots; Palmetto 2 refuses `--exclusive`). |
 | `check.sh`, `check_report.py` | The Gate A steps and their PASS/FAIL report, `results/check_<job id>/report.txt`. |
+| `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at 60, 32 and 16 md ranks, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
 
 Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
@@ -129,3 +130,59 @@ scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/check_<C> clust
 If a job ended before writing `report.txt`, run
 `python3 cluster/check_report.py cluster/results/check_<C>` on the desktop
 copy; it needs only the standard library.
+
+## 5. Size the E0 workload
+
+E0 sweeps one workload over grid-good rank counts on one to four nodes
+(`REALLOCATION.md`, Minimum cluster experiments). The package example is too
+small for that: on a 64-core A100 node its md side already waits for the GPU
+side from about 14 md ranks on. `job_size.slurm` widens the example channel in
+x and y, 10, 4 and 1 times, so the area and both particle counts grow up to
+100 times; z and the physics stay as they are. Each width runs as a static
+mscouple run at 60, 32 and 16 md ranks.
+
+Widening alone probably does not reach two nodes. It raises the GPU peer's
+work with the particle count too. Most of that work is not GPU compute: each
+step copies the per-atom arrays between device and host for two styles with
+no Kokkos version (the reservoir's dynamic group and its atom-style addforce),
+and atom mode's MUI work runs on the GPU rank's one core. So the job also
+prices the levers that could raise the balance count, in the same allocation:
+- the DPD peer alone (`size_dpd.in`, no coupling) with and without those
+  styles and the profile fix;
+- the same on two GPUs;
+- one coupled run in mode mean.
+
+```bash
+sbatch cluster/job_size.slurm   # job S
+```
+
+The job takes every core and both A100s of one 64-core node; the script
+excludes the 4x and 8x A100 nodes, so it runs on the type E0 will use. It may
+wait like the whole-node check did. Once it starts, the runs take about an
+hour, the widest first, and each run has its own time bound.
+
+`cluster/results/size_<S>/report.txt` holds:
+- each coupled run's per-exchange times: the cycle, each peer's active
+  service, the GPU peer's LAMMPS timer categories and MUI work, the receive
+  work, and the push frame copied to each md rank. Under Kokkos the timer
+  categories are not component costs, because device time lands in whichever
+  category synchronizes next; G and the balance count use only the totals;
+- per width: md's a/n + b, the GPU peer's g0 + g1 n, and the balance count,
+  the md rank count above which more ranks no longer help. In atom mode the
+  GPU rank copies its whole push frame to every md rank (no MUI spans, P1.2),
+  so g1 grows with the width; on several nodes those copies also cross the
+  GPU node's network link, which a one-node job cannot see;
+- the balance count's limit as the width grows, and the width at which it
+  would reach one to four nodes, if it would within twice the widest width;
+- the DPD-alone timings, and the balance count at the widest width if the GPU
+  peer lost the host-side styles, ran in mode mean, or used two GPUs.
+
+If the job ended before writing `report.txt`, run
+`python3 cluster/size_report.py cluster/results/size_<S>` on the copy; it
+needs only the standard library.
+
+The directory is about 5 MB; copy it back as in step 4:
+
+```bash
+scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/size_<S> cluster/results/   # desktop
+```

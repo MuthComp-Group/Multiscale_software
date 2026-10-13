@@ -25,6 +25,7 @@ seg[0-9][0-9]/
 slurm-*.out
 check-*.out
 build-*.out
+size-*.out
 *.restart
 *.lammpstrj
 *.log
