@@ -27,6 +27,7 @@ check-*.out
 build-*.out
 size-*.out
 e0-*.out
+e1-*.out
 *.restart
 *.lammpstrj
 *.log

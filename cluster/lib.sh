@@ -7,7 +7,9 @@
 # 17180458 and 17166672.
 #
 # Source it from a script in cluster/ and call lib_init OUT_DIR TAG first. It
-# sets repo_root, out_dir, cpu_lmp, gpu_lmp, n_gpus, gpu_opts and mpi_opts;
+# sets repo_root, out_dir, cpu_lmp, gpu_lmp, n_gpus, gpu_opts, mpi_opts and
+# run_from (the directory runs start in, whose input scripts they read: the
+# package example unless the caller sets another);
 # lib_keep_earlier sets earlier_dir (lib_restore_earlier undoes it), lib_ceiling
 # sets ceiling and start.
 
@@ -48,6 +50,7 @@ lib_init() {
     fi
     gpu_opts=(-k on g 1 t 1 -sf kk -pk kokkos newton on neigh half)
     mpi_opts=(--bind-to core --map-by slot)
+    run_from="${repo_root}/mscouple/examples/couette"
 }
 
 log() { echo "[${lib_tag} $(date +%H:%M:%S)] $*" | tee -a "${out_dir}/${lib_tag}.log"; }
@@ -149,6 +152,38 @@ lib_restore_earlier() {
     log "this job's files moved to refused${k}/ and the earlier job's back"
 }
 
+# lib_guard_settings "PATTERN..." FILE...: once this job has written settings.json, refuse
+# (exit 1; this job's FILEs move to refused<k>/ and the earlier job's back) when it
+# differs from the newest settings.json an earlier job left in earlier<k>/ (one that
+# died before writing its own has none), or when runs matching a PATTERN (globs in
+# out_dir, space-separated) exist with no earlier settings.json to say how they ran.
+# A resubmission thereby keeps finished runs only when they ran the same sweep.
+lib_guard_settings() {
+    local patterns="$1" reference= refuse= k pattern
+    shift
+    for (( k = 1; ; k++ )); do
+        [[ -d "${out_dir}/earlier${k}" ]] || break
+        if [[ -e "${out_dir}/earlier${k}/settings.json" ]]; then
+            reference="${out_dir}/earlier${k}/settings.json"
+        fi
+    done
+    if [[ -n "${reference}" ]]; then
+        python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
+            "${reference}" "${out_dir}/settings.json" || refuse="settings.json differs from the earlier job's (${reference})"
+    else
+        for pattern in ${patterns}; do
+            if compgen -G "${out_dir}/${pattern}" > /dev/null; then
+                refuse="runs exist but no earlier settings.json says how they ran"
+            fi
+        done
+    fi
+    if [[ -n "${refuse}" ]]; then
+        log "${refuse}: nothing run; resubmit with the same settings, or into a new directory"
+        lib_restore_earlier "$@"
+        exit 1
+    fi
+}
+
 # lib_load_sampler: every 30 s, one line of node_load.jsonl with the node's
 # load average and how busy the cores inside and outside this job's cpuset
 # were since the last line (from /proc, no Slurm call): the cores outside are
@@ -227,7 +262,7 @@ set_aside() {
 }
 
 # run_mscouple NAME BOUND ARGS...: python -m mscouple --run-dir OUT/NAME ARGS...
-# from the package example's directory, ended after BOUND seconds. A run an
+# from run_from, ended after BOUND seconds. A run an
 # earlier job with the same OUT finished is kept; an unfinished one is moved
 # aside and run again from its start. A finished run's restart files are
 # removed: only a continuation reads them.
@@ -241,7 +276,7 @@ run_mscouple() {
     [[ ! -e "${out_dir}/${name}" ]] || set_aside "${name}"
     slurm_gap
     local rc=0
-    ( cd "${repo_root}/mscouple/examples/couette" &&
+    ( cd "${run_from}" &&
       timeout --kill-after=120 "${bound}" python -m mscouple --run-dir "${out_dir}/${name}" "$@" ) \
         > "${out_dir}/${name}.out" 2>&1 || rc=$?
     last_slurm="$(date +%s)"     # the run may have called squeue until it exited

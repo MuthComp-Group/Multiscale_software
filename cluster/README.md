@@ -16,7 +16,8 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `check.sh`, `check_report.py` | The Gate A steps and their PASS/FAIL report, `results/check_<job id>/report.txt`. |
 | `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at three md counts derived from the slots, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
-| `lib.sh` | What `e0.sh` uses beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one static mscouple run with its bound. |
+| `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
+| `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 
 Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
@@ -290,3 +291,40 @@ deleted. Copy back as in step 4:
 ```bash
 scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e0_<A> cluster/results/   # desktop
 ```
+
+## 7. E1: example_couette across nodes
+
+```bash
+sbatch cluster/job_e1.slurm   # job J
+```
+
+The job takes every core and one A100 of a 64-core A100 node, like E0, and
+runs `example_couette` with its own scripts (10,000 exchanges) twice:
+- **fixed:** 60 -> 32 -> 60 md ranks on the job's node, without growth. It
+  shows md's time at 60 and 32 ranks, and whether the first segment runs
+  slower than a later one at the same count, as E0 found for the package
+  example.
+- **grow:** 60 -> 126 -> 60 md ranks. As the run starts, mscouple submits
+  satellite jobs for the 64 slots 126 ranks need: whole idle nodes without
+  GPUs first, then spare cores of partly used nodes whose GPUs are all in
+  use, all on the same network fabric as your job. It holds them until the
+  first boundary, and cancels them at the second. This tests the whole
+  growth path on Palmetto: the node scan, the satellites' start, ssh into
+  their nodes (`pam_slurm_adopt`) and `mpirun` over ssh. When nothing is
+  free, or a satellite does not start within its window, the run goes on at
+  60 ranks and the report gives Slurm's reason.
+
+The job takes about 25 minutes once it starts. Satellites are short extra
+jobs under your account that the run submits and cancels by itself; `squeue
+-u $USER` shows them as `mscouple-<J>` while they run.
+
+`cluster/results/e1_<J>/report.txt` gives, per run and segment, the md ranks
+and the nodes they ran on, the cycle and each peer's active service, the
+transition costs, what the pool offered at the start (whole idle nodes,
+spare cores), each growth attempt and the health of every run. Copy it back
+as in step 4:
+
+```bash
+scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e1_<J> cluster/results/   # desktop
+```
+

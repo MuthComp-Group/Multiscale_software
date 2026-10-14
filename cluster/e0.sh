@@ -123,28 +123,7 @@ json.dump({"width": int(width), "seed": int(seed), "exchanges": int(exchanges), 
            "start": int(start), "counts": sorted(ints(counts), reverse=True), "baseline": ints(baseline),
            "probe": int(probe) or None, "order": ints(order), "repeat": ints(order)[0]}, open(path, "w"), indent=1)
 PY
-# A resubmission keeps finished runs only when they ran the same sweep: the
-# reference is the newest settings.json an earlier job left (one that died
-# before writing its own has none), and runs with no reference are refused.
-reference=
-for (( k = 1; ; k++ )); do
-    [[ -d "${out_dir}/earlier${k}" ]] || break
-    if [[ -e "${out_dir}/earlier${k}/settings.json" ]]; then
-        reference="${out_dir}/earlier${k}/settings.json"
-    fi
-done
-refuse=
-if [[ -n "${reference}" ]]; then
-    python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])) == json.load(open(sys.argv[2])) else 1)' \
-        "${reference}" "${out_dir}/settings.json" || refuse="settings.json differs from the earlier job's (${reference})"
-elif compgen -G "${out_dir}/n[0-9]*" > /dev/null; then
-    refuse="runs exist but no earlier settings.json says how they ran"
-fi
-if [[ -n "${refuse}" ]]; then
-    log "${refuse}: nothing run; resubmit with the same settings, or into a new E0_DIR"
-    lib_restore_earlier "${job_files[@]}"
-    exit 1
-fi
+lib_guard_settings "n[0-9]*" "${job_files[@]}"
 log "E0 seed ${seed}: width ${width} (md box $(( 20 * width )) x $(( 20 * width )) x 40, dpd box $(( 10 * width )) x" \
     "$(( 10 * width )) x 45); ${exchanges} exchanges in ${segments} segment(s), boundaries ${boundaries}"
 log "md rank ceiling ${ceiling}, derived start ${start}; md ranks in run order ${order[*]}, then ${order[0]} again" \
