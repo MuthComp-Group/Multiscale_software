@@ -49,6 +49,59 @@ Desktop results hold for the desktop only.
 
 ## Status 2026-10-14
 
+**E0 results (array job 17228466, code a4f10215).** Three seeds ran on
+node0399 (twice) and node0411, all 64 cores and one A100 80 GB each: 30
+runs, every one finished with rc 0, no dangerous builds or error lines, no
+load from other jobs. `python3 cluster/e0_report.py
+cluster/results/e0_17228466` gives the full report.
+- **Operating points.** md act = 3956/n + 34.8 ms and GPU act = 179.1 +
+  0.473 n ms per exchange over the shape-chosen counts; balance 25.3 md
+  ranks. Between seeds the run medians agree within 0.2-1.4%.
+- **The cycle is flat past the balance.** 203.7 ms at 28 (the oracle
+  static), 204-207 ms from 30 to 62. Use-all and static-at-start (62) are
+  1.6% slower (se 0.1%). Below the balance it climbs steeply: +3.6% at 24,
+  +45% at 15, +111% at 10. On this workload, releasing ranks in a static
+  reservation is worth about 2%; the gain is in adding ranks when md is the
+  bottleneck, as decision 2 below says.
+- **The slabs cost md little here.** md's residual is -1.0% at 46 = 2x23x1
+  and -5.5% at 62 = 2x31x1. The controller's two-point fit over (62, 46)
+  gives a balance of 25.2, the same as the full fit.
+- **Noise.**
+  - Window scatter is 0.5-1.3%, lag-1 autocorrelation 0.15-0.37 and tau
+    1.3-2.2.
+  - Replayed, the controller's stationarity test passes at the 8th steady
+    window in every count (16-37 s); 8 tau would be 11-18 windows.
+  - Drift over a 1.5 h task is 0.1-1.5% (se up to 6%), so none is seen.
+  - Same-count transitions cost 2.0 s (median), from 1.6 s at 10 ranks to
+    3.6 s at 62.
+- **First segment slower (open, found by E0).** Segment 0 builds the
+  system in-process (`create_atoms`, equilibration); later segments start
+  from a restart. After the first relaunch, at the same count, the cycle
+  drops by 0.2% at 10-24 ranks, 5.7% at 28-30, 11% at 46-48, 15.5% at 60
+  and 18.3% at 62. The drop is in the GPU rank's MUI work (98 against 68 ms
+  at 60 ranks; its MPI receive time 2.7 against 0.7 ms per exchange), with
+  the same bytes and peers. It is flat inside segment 0, so it is a property
+  of the launch, not of the physics.
+  - Without segment 0 the between-segment sd is 0.4-1.6% per count (8.2% at
+    30, one seed's run) and 2.7% pooled for the cycle (0.53% for the GPU
+    peer), against 5.3% with it.
+  - Consequences: a single-launch static job at 62 runs about 245 ms per
+    exchange, not 207; the controller's first operating point, before the
+    null relaunch, overstates G at GPU-bound counts. E2's baselines must
+    run the same launch path as the controller, or the cause must be found
+    first. The cause is not known; the per-md-rank size of the drop (about
+    0.6 ms per rank) suggests the per-peer sends of atom mode.
+- **CUSUM false alarms (open).** 7 alarms in 1433 watched windows, about 17
+  times the design rate of one per 3600. Most come 3-8 windows after the
+  CUSUM arms, which suggests the scale it standardizes with, estimated from
+  a short regime, is too small. An alarm only restarts the regime; P1.4
+  takes it up.
+
+**Run length for the validation runs (owner, 2026-10-14; decision 5).**
+`example_couette` runs 10,000 exchanges: MD `run 100000` (every 10 steps)
+and DPD `run 10000` (every step), its only change. A validation run should
+take 10-20 min. E1 measures how long it takes at 32, 60 and 126 md ranks.
+
 **E0 sizing: widening keeps the example's balance count inside one node.**
 `cluster/job_size.slurm` (code 3eb1570d) ran twice:
 - job 17180458 on 40 cores and one A100 40 GB of node2096 (56-core type,
@@ -199,7 +252,7 @@ Every run finished with rc 0. Results:
   (`grid.candidates` for `example_couette`'s box). 62 itself is not a grid
   candidate for that box; 60 is the largest up to 62. After one satellite
   the controller picks the wall-time optimum inside the 126 held slots.
-- **Run length (owner decision 5, open).** As written, `example_couette`
+- **Run length (owner decision 5, decided above: 10,000 exchanges).** As written, `example_couette`
   runs 5000 exchanges (MD `run 50000` at every 10, DPD `run 5000` at every
   1), about 2 min at 60 ranks. That is too short for growth to pay: idle
   nodes are polled 60 s apart, a satellite has 20 s to start, and the
@@ -1765,7 +1818,7 @@ These replace the former Step 5 table.
 
 | ID | Experiment | Establishes | Prerequisites |
 | --- | --- | --- | --- |
-| E0 | Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
+| E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): fixed schedule 60 -> 32 -> 60 on one GPU node; a static 2-node reservation 60 -> 126 -> 60; one satellite growth 60 -> 126 through the fixed schedule; 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
 | E3 | Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job, acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |

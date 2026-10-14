@@ -137,4 +137,4 @@ thermo 100
 thermo_modify lost ignore
 # dump mydump all atom 1000 dpd.lammpstrj
 #restart 1000 dpd.*.restart
-run 5000       
+run 10000

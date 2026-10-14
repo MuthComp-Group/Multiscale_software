@@ -112,4 +112,4 @@ thermo 100
 thermo_modify lost warn
 dump mydump all atom 10000 md.lammpstrj
 #restart 10000 md.*restart
-run 50000               
+run 100000
