@@ -14,7 +14,9 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `check_build.sh` | Opens one build the way mscouple does: shared libraries, styles, the fix's collective stop, GPU start-up. |
 | `job_check.slurm` | `check.sh` on every core of one A100 node (64 slots; Palmetto 2 refuses `--exclusive`). |
 | `check.sh`, `check_report.py` | The Gate A steps and their PASS/FAIL report, `results/check_<job id>/report.txt`. |
-| `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at 60, 32 and 16 md ranks, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
+| `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at three md counts derived from the slots, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
+| `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
+| `lib.sh` | What `e0.sh` uses beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one static mscouple run with its bound. |
 
 Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
@@ -200,4 +202,91 @@ The directory is about 5 MB; copy it back as in step 4:
 
 ```bash
 scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/size_<S> cluster/results/   # desktop
+```
+
+Results (`REALLOCATION.md`, Status 2026-10-14): the balance count stays
+inside one node at every width, because widening grows both peers' work
+alike. It tends to about 27 md ranks on the 64-core type (job 17166672, the
+whole node and two A100s) and about 19 on the 56-core type (job 17180458, 40
+cores), whose slower cores make the GPU peer's host work about 1.5 times
+longer. E0 therefore runs on one node (step 6).
+
+## 6. E0: the static calibration sweep
+
+```bash
+sbatch cluster/job_e0.slurm   # array job A: seeds 0, 1 and 2
+```
+
+Each array task takes every core and one A100 of a 64-core A100 node, the
+start the elastic runs will have; the script excludes the other types. Like
+the whole-node check, a task may wait for a node to come free. The task runs
+the example's scripts unchanged, widened 5x through their own input
+variables (370,000 md atoms, 330,000 DPD particles).
+
+- **Counts.** Seven md counts are chosen by the shape of md's processor grid:
+  60, 48, 30, 28, 24, 15 and 10. The balance count, near 25-28, falls among
+  them. Two more run as baselines:
+  - the ceiling, 62, for use-all and static-at-start;
+  - 46, the controller's first release probe from that start.
+
+  Their grids, 2x31x1 and 2x23x1, are slabs that mscouple admits because
+  they need only one ghost swap per dimension. The fits leave them out, and
+  the report fits the pair alone, as the controller first would.
+- **Order.** Seed 0 runs the counts in descending order, seed 1 ascending and
+  seed 2 shuffled. Each task ends with its first count again, which measures
+  the drift over the task.
+- **Runs.** Each count is one static mscouple run of 2000 exchanges, cut into
+  four segments at the same count.
+
+A task takes about 1.5-2 h once it starts, and the three may run at the same
+time on different nodes.
+
+`cluster/results/e0_<A>/seed<k>/report.txt` covers one seed; a task ended by
+its time limit or a preemption writes none. For all three together, run this
+on the desktop copy:
+
+```bash
+python3 cluster/e0_report.py cluster/results/e0_<A>
+```
+
+The report gives, per md count:
+- the operating point: the cycle, each peer's active service, MUI and receive
+  work, and md's processor grid with its shape factor;
+- the noise as the controller measures it, using its own functions: window
+  scatter and lag-1 autocorrelation; 8 tau, the windows a well-estimated tau
+  asks for; the window at which the controller's stationarity test, replayed
+  on each segment's windows, first passes; the variance between same-count
+  segments and between seeds; the trend; and the drift over each task;
+- the CUSUM's alarms over the windows it watched, false ones on a static
+  run. It arms only after 26 tau steady windows, so a 49-window segment is
+  watched for about 20 windows or not at all. The whole sweep watches about
+  2000 windows, so it can show only a gross excess over the design rate of
+  one false alarm in 3600;
+- the same-count transition costs;
+- md's a/n + b and the GPU peer's g0 + g1 n over the counts chosen by shape,
+  with the balance count and each count's residual (the slabs' included),
+  and the same fits over the start and its probe alone;
+- the oracle static (the fastest measured count), use-all and
+  static-at-start baselines, as per-seed ratios with their standard errors.
+
+A seed whose jobs ran different code is flagged in the report header. So is
+a drift pair split across a resubmission.
+
+`node_load.jsonl` records how busy the node's cores outside the job were
+(none, when the task holds every core).
+
+If owner jobs preempt a task, resubmit it into the same directory. It keeps
+the runs that finished, moves the earlier job's provenance to `earlier<k>/`,
+and stops before running anything if its settings differ from the earlier
+job's:
+
+```bash
+sbatch --array=<k> --export=ALL,E0_DIR=cluster/results/e0_<A> cluster/job_e0.slurm
+```
+
+Each seed directory is a few MB, because a finished run's restart files are
+deleted. Copy back as in step 4:
+
+```bash
+scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e0_<A> cluster/results/   # desktop
 ```

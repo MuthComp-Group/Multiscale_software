@@ -1,0 +1,253 @@
+# shellcheck shell=bash
+# Parts of the cluster measurement script e0.sh that later scripts can share:
+# the two executables, the provenance record and its keeping across a
+# resubmission, Slurm call spacing, a node-load sampler, the md rank ceiling,
+# and one static mscouple run with its own wall bound. size.sh predates this
+# file and keeps its own copy of these parts, as it ran for the sizing jobs
+# 17180458 and 17166672.
+#
+# Source it from a script in cluster/ and call lib_init OUT_DIR TAG first. It
+# sets repo_root, out_dir, cpu_lmp, gpu_lmp, n_gpus, gpu_opts and mpi_opts;
+# lib_keep_earlier sets earlier_dir (lib_restore_earlier undoes it), lib_ceiling
+# sets ceiling and start.
+
+# lib_init OUT_DIR TAG: paths, executables and the GPUs this job may use
+lib_init() {
+    out_dir="$1"
+    lib_tag="$2"
+    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    cd "${repo_root}"
+    mkdir -p "${out_dir}"
+    out_dir="$(cd "${out_dir}" && pwd)"
+    export PYTHONPATH="${repo_root}${PYTHONPATH:+:${PYTHONPATH}}"
+    export OMP_NUM_THREADS=1
+    last_slurm=0
+    load_pid=
+
+    # the CPU build, and the Kokkos build for this GPU
+    cpu_lmp="${repo_root}/lammps/build/lmp"
+    local arch
+    case "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ' || true)" in
+        7.0) arch=volta70 ;;   7.5) arch=turing75 ;;
+        8.0) arch=ampere80 ;;  8.6) arch=ampere86 ;;
+        8.9) arch=ada89 ;;     9.0) arch=hopper90 ;;
+        *)   arch=none ;;
+    esac
+    gpu_lmp="${repo_root}/lammps/build_kk_${arch}/lmp"
+    local exe
+    for exe in "${cpu_lmp}" "${gpu_lmp}"; do
+        [[ -x "${exe}" ]] || { log "missing executable ${exe}: build first (cluster/job_build.slurm)"; exit 1; }
+    done
+    # GPUs this job may use: Slurm names them in CUDA_VISIBLE_DEVICES
+    if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
+        local visible
+        IFS=, read -r -a visible <<< "${CUDA_VISIBLE_DEVICES}"
+        n_gpus="${#visible[@]}"
+    else
+        n_gpus="$(nvidia-smi --list-gpus 2>/dev/null | wc -l)"
+    fi
+    gpu_opts=(-k on g 1 t 1 -sf kk -pk kokkos newton on neigh half)
+    mpi_opts=(--bind-to core --map-by slot)
+}
+
+log() { echo "[${lib_tag} $(date +%H:%M:%S)] $*" | tee -a "${out_dir}/${lib_tag}.log"; }
+
+# Slurm calls at least 60 s apart in a job, as Palmetto asks of repeated Slurm
+# calls: lib.sh's scontrol and squeue, and a run's own. A static mscouple run
+# calls squeue at its start, at each boundary and, after its last boundary,
+# once a minute until it exits, so run_mscouple counts its exit as a call.
+slurm_gap() {
+    if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+        local wait=$(( last_slurm + 60 - $(date +%s) ))
+        (( wait <= 0 )) || sleep "${wait}"
+    fi
+    last_slurm="$(date +%s)"
+}
+
+# lib_provenance FILE...: env.txt (as check.sh and size.sh record it, plus the
+# job's cpuset), the checksums of the named files, git_diff.txt and, in a job,
+# the Slurm environment and scontrol's view of the job
+lib_provenance() {
+    {
+        echo "date:    $(date -Is)"
+        echo "host:    $(hostname)"
+        echo "job:     ${SLURM_JOB_ID:-none}${SLURM_ARRAY_JOB_ID:+ (array ${SLURM_ARRAY_JOB_ID} task ${SLURM_ARRAY_TASK_ID:-?})}"
+        echo "repo:    ${repo_root}"
+        echo "git:     $(git -C "${repo_root}" rev-parse HEAD 2>/dev/null || echo none)"
+        echo "dirty:   $(git -C "${repo_root}" status --porcelain --untracked-files=no 2>/dev/null | wc -l) tracked files modified"
+        echo "python:  $(command -v python) $(python --version 2>&1)"
+        echo "mpirun:  $(command -v mpirun)"
+        mpirun --version 2>&1 | head -1
+        echo "cpu lmp: ${cpu_lmp}"
+        echo "gpu lmp: ${gpu_lmp}"
+        local exe
+        for exe in "${cpu_lmp}" "${gpu_lmp}"; do
+            echo "flags:   $(dirname "${exe}") $(grep -h '^CMAKE_CXX_FLAGS_RELEASE:' "$(dirname "${exe}")/CMakeCache.txt" 2>/dev/null)"
+        done
+        echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
+        grep -h '^Cpus_allowed_list' /proc/self/status
+        nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv,noheader
+        nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader
+        nvidia-smi topo -m
+        lscpu | grep -E '^(Model name|Socket\(s\)|Core\(s\) per socket|Thread\(s\) per core|CPU\(s\)|NUMA node)'
+        python -c "import lammps, mpi4py; mpi4py.rc.initialize = False; mpi4py.rc.finalize = False; from mpi4py import MPI; print('lammps module:', lammps.__file__); print('mpi4py:', MPI.Get_library_version().splitlines()[0])"
+    } > "${out_dir}/env.txt" 2>&1 || true
+    # A desktop test on a build without host optimization is a test of the scripts only.
+    if ! grep -q -- '-O[1-3s]' <(grep -h '^CMAKE_CXX_FLAGS_RELEASE:' "$(dirname "${gpu_lmp}")/CMakeCache.txt" 2>/dev/null); then
+        log "warning: $(dirname "${gpu_lmp}") has no -O in CMAKE_CXX_FLAGS_RELEASE (host code -O0): its GPU-peer timings are not representative"
+    fi
+    ( cd "${repo_root}" && md5sum "$@" ) > "${out_dir}/code_md5.txt" 2>&1 || true
+    git -C "${repo_root}" diff > "${out_dir}/git_diff.txt" 2>/dev/null || true
+    if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+        env | grep '^SLURM_' | sort > "${out_dir}/slurm_env.txt"
+        slurm_gap
+        scontrol show job -d "${SLURM_JOB_ID}" > "${out_dir}/scontrol.txt" 2>&1 || true
+    fi
+}
+
+# lib_keep_earlier FILE...: the named files an earlier job wrote into out_dir
+# (its provenance, settings and report) move to out_dir/earlier<k>/, k counting
+# up, so a resubmission into the same directory keeps the record of the runs
+# it keeps. Sets earlier_dir to that directory, or to nothing.
+lib_keep_earlier() {
+    earlier_dir=
+    local f found=() k=1
+    for f in "$@"; do
+        if [[ -e "${out_dir}/${f}" ]]; then
+            found+=("${f}")
+        fi
+    done
+    (( ${#found[@]} )) || return 0
+    while [[ -e "${out_dir}/earlier${k}" ]]; do k=$(( k + 1 )); done
+    earlier_dir="${out_dir}/earlier${k}"
+    mkdir -p "${earlier_dir}"
+    for f in "${found[@]}"; do
+        mv "${out_dir}/${f}" "${earlier_dir}/"
+    done
+    log "an earlier job's ${found[*]} moved to earlier${k}/"
+}
+
+# lib_restore_earlier FILE...: undoes lib_keep_earlier for a job that stops
+# before it runs anything: this job's files of these names move to
+# out_dir/refused<k>/ and the earlier job's move back, so the next
+# resubmission is compared with the job whose runs it keeps.
+lib_restore_earlier() {
+    local f k=1
+    while [[ -e "${out_dir}/refused${k}" ]]; do k=$(( k + 1 )); done
+    mkdir -p "${out_dir}/refused${k}"
+    for f in "$@"; do
+        if [[ -e "${out_dir}/${f}" ]]; then
+            mv "${out_dir}/${f}" "${out_dir}/refused${k}/"
+        fi
+        if [[ -n "${earlier_dir}" && -e "${earlier_dir}/${f}" ]]; then
+            mv "${earlier_dir}/${f}" "${out_dir}/"
+        fi
+    done
+    if [[ -n "${earlier_dir}" ]]; then
+        rmdir "${earlier_dir}" 2>/dev/null || true
+    fi
+    log "this job's files moved to refused${k}/ and the earlier job's back"
+}
+
+# lib_load_sampler: every 30 s, one line of node_load.jsonl with the node's
+# load average and how busy the cores inside and outside this job's cpuset
+# were since the last line (from /proc, no Slurm call): the cores outside are
+# other jobs on a shared node. Stopped by lib_stop_sampler.
+lib_load_sampler() {
+    [[ -r /proc/stat ]] || return 0
+    python - "${out_dir}/node_load.jsonl" <<'PY' &
+import json, os, sys, time
+
+def allowed():
+    return {int(c) for c in os.sched_getaffinity(0)}
+
+def ticks():
+    out = {}
+    with open("/proc/stat") as f:
+        for line in f:
+            if line.startswith("cpu") and line[3].isdigit():
+                parts = line.split()
+                values = [int(v) for v in parts[1:]]
+                idle = values[3] + (values[4] if len(values) > 4 else 0)
+                out[int(parts[0][3:])] = (sum(values), idle)
+    return out
+
+mine, before = allowed(), ticks()
+with open(sys.argv[1], "a") as log:
+    while True:
+        time.sleep(30)
+        now = ticks()
+        busy = {"inside": 0.0, "outside": 0.0}
+        for cpu, (total, idle) in now.items():
+            t0, i0 = before.get(cpu, (total, idle))
+            dt = total - t0
+            if dt > 0:
+                busy["inside" if cpu in mine else "outside"] += 1.0 - (idle - i0) / dt
+        before = now
+        load = os.getloadavg()
+        log.write(json.dumps({"t": round(time.time(), 1), "load1": load[0],
+                              "busy_inside": round(busy["inside"], 2),
+                              "busy_outside": round(busy["outside"], 2),
+                              "cores_inside": len(mine), "cores_outside": len(now) - len(mine)}) + "\n")
+        log.flush()
+PY
+    load_pid=$!
+}
+
+lib_stop_sampler() {
+    if [[ -n "${load_pid:-}" ]]; then
+        kill "${load_pid}" 2>/dev/null || true
+        wait "${load_pid}" 2>/dev/null || true
+        load_pid=
+    fi
+}
+
+# lib_ceiling: the md rank ceiling and derived start mscouple would use here
+lib_ceiling() {
+    slurm_gap
+    python -m mscouple.allocation --fixed-ranks 1 --no-grow > "${out_dir}/alloc_nogrow.json"
+    read -r ceiling start < <(python -c "import json, sys; a = json.load(open(sys.argv[1])); print(a['ceiling'], a['start'])" \
+                              "${out_dir}/alloc_nogrow.json")
+}
+
+# run_finished DIR: the manager marked the run in DIR finished
+run_finished() {
+    python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("state") == "finished" else 1)' \
+        "$1/run.json" 2>/dev/null
+}
+
+# set_aside NAME: an earlier attempt's directory and files move to NAME.partial<k>
+set_aside() {
+    local name="$1" k=1
+    while [[ -e "${out_dir}/${name}.partial${k}" ]]; do k=$(( k + 1 )); done
+    mv "${out_dir}/${name}" "${out_dir}/${name}.partial${k}"
+    [[ ! -e "${out_dir}/${name}.out" ]] || mv "${out_dir}/${name}.out" "${out_dir}/${name}.partial${k}.out"
+    rm -f "${out_dir}/${name}.rc"
+    log "${name}: an unfinished earlier attempt moved to ${name}.partial${k}"
+}
+
+# run_mscouple NAME BOUND ARGS...: python -m mscouple --run-dir OUT/NAME ARGS...
+# from the package example's directory, ended after BOUND seconds. A run an
+# earlier job with the same OUT finished is kept; an unfinished one is moved
+# aside and run again from its start. A finished run's restart files are
+# removed: only a continuation reads them.
+run_mscouple() {
+    local name="$1" bound="$2"
+    shift 2
+    if [[ "$(cat "${out_dir}/${name}.rc" 2>/dev/null)" == 0 ]] && run_finished "${out_dir}/${name}"; then
+        log "${name}: finished in an earlier job; kept"
+        return 0
+    fi
+    [[ ! -e "${out_dir}/${name}" ]] || set_aside "${name}"
+    slurm_gap
+    local rc=0
+    ( cd "${repo_root}/mscouple/examples/couette" &&
+      timeout --kill-after=120 "${bound}" python -m mscouple --run-dir "${out_dir}/${name}" "$@" ) \
+        > "${out_dir}/${name}.out" 2>&1 || rc=$?
+    last_slurm="$(date +%s)"     # the run may have called squeue until it exited
+    echo "${rc}" > "${out_dir}/${name}.rc"
+    if (( rc == 0 )) && run_finished "${out_dir}/${name}"; then
+        find "${out_dir}/${name}" -name '*.restart' -type f -delete
+    fi
+    log "${name} rc ${rc}$( (( rc != 124 )) || echo ": ended at its bound")"
+}

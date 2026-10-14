@@ -26,6 +26,7 @@ slurm-*.out
 check-*.out
 build-*.out
 size-*.out
+e0-*.out
 *.restart
 *.lammpstrj
 *.log
