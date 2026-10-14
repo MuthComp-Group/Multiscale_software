@@ -88,11 +88,13 @@ boundaries, continuations, removed restarts) and the controller's
 decisions.jsonl; the manager's own log is manager.log.
 
 Inside a SLURM job the ceiling is not fixed at the job's own slots. The
-controller is offered the slots held plus those of idle nodes in the job's
-partition; when its pick exceeds the slots held, elastic.py adds whole idle
-nodes through an extra job that must start immediately, and cancels such jobs
-at a boundary once released ranks no longer need them (see elastic.py). A job
-can therefore reserve only the accelerator node and grow into idle nodes.
+controller is offered the slots held plus what the job's partition offers:
+whole idle nodes without GPUs, and spare cores of partly used nodes without a
+free GPU. When its pick exceeds the slots held, elastic.py adds whole idle
+nodes first, then spare cores, through extra jobs that must start promptly,
+and cancels such jobs at a boundary once released ranks no longer need them
+(see elastic.py). A job can therefore reserve only the accelerator node and
+grow into idle resources of the cluster.
 Each consult also describes a boundary onto new nodes (P1.1): the node count it
 would run on and its launch path, which no boundary may have measured yet,
 and the acquisition time (the slowest measured in the run, else the pool's
@@ -1171,6 +1173,8 @@ class Manager:
         # Time limits, failures and continuation (P0.5).
         self.job_end = job_end if job_end is not None else (
             allocation.JobEnd() if slots["source"] == "slurm" else None)
+        if self.pool is not None:
+            self.pool.job_end = self.job_end  # the satellites' time limit, without a second squeue
         self.checkpoint_s = None              # slowest measured checkpoint (stop reached to exit)
         self.cycle_s = None                   # latest measured wall time per coupling cycle
         self.final_reason = None              # why the stop being placed ends the run
@@ -1200,7 +1204,8 @@ class Manager:
         if start_note:
             self.say(start_note)
         if self.pool:
-            self.say(f"elastic: may grow into idle nodes of partition {self.pool.partition or '(default)'} "
+            self.say(f"elastic: may grow into whole idle nodes, else spare cores of partly used nodes without "
+                     f"a free GPU, of partition {self.pool.partition or '(default)'} "
                      f"({self.pool.flavor} launch over ssh once nodes are added)")
         elif not grow and slots["source"] == "slurm":
             self.say("elastic: growth off (--no-grow); the run keeps the job's slots")
@@ -1478,20 +1483,24 @@ class Manager:
         """(new_nodes, launch_path, acquisition_s) of a boundary onto nodes beyond the slots held (P1.1).
 
         new_nodes: the nodes held (the job's own and its satellites') plus
-        one, the whole node the controller may add per boundary; launch_path:
+        those an acquisition of one more node's slots would add now (the
+        pool's plan: one whole idle node, or several partly used ones for
+        spare cores); launch_path:
         SATELLITE_PATH, the hostfile launch over ssh such a segment takes;
         acquisition_s: acquisition_estimate(). A transition onto a (node
         count, launch path) no boundary has measured yet costs more than the
         local ones measured (a cold start over ssh, imports from a shared
         filesystem), and the controller weighs that and the acquisition
-        against the gain. (None, None, None) without a pool or without idle
-        nodes to add.
+        against the gain. (None, None, None) without a pool or without
+        anything offered.
         """
         if not self.pool or self.reachable_ceiling() <= self.held_ceiling():
             return None, None, None
         hosts = self.pool.launch_hosts(self.ceiling_reserve) if hasattr(self.pool, "launch_hosts") else []
         held = len(hosts) or int(self.slots.get("nodes") or 1)
-        return held + 1, SATELLITE_PATH, self.acquisition_estimate()[0]
+        planned = getattr(self.pool, "planned_hosts", None)
+        added = planned(self.node_slots) if callable(planned) else 1
+        return held + max(1, added), SATELLITE_PATH, self.acquisition_estimate()[0]
 
     def acquisition_estimate(self):
         """(seconds, source) a satellite acquisition blocks the manager for, (None, None) without a pool.
@@ -1522,7 +1531,7 @@ class Manager:
                 "periodic": list(periodic) if periodic is not None else None, "dimension": dimension}
 
     def reachable_ceiling(self):
-        """Ceiling offered to the controller: slots held, plus idle nodes when elastic."""
+        """Ceiling offered to the controller: slots held, plus what the pool offers when elastic."""
         if not self.pool:
             return self.max_ranks
         return allocation.reachable_ceiling(self.held_ceiling(), self.pool.reachable_slots(), self.acc_ranks,
@@ -2006,7 +2015,7 @@ class Manager:
     # -- slots -------------------------------------------------------------------------
 
     def secure_slots(self, choice):
-        """Acquire idle nodes for a pick above the slots held; returns the count the slots held allow.
+        """Acquire slots from the pool for a pick above those held; returns the count the slots held allow.
 
         Short of the pick, the count is the best grid candidate at or below
         the slots held (a held count can be a slab grid), and never below
@@ -2029,7 +2038,8 @@ class Manager:
             held = self.held_ceiling()
             timing = {"acquisition_s" if gained else "blocked_s": round(spent, 3)}
             self.record(event="grow", wanted=choice, gained_slots=gained, held_ranks=held,
-                        satellites=[s["job"] for s in self.pool.satellites], **timing)
+                        satellites=[s["job"] for s in self.pool.satellites],
+                        satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing)
         return choice if choice <= held else self.best_at_or_below(held)
 
     def plan_fixed_count(self, stop_at, wanted):
@@ -2771,10 +2781,9 @@ class Manager:
                              f"same command continues from {origin}")
         self.retried.add(key)
         failed = self.ranks[self.cpu]
-        dropped, notes, blamed = [], [], False
+        dropped, notes, blamed, named = [], [], False, []
         if launch_opts and self.pool:
             hosts = self.pool.satellite_hosts()
-            named = []
             if not hung:
                 try:
                     text = (self.seg_dir(segment) / "coupling.log").read_text(errors="replace")
@@ -2784,8 +2793,12 @@ class Manager:
             if named:
                 for host in named:
                     self.pool.blacklist(host)
-                dropped, blamed = named, True
-                notes.append(f"blacklisted {', '.join(named)}")
+                # a blacklisted host's satellite is cancelled with every host it held
+                held_now = set(self.pool.satellite_hosts())
+                dropped, blamed = [h for h in hosts if h not in held_now], True
+                notes.append(f"blacklisted {', '.join(named)}" + (
+                    f" (its satellite also held {', '.join(h for h in dropped if h not in named)})"
+                    if any(h not in named for h in dropped) else ""))
             else:
                 self.pool.release(keep=0)
                 dropped = hosts
@@ -2816,7 +2829,8 @@ class Manager:
             # the retry re-runs the failed segment's cycles: nothing is matched across the failure
             forget(self.seg_dir(segment))
         self.record(event="retry", failed_segment=segment, segment=segment + 1, resume_from=resume_from,
-                    reason=reason, ranks=count, failed_ranks=failed, dropped_hosts=dropped, hung=bool(hung))
+                    reason=reason, ranks=count, failed_ranks=failed, dropped_hosts=dropped, blamed_hosts=named,
+                    hung=bool(hung))
         self.say(f"segment {segment} failed ({reason}); relaunching once from {origin} as segment {segment + 1} "
                  f"with {self.cpu} ranks {count}" + "".join(f"; {note}" for note in notes if note))
 
@@ -3107,7 +3121,7 @@ class Manager:
                         # manager blocks here, so the stop below comes from a fresh cycle
                         secured = self.secure_slots(choice)
                         if secured != choice:
-                            reason += f"; idle nodes gave {secured} of {choice} ranks"
+                            reason += f"; the pool gave {secured} of {choice} ranks"
                             choice = secured
                         if choice == n:
                             self.say(f"window {windows}, cycle {cycle}: hold ({reason})")
@@ -3218,7 +3232,8 @@ class Manager:
             self.resume_ranks = self.ranks[self.cpu]
             self.ranks = next_ranks
             if self.pool:
-                self.pool.release(keep=self.ranks[self.cpu] + self.acc_ranks)
+                # the next launch's slots: both peers' ranks and the manager's slot on the first node
+                self.pool.release(keep=self.ranks[self.cpu] + self.acc_ranks + self.ceiling_reserve)
             self.last_boundary_wall = exit_wall
             self.save_state("running")
             segment += 1

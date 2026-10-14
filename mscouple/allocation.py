@@ -328,7 +328,7 @@ def held_ceiling(current, held_slots, fixed_ranks, reserve=0):
 
 
 def reachable_ceiling(held, reachable_slots, fixed_ranks, reserve=0):
-    """Ceiling offered to the controller with a growth pool: held, or held plus idle nodes."""
+    """Ceiling offered to the controller with a growth pool: held, or held plus what the pool offers."""
     return max(held, reachable_slots - fixed_ranks - reserve)
 
 
@@ -394,6 +394,7 @@ def report(env=None, fixed_ranks=1, grow=True, runner=None, topology=smt_core_ce
         held, reachable = pool.held_slots(), pool.reachable_slots()
         info.update(partition=pool.partition, mpi=pool.flavor, cpus_per_task=pool.cpus_per_task,
                     base_nodes=[list(h) for h in pool.base], idle_nodes=[list(h) for h in pool.idle_nodes()],
+                    spare_nodes=[list(h) for h in pool.spare_nodes()],
                     held_slots=held, reachable_slots=reachable)
         # the manager's held_ceiling and reachable_ceiling at the first decision
         lowered = ceiling_reserve(slots, reserve)

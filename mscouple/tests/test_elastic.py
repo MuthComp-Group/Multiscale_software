@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for elastic.py against a fake SLURM.
 
-The fake answers scontrol, sinfo, sbatch, squeue, scancel, ssh and mpirun the
-way a cluster would, so the pool's grow, refuse, ssh-check, shrink, blacklist
-and launch paths run without a scheduler. Also covered: the job's end from
+The fake answers scontrol (hostnames and the node table), sinfo, sbatch,
+squeue, scancel, ssh and mpirun the way a cluster would, so the pool's grow
+(whole idle nodes first, then spare cores of partly used nodes), refuse,
+ssh-check, shrink, blacklist and launch paths run without a scheduler. Also covered: the job's end from
 squeue (allocation.JobEnd, with a fake clock), the developer switch
 --no-grow, the fixed schedule's slot planning, and the
 `python -m mscouple.allocation` dry run. Standard library only:
@@ -31,22 +32,66 @@ ENV = {"SLURM_JOB_ID": "100", "SLURM_JOB_PARTITION": "work", "SLURM_JOB_NODELIST
        "SLURM_TASKS_PER_NODE": "8", "SLURM_JOB_ACCOUNT": "lab"}
 
 
+def node_line(name, state="IDLE", cores=64, alloc=0, gpus=0, used_gpus=0, threads=1, partitions="work",
+              real_mb=256000, alloc_mb=0, reason="none", features="ib_hdr", restricted=""):
+    """One `scontrol -o show node` line."""
+    cpus = cores * threads
+    gres = f"gpu:a100:{gpus}(S:0-1)" if gpus else "(null)"
+    used = f"gpu:a100:{used_gpus}(IDX:0)" if gpus else "gpu:0"
+    cfg = f"cpu={cpus},mem={real_mb}M,billing={cpus}" + (f",gres/gpu={gpus}" if gpus else "")
+    allocated = (f"cpu={alloc},mem={alloc_mb}M" + (f",gres/gpu={used_gpus}" if used_gpus else "")) if alloc else ""
+    return (f"NodeName={name} Arch=x86_64 CoresPerSocket={cores // 2} CPUAlloc={alloc} CPUEfctv={cpus} "
+            f"CPUTot={cpus} CPULoad=0.00 Gres={gres} GresUsed={used} NodeAddr={name} NodeHostName={name} "
+            f"AvailableFeatures={features} ActiveFeatures={features} "
+            + (f"RestrictedCoresPerGPU={restricted} " if restricted else "")
+            + f"OS=Linux 4.18.0 #1 SMP RealMemory={real_mb} AllocMem={alloc_mb} Sockets=2 Boards=1 "
+            f"State={state} ThreadsPerCore={threads} Partitions={partitions} CfgTRES={cfg} "
+            f"AllocTRES={allocated} Reason={reason} [root@2026-10-14T00:00:00]")
+
+
 class FakeSlurm:
     def __init__(self, idle=("c01", "c02", "c03"), cores=64, starts=True, ssh=True, mpi="Open MPI",
-                 left="1:30:00", end="2026-09-25T18:00:00", announce_dir=None):
+                 left="1:30:00", end="2026-09-25T18:00:00", announce_dir=None, mixed=(), others=(),
+                 config="SchedulerType = sched/backfill\n", job_text="JobId=100 Features=(null)\n",
+                 pending=(), reason="Priority"):
         self.idle, self.cores, self.starts, self.ssh, self.mpi = list(idle), cores, starts, ssh, mpi
+        self.mixed = dict(mixed)                # partly used CPU nodes: name -> free cores
+        self.others = list(others)              # further node lines (GPU nodes, flagged states, ...)
+        self.config, self.job_text = config, job_text    # scontrol show config / show job of the parent
+        self.pending = set(pending)             # nodes a satellite naming them would wait for
+        self.reason = reason                    # squeue's pending reason
         self.left, self.end = left, end         # the parent job's time left and end (squeue %L, %e)
         self.announce_dir = announce_dir        # where a started satellite writes its start file
         self.calls, self.jobs, self.cancelled, self.next_job = [], {}, [], 200
 
+    def free_cores(self, name):
+        if name in self.idle:
+            return self.cores
+        return self.mixed.get(name, 0)
+
+    def node_table(self):
+        lines = [node_line(n, cores=self.cores) for n in self.idle]
+        lines += [node_line(n, "MIXED", self.cores, alloc=self.cores - free, alloc_mb=1000)
+                  for n, free in self.mixed.items()]
+        return "\n".join(lines + self.others) + "\n"
+
+    def option(self, args, name):
+        return next((a.split("=", 1)[1] for a in args if a.startswith(name + "=")), None)
+
     def status_queries(self, job):
         """The squeue calls that asked for satellite `job`'s state."""
-        return [a for a in self.calls if a[0] == "squeue" and a[a.index("-j") + 1] == job]
+        return [a for a in self.calls if a[0] == "squeue" and job in a[a.index("-j") + 1].split(",")]
 
     def __call__(self, args, timeout=30):
         self.calls.append(args)
         tool = args[0]
         if tool == "scontrol":
+            if args[1:] == ["-o", "show", "node"]:
+                return self.node_table()
+            if args[1:] == ["show", "config"]:
+                return self.config
+            if args[1:3] == ["show", "job"]:
+                return self.job_text
             return "\n".join(args[3].split(",")) + "\n"
         if tool == "sinfo":
             if "--version" in args:
@@ -55,14 +100,28 @@ class FakeSlurm:
         if tool == "mpirun":
             return f"mpirun ({self.mpi}) 4.1.5\n"
         if tool == "sbatch":
-            count = int(next(a for a in args if a.startswith("--nodes=")).split("=")[1])
             job = str(self.next_job)
             self.next_job += 1
-            nodes = self.idle[:count] if self.starts else []
-            self.idle = self.idle[count:] if self.starts else self.idle
-            self.jobs[job] = ("RUNNING" if self.starts else "PENDING", ",".join(nodes), args)
-            if self.starts and self.announce_dir:
-                pathlib.Path(self.announce_dir, f"satellite.{job}.nodes").write_text(",".join(nodes) + "\n")
+            # every satellite names its nodes; Slurm spreads --ntasks over them, at least one each
+            names, left = self.option(args, "--nodelist").split(","), int(self.option(args, "--ntasks"))
+            starts = self.starts and not (set(names) & self.pending)
+            counts = []
+            for i, name in enumerate(names):
+                take = min(self.free_cores(name), left - (len(names) - i - 1))
+                counts.append(take)
+                left -= take
+            nodes = names if starts else []
+            if starts:
+                for name, take in zip(names, counts):
+                    if name in self.idle:
+                        self.idle.remove(name)
+                    else:
+                        self.mixed[name] -= take
+            tasks = ",".join(map(str, counts))
+            self.jobs[job] = ("RUNNING" if starts else "PENDING", ",".join(nodes), args)
+            if starts and self.announce_dir:
+                pathlib.Path(self.announce_dir, f"satellite.{job}.nodes").write_text(
+                    f"{','.join(nodes)} {tasks} {tasks}\n")
             return f"{job}\n"
         if tool == "squeue":
             job = args[args.index("-j") + 1]
@@ -70,8 +129,11 @@ class FakeSlurm:
                 return f"{self.left}\n"
             if args[-1] == "%L|%e":
                 return f"{self.left}|{self.end}\n" if job == ENV["SLURM_JOB_ID"] else ""
-            state, nodes, _ = self.jobs[job]
-            return f"{state} {nodes}\n"
+            lines = []
+            for one in job.split(","):
+                state, nodes, _ = self.jobs[one]
+                lines.append(f"{one} {state} {nodes or '(null)'} {self.reason if state == 'PENDING' else 'None'}")
+            return "\n".join(lines) + "\n"
         if tool == "scancel":
             self.cancelled.append(args[1])
             return ""
@@ -103,8 +165,8 @@ class ElasticTests(unittest.TestCase):
         self.assertEqual(pool.acquire(70), 128)
         self.assertEqual(pool.held_slots(), 136)
         args = fake.jobs["200"][2]
-        for flag in ("--nodes=2", "--ntasks-per-node=64", "--partition=work",
-                     "--account=lab", "--time=1:30:00"):
+        for flag in ("--nodes=2", "--nodelist=c01,c02", "--ntasks=128", "--mem=0", "--partition=work",
+                     "--account=lab", "--time=1:30:00", "--no-requeue"):
             self.assertIn(flag, args)
         self.assertNotIn("--exclusive", args)              # Palmetto 2 refuses it; every slot keeps the node
         self.assertTrue(any(a.startswith("--wrap=") and "squeue -h -j 100" in a for a in args))
@@ -113,10 +175,12 @@ class ElasticTests(unittest.TestCase):
         # P1.1: the longest an acquisition can block is the grace period, plus the ssh check of a
         # first satellite; the manager passes it to the controller until one is measured
         pool, _ = make_pool(FakeSlurm())
-        self.assertEqual(pool.acquisition_bound_s(), elastic.GRACE_S + elastic.SSH_TIMEOUT_S + 5.0)
+        grace = elastic.GRACE_S + elastic.BF_INTERVAL_S                  # backfill without a site bf_interval
+        self.assertEqual(pool.grace_s, grace)
+        self.assertEqual(pool.acquisition_bound_s(), grace + elastic.SSH_TIMEOUT_S + 5.0)
         self.assertEqual(elastic.acquisition_bound_s(), pool.acquisition_bound_s())
         self.assertEqual(pool.acquire(10), 64)
-        self.assertEqual(pool.acquisition_bound_s(), elastic.GRACE_S)
+        self.assertEqual(pool.acquisition_bound_s(), grace)
 
     def test_pending_satellite_is_cancelled_and_backs_off(self):
         fake = FakeSlurm(starts=False)
@@ -187,7 +251,9 @@ class ElasticTests(unittest.TestCase):
         self.assertEqual(pool.blacklist("c02"), 128)
         self.assertEqual(fake.cancelled, ["200"])
         self.assertEqual((pool.satellites, pool.held_slots()), ([], 8))
-        self.assertEqual([h for h, _ in pool.idle_nodes()], ["c03"])
+        self.assertNotIn("c02", [h for h, _ in pool.idle_nodes()])        # from the cached scan
+        pool._scan = (None, pool._scan[1])
+        self.assertEqual([h for h, _ in pool.idle_nodes()], ["c03"])      # nor after a new one
         self.assertEqual(pool.blacklist("g01"), 0)          # a base host stays
         self.assertEqual(pool.held_slots(), 8)
 
@@ -233,8 +299,9 @@ class SlurmPacingTests(unittest.TestCase):
             pool, _ = make_pool(FakeSlurm(), run_dir=run_dir)
             script = pool.satellite_script().split("; while ")[0]      # the announcement alone
             subprocess.run(["sh", "-c", script], check=True, timeout=30,
-                           env=dict(os.environ, SLURM_JOB_ID="321", SLURM_JOB_NODELIST="c[01-02]"))
-            self.assertEqual(pathlib.Path(run_dir, "satellite.321.nodes").read_text(), "c[01-02]\n")
+                           env=dict(os.environ, SLURM_JOB_ID="321", SLURM_JOB_NODELIST="c[01-02]",
+                                    SLURM_TASKS_PER_NODE="20,15", SLURM_JOB_CPUS_PER_NODE="40,30"))
+            self.assertEqual(pathlib.Path(run_dir, "satellite.321.nodes").read_text(), "c[01-02] 20,15 40,30\n")
             self.assertFalse(pathlib.Path(run_dir, "satellite.321.tmp").exists())
 
     def test_acquisitions_are_a_minute_apart(self):
@@ -247,17 +314,222 @@ class SlurmPacingTests(unittest.TestCase):
         clock[0] += elastic.SLURM_POLL_S
         self.assertEqual(pool.acquire(10), 64)
 
-    def test_idle_list_is_cached_for_a_minute(self):
-        fake = FakeSlurm()
+    def test_node_scan_is_cached_for_a_minute(self):
+        fake = FakeSlurm(mixed={"c10": 20})
         pool, clock = make_pool(fake)
-        sinfo = lambda: [a for a in fake.calls if a[0] == "sinfo" and "--version" not in a]   # noqa: E731
+        scans = lambda: [a for a in fake.calls if a[:4] == ["scontrol", "-o", "show", "node"]]   # noqa: E731
         pool.reachable_slots()
+        pool.spare_nodes()
         clock[0] += elastic.SLURM_POLL_S - 1
         pool.reachable_slots()
-        self.assertEqual(len(sinfo()), 1)
+        self.assertEqual(len(scans()), 1)
         clock[0] += 1
         pool.reachable_slots()
-        self.assertEqual(len(sinfo()), 2)
+        self.assertEqual(len(scans()), 2)
+
+
+class SpareCoreTests(unittest.TestCase):
+    """Whole idle nodes first, then spare cores of partly used nodes (owner decision of 2026-10-14)."""
+
+    def test_whole_idle_nodes_are_preferred_over_spare_cores(self):
+        fake = FakeSlurm(idle=("c01",), mixed={"c10": 40})
+        pool, _ = make_pool(fake)
+        self.assertEqual(pool.reachable_slots(), 8 + 64 + 40)
+        self.assertEqual(pool.acquire(30), 64)
+        args = fake.jobs["200"][2]
+        for flag in ("--nodes=1", "--nodelist=c01", "--ntasks=64", "--mem=0"):
+            self.assertIn(flag, args)
+        self.assertEqual(len(fake.jobs), 1)                                    # no spare-core satellite
+        self.assertEqual(pool.satellites[0]["kind"], "whole")
+
+    def test_whole_nodes_then_spare_cores_cover_the_need_in_one_acquisition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=(), mixed={"c10": 40, "c11": 30}, announce_dir=tmp,
+                             others=[node_line("c05", "IDLE", cores=32)])
+            fake.idle = ["c05"]                                                 # a 32-core idle node
+            fake.cores = 32
+            pool, _ = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(64), 64)
+            whole, spare = fake.jobs["200"][2], fake.jobs["201"][2]
+            self.assertIn("--nodelist=c05", whole)
+            for flag in ("--nodelist=c10", "--ntasks=32"):
+                self.assertIn(flag, spare)
+            self.assertEqual([s["kind"] for s in pool.satellites], ["whole", "spare"])
+            self.assertEqual(pool.launch_hosts(), [("g01", 8), ("c05", 32), ("c10", 32)])
+
+    def test_one_satellite_of_two_failing_keeps_the_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=("c01",), mixed={"c10": 40}, announce_dir=tmp, pending=("c10",))
+            pool, clock = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(100), 64)                             # the whole node; c10 pends
+            self.assertEqual(fake.cancelled, ["201"])
+            self.assertEqual(pool.backoff_until, 0.0)                            # something was gained
+
+    def test_whole_nodes_are_named_so_no_idle_gpu_node_is_taken(self):
+        fake = FakeSlurm(idle=("c01",), others=[node_line("g10", "IDLE", gpus=2), node_line("au1", "IDLE", gpus=8)])
+        pool, _ = make_pool(fake)
+        self.assertEqual(pool.idle_nodes(), [("c01", 64)])
+        pool.acquire(10)
+        self.assertIn("--nodelist=c01", fake.jobs["200"][2])
+
+    def test_satellites_keep_to_the_base_jobs_fabric(self):
+        others = [node_line("g01", "ALLOCATED", alloc=64, gpus=2, used_gpus=1, features="gpu,ib_hdr"),
+                  node_line("c05", "IDLE", features="ib_fdr"), node_line("c06", "IDLE", features="ib_hdr,avx512")]
+        fake = FakeSlurm(idle=(), others=others, job_text="JobId=100 Features=[ib_fdr|ib_hdr|eth25] Reservation=x\n")
+        pool, _ = make_pool(fake)
+        self.assertEqual(pool.fabrics, ["ib_fdr", "ib_hdr", "eth25"])
+        self.assertEqual(pool.idle_nodes(), [("c06", 64)])
+        self.assertEqual(pool.fabric, "ib_hdr")
+        self.assertEqual(elastic.job_fabrics("JobId=7 Features=(null)"), [])
+
+    def test_grace_period_adds_the_sites_backfill_interval(self):
+        self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/backfill\n"
+                                                   "SchedulerParameters = bf_interval=90,bf_continue\n"), 110.0)
+        self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/backfill\n"), 50.0)
+        self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/builtin\n"), elastic.GRACE_S)
+        pool, _ = make_pool(FakeSlurm(config="SchedulerType = sched/backfill\nSchedulerParameters = bf_interval=60\n"))
+        self.assertEqual(pool.grace_s, 80.0)
+
+    def test_pending_reason_is_logged(self):
+        said = []
+        clock = [0.0]
+        pool = elastic.SlurmPool(env=ENV, runner=FakeSlurm(starts=False, reason="Priority"),
+                                 clock=lambda: clock[0], sleep=lambda dt: clock.__setitem__(0, clock[0] + dt),
+                                 say=said.append)
+        self.assertEqual(pool.acquire(10), 0)
+        self.assertTrue(any("PENDING, Priority" in line for line in said), said)
+
+    def test_time_limit_follows_the_job_end_without_a_squeue(self):
+        fake = FakeSlurm()
+        pool, _ = make_pool(fake)
+        pool.job_end = mock.Mock(end=mock.Mock(return_value=time.time() + 3600 + 30))
+        pool.acquire(10)
+        self.assertIn("--time=60", fake.jobs["200"][2])
+        self.assertFalse([a for a in fake.calls if a[0] == "squeue" and a[-1] == "%L"])
+
+    def test_restricted_cores_of_gpu_nodes_are_not_offered(self):
+        others = [node_line("g20", "MIXED", alloc=34, gpus=2, used_gpus=2, restricted="2(0-3)")]
+        pool, _ = make_pool(FakeSlurm(idle=(), others=others))
+        self.assertEqual(pool.spare_nodes(), [("g20", 26)])                     # 64 - 34 - 4 restricted
+        self.assertEqual(elastic.cpu_list_count("0-3,8,10-11"), 7)
+
+    def test_planned_hosts_counts_a_spare_split(self):
+        pool, _ = make_pool(FakeSlurm(idle=(), mixed={"c10": 30, "c11": 20, "c12": 20}))
+        self.assertEqual(pool.planned_hosts(64), 3)
+        pool2, _ = make_pool(FakeSlurm())
+        self.assertEqual(pool2.planned_hosts(64), 1)
+
+    def test_spare_cores_when_no_node_is_idle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=(), mixed={"c10": 40, "c11": 20, "c12": 5}, announce_dir=tmp)
+            pool, _ = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.spare_nodes(), [("c10", 40), ("c11", 20), ("c12", 5)])
+            self.assertEqual(pool.reachable_slots(), 8 + 65)
+            self.assertEqual(pool.acquire(50), 50)
+            args = fake.jobs["200"][2]
+            for flag in ("--nodes=2", "--nodelist=c10,c11", "--ntasks=50", "--partition=work"):
+                self.assertIn(flag, args)
+            self.assertFalse(any(a.startswith(("--ntasks-per-node=", "--mem=")) for a in args))
+            self.assertEqual(pool.satellites[0]["kind"], "spare")
+            self.assertEqual(pool.launch_hosts(), [("g01", 8), ("c10", 40), ("c11", 10)])
+            opts, _ = pool.launch(tmp, 1)
+            self.assertEqual(pathlib.Path(opts[1]).read_text().split("\n")[:3],
+                             ["g01 slots=8", "c10 slots=40", "c11 slots=10"])
+
+    def test_spare_takes_what_is_needed_from_the_fullest_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=(), mixed={"c11": 20, "c10": 40}, announce_dir=tmp)
+            pool, _ = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(30), 30)
+            for flag in ("--nodes=1", "--nodelist=c10", "--ntasks=30"):
+                self.assertIn(flag, fake.jobs["200"][2])
+
+    def test_spare_cores_short_of_the_need_are_a_partial_grant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=(), mixed={"c10": 12}, announce_dir=tmp)
+            pool, _ = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(64), 12)
+            self.assertIn("--ntasks=12", fake.jobs["200"][2])
+
+    def test_held_and_base_nodes_are_not_offered_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=(), mixed={"c10": 40, "g01": 30}, announce_dir=tmp)
+            pool, clock = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.spare_nodes(), [("c10", 40)])        # the base job's node is not offered
+            self.assertEqual(pool.acquire(10), 10)
+            clock[0] += elastic.SLURM_POLL_S
+            self.assertEqual(pool.spare_nodes(), [])                    # c10 is this run's already
+
+    def test_gpu_nodes_offer_cores_only_when_every_gpu_is_in_use(self):
+        others = [node_line("g10", "IDLE", gpus=2),                                    # idle GPU node
+                  node_line("g11", "MIXED", alloc=16, gpus=2, used_gpus=1),            # a GPU free
+                  node_line("g12", "MIXED", alloc=34, gpus=2, used_gpus=2)]            # both GPUs busy
+        pool, _ = make_pool(FakeSlurm(idle=(), others=others))
+        self.assertEqual(pool.idle_nodes(), [])
+        self.assertEqual(pool.spare_nodes(), [("g12", 30)])
+
+    def test_flagged_states_and_other_partitions_are_not_offered(self):
+        others = [node_line("c20", "IDLE+PLANNED"), node_line("c21", "MIXED+DRAIN", alloc=10),
+                  node_line("c22", "IDLE+RESERVED"), node_line("c23", "IDLE+POWERED_DOWN"),
+                  node_line("c24", "DOWN"), node_line("c25", "ALLOCATED", alloc=64),
+                  node_line("c26", "IDLE", partitions="other,debug"),
+                  node_line("c27", "MIXED", alloc=10, partitions="debug,work")]
+        pool, _ = make_pool(FakeSlurm(idle=(), others=others))
+        self.assertEqual(pool.idle_nodes(), [])
+        self.assertEqual(pool.spare_nodes(), [("c27", 54)])
+
+    def test_slots_are_physical_cores_with_smt(self):
+        fake = FakeSlurm(idle=(), others=[node_line("c30", "IDLE", cores=64, threads=2),
+                                          node_line("c31", "MIXED", cores=64, threads=2, alloc=28)])
+        pool, _ = make_pool(fake)
+        self.assertEqual(pool.idle_nodes(), [("c30", 64)])
+        self.assertEqual(pool.spare_nodes(), [("c31", 50)])            # (128 - 28) / 2 threads
+        fake.idle = []
+        plan = pool.plan(64)[0]
+        self.assertEqual(plan[0], "whole")
+        self.assertIn("--hint=nomultithread", plan[1])
+
+    def test_spare_memory_follows_the_base_job(self):
+        env = dict(ENV, SLURM_MEM_PER_NODE="8192", SLURM_CPUS_ON_NODE="8")             # 1024 MB per CPU
+        others = [node_line("c40", "MIXED", alloc=24, alloc_mb=256000 - 20480),        # 40 cores, 20 GB free
+                  node_line("c41", "MIXED", alloc=60, alloc_mb=1000)]                  # 4 cores, plenty
+        pool = elastic.SlurmPool(env=env, runner=FakeSlurm(idle=(), others=others), say=lambda msg: None)
+        self.assertEqual(pool.mem_per_cpu, 1024)
+        self.assertEqual(pool.spare_nodes(), [("c40", 20), ("c41", 4)])
+        self.assertIn("--mem-per-cpu=1024", pool.plan(10)[0][1])
+        self.assertEqual(elastic.base_mem_per_cpu(dict(ENV, SLURM_MEM_PER_CPU="2000")), 2000)
+        self.assertIsNone(elastic.base_mem_per_cpu(ENV))
+
+    def test_spare_satellite_without_announced_tasks_is_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(idle=(), mixed={"c10": 40})                # running, but no start file seen
+            pool, _ = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(10), 0)
+            self.assertEqual(fake.cancelled, ["200"])
+            self.assertEqual(pool.held_slots(), 8)
+
+    def test_parse_nodes_stops_at_free_text(self):
+        line = node_line("c50", "MIXED", alloc=4, reason="State=IDLE in the text CPUAlloc=0")
+        fields = elastic.parse_nodes(line + "\n\n")[0]
+        self.assertEqual((fields["NodeName"], fields["State"], fields["CPUAlloc"]), ("c50", "MIXED", "4"))
+        self.assertEqual(elastic.gpu_count("cpu=64,gres/gpu=2"), 2)
+        self.assertEqual(elastic.gpu_count("", "gpu:a100:1(IDX:0)"), 1)
+        self.assertEqual(elastic.gpu_count("cpu=64", "(null)"), 0)
+
+    def test_open_mpi_launch_names_its_prefix_and_spawns_from_the_first_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp, "ompi", "bin")
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "mpirun").write_text("")
+            self.assertIsNone(elastic.mpi_prefix(str(bin_dir / "mpirun")))     # no daemon there: no --prefix
+            (bin_dir / "orted").write_text("")
+            pool, _ = make_pool(FakeSlurm())
+            pool.acquire(64)
+            with mock.patch.object(elastic.shutil, "which", return_value=str(bin_dir / "mpirun")):
+                opts, env = pool.launch(tmp, 1)
+            self.assertEqual(opts[opts.index("--prefix") + 1], os.path.realpath(os.path.join(tmp, "ompi")))
+            self.assertEqual((env["OMPI_MCA_plm_rsh_no_tree_spawn"], env["PRTE_MCA_plm_ssh_no_tree_spawn"]),
+                             ("1", "1"))
 
 
 class StubPool:
@@ -513,6 +785,7 @@ class DryRunTests(unittest.TestCase):
         self.assertTrue(pool["active"])
         self.assertEqual((pool["held_slots"], pool["reachable_slots"]), (8, 8 + 3 * 64))
         self.assertEqual(pool["idle_nodes"], [["c01", 64], ["c02", 64], ["c03", 64]])
+        self.assertEqual(pool["spare_nodes"], [])
         self.assertEqual(pool["base_nodes"], [["g01", 8]])
         self.assertEqual((out["held_ceiling"], out["reachable_ceiling"]), (7, 199))
         self.assertEqual(out["job_end"]["source"], "squeue %L")

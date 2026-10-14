@@ -126,35 +126,61 @@ To check what mscouple sees in a job before running anything, put
 in the job script; add `--np N` when the CPU peer is written `-np N` rather
 than `-np auto`. It prints JSON: the slots it detected and the scheduler
 variables they came from, this node's logical CPUs and SMT cores, the job's
-end as squeue reports it, whether growth into idle SLURM nodes would be
-active and the idle nodes it sees, the rank ceiling, starting count and
+end as squeue reports it, whether growth into idle SLURM resources would be
+active and the whole idle nodes and spare cores it sees, the rank ceiling, starting count and
 node size the manager would derive, and the core it would pin itself to.
 Nothing is launched or submitted. Compare it with `scontrol show job -d`,
 since a job script that sets only `--cpus-per-task`, or counts hardware
 threads, changes what mscouple reads.
 
-### Growing into idle nodes (SLURM)
+### Growing into idle nodes and spare cores (SLURM)
 
 A SLURM job only needs to reserve the GPU node. mscouple works like DMR
 malleability, but starts on its own: the controller may aim above the slots
-the job holds, up to those plus the idle nodes in the job's partition
-(`sinfo -t idle`). With each decision the manager tells it the node count
-and launch path a move onto new nodes would take, which no boundary may have
-measured yet, and how long a satellite takes to start (the slowest start
-measured in the run, else the 40 s the pool allows for it and its ssh
+the job holds, up to those plus what the job's partition offers now
+(`scontrol -o show node`, read at most once a minute):
+
+- whole idle nodes without GPUs, every core of each;
+- spare cores of partly used nodes. A node with a free GPU is never used,
+  idle or partly used, so CPU ranks do not strand a GPU another job could
+  use; cores a site keeps for GPU jobs (`RestrictedCoresPerGPU`) are not
+  counted.
+
+Nodes in any other state, or with a flag such as drained, planned for a
+pending job, reserved or powered down, are not offered. When the site gives
+every job a constraint over its network fabrics (`Features=[a|b|...]`, as
+Palmetto 2 does for its interconnects), only nodes on the job's own fabric are
+offered. A slot is a physical core (with hyperthreading, one per core). With
+each decision the manager tells the controller the node count and launch path
+a move onto new nodes would take, which no boundary may have measured yet, and
+how long a satellite takes to start (the slowest start measured in the run,
+else the time the pool allows: its grace period plus 20 s for a first ssh
 check). When its pick needs more slots than the job holds:
 
-- **Acquire:** `elastic.py` submits one extra job ("satellite") for whole
-  idle nodes: every slot of each node, which keeps other jobs off their cores
-  without `--exclusive` (some sites refuse that flag), in the same partition
-  and account, with the parent's remaining time limit. The satellite may only
-  start right away. Once running it writes its node list to a file in the run
-  directory, and the manager waits for that file. If no file has appeared
-  after 20 s, one `squeue` decides (a shared filesystem may show the file
-  late). A satellite that is not running then is cancelled, the run carries
-  on at the slots it already holds, and idle nodes are not offered again for
-  5 minutes. Scheduler queries that repeat are at least a minute apart, as
-  sites ask of Slurm commands in a loop: the idle-node list is reused for a
+- **Acquire:** `elastic.py` covers the slots with at most two extra jobs
+  ("satellites"), each naming its nodes (`--nodelist`), in the same
+  partition and account, with the parent's remaining time limit, not
+  requeued:
+  - whole idle nodes first, those with the most cores first: every slot and
+    all memory of each node, which keeps other jobs off their cores without
+    `--exclusive` (some sites refuse that flag);
+  - the rest from spare cores: the slots still needed, from the nodes with
+    the most spare cores (the fewest nodes), at your job's memory per CPU;
+    Slurm decides how many tasks each node gets.
+
+  A satellite may only start promptly: within the grace period, 20 s plus
+  one backfill interval of the site (`scontrol show config`; Slurm's default
+  30 s), since in a busy partition a job like it usually starts in a
+  backfill cycle. Once running it writes its node list and tasks and CPUs
+  per node to a file in the run directory, and the manager waits for that
+  file. If no file has appeared by the end of the grace period, one `squeue`
+  decides for whole nodes (a shared filesystem may show the file late); a
+  spare-core satellite, whose tasks per node only the file gives, is then
+  cancelled. A satellite that is not running is cancelled with its pending
+  reason in the log, the run carries on at the slots it already holds, and
+  nothing is offered again for 5 minutes. Scheduler queries that repeat are
+  at least a minute apart, as
+  sites ask of Slurm commands in a loop: the node list is reused for a
   minute, acquisitions start at least a minute apart, and a satellite checks
   for its parent job once a minute. The
   simulation keeps running while the manager waits for the satellite, and
@@ -165,18 +191,22 @@ check). When its pick needs more slots than the job holds:
   satellites (the first node with one slot less when the manager keeps a
   core there). The SLURM variables are removed from its environment and
   remote ranks are started over ssh, because the job's own startup reaches
-  only its own nodes. The cluster must allow ssh into nodes of your own
-  jobs (`pam_slurm_adopt`). The first satellite is checked with a
-  non-interactive ssh; if that fails, it is cancelled and growth is turned
-  off for the run.
+  only its own nodes. With Open MPI, `mpirun` is given the prefix of its own
+  installation, so the remote daemons start without your modules, and it
+  starts every remote daemon itself (no tree spawn). The cluster must allow
+  ssh into nodes of your own jobs (`pam_slurm_adopt`). The first satellite is
+  checked with a non-interactive ssh; if that fails, it is cancelled and
+  growth is turned off for the run.
 - **Release:** when the controller gives ranks back, satellites no longer
-  needed are cancelled at the boundary and their nodes return to the
+  needed are cancelled at the boundary and their resources return to the
   cluster. All satellites are cancelled when the run ends, and a satellite
-  also exits by itself once the parent job is gone.
+  also lets go by itself once squeue has not seen the parent job three times
+  in a row, a minute apart.
 
-Segments that fit in the job's own allocation launch exactly as before.
-Satellites are always whole nodes, so a pick of 70 ranks on 64-core nodes
-holds two nodes. PBS jobs keep the slots of their allocation.
+Segments that fit in the job's own allocation launch exactly as before. A
+pick of 70 ranks in a 64-slot job needs 8 more slots (one is the GPU
+peer's, one the manager's): one whole idle node of 64 cores, or else 8 spare cores. PBS jobs
+keep the slots of their allocation.
 
 `example_couette/job_mscouple.slurm` is a complete job script: SBATCH
 resources, site modules, and the one mscouple line. `remake_cluster.sh`
@@ -406,7 +436,7 @@ left. The manager logs the candidate list in `manager.log`, and:
   but does not verify or revert the move and bans nothing below it. It does
   not return to the count left, which is not a candidate, unless a probe
   left that count too.
-- **Short grants:** when idle nodes give fewer slots than the pick, the next
+- **Short grants:** when the pool gives fewer slots than the pick, the next
   segment uses the best candidate that fits, not simply every slot held.
 - **Your `processors` command:** counts that keep its factors are preferred.
   When the driver has to relax it for a count (a pinned factor becomes `*`,
@@ -430,7 +460,7 @@ the first `-np`:
   after the last scheduled boundary, and no safety boundaries are added.
 - `--ranks-at C=N,...` sets the malleable peer's count after boundary C,
   which must be one of the boundaries.
-  A count above the slots held is acquired from the idle-node pool while the
+  A count above the slots held is acquired from the pool (idle nodes, then spare cores) while the
   segment before C runs. If the grant is short, that boundary uses the slots
   held, and the change is logged. A batch allocation without a pool is never
   launched with more ranks than it holds. A count that is not grid-good is
@@ -458,7 +488,7 @@ the first `-np`:
 | `launch.py`, `__main__.py` | The `python -m mscouple` command line. |
 | `manager.py` | Segments, boundaries, relaunch, verification, time limits, retries, continuation. |
 | `allocation.py` | Rank slots from SLURM, PBS, or the node topology; the SLURM job's end. |
-| `elastic.py` | Growing into idle SLURM nodes through extra jobs, and giving them back. |
+| `elastic.py` | Growing into idle SLURM nodes, then spare cores, through extra jobs, and giving them back. |
 | `driver.py` | One peer's script through the LAMMPS library, with chunked runs and replay. |
 | `controller.py`, `monitor.py` | Rank decision from the run's own telemetry. |
 | `grid.py` | Grid-good rank counts from the box, the ghost cutoff and the `processors` factors. |

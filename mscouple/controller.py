@@ -741,14 +741,16 @@ PRIOR_TRANSITION_COST_S = 1.0   # used until a boundary has been measured
 UNMEASURED_PATH_S = 10.0
 UNMEASURED_PATH_PER_RANK_S = 0.1
 # A satellite acquisition blocks at most the pool's declared bound before the pool
-# cancels it: elastic.acquisition_bound_s(), the grace period GRACE_S (20 s) plus the
-# first satellite's ssh check, SSH_TIMEOUT_S + 5 s (20 s); the value the manager passes
-# until it records a measured acquisition (``acquisition_s`` of its "grow" events in
-# segments.jsonl), mirrored here for a consult that is passed none (a unit test ties
-# the two). The run keeps running meanwhile, so the latency defers the gain rather than
-# stopping the run: a growth beyond the slots held must repay transition plus
-# acquisition over the horizon, while the lazy gate waits for the transition alone.
-ACQUISITION_BOUND_S = 40.0
+# cancels it: elastic.acquisition_bound_s(), the grace period (GRACE_S, 20 s, plus one
+# backfill interval of the site, Slurm's default 30 s when unknown) plus the first
+# satellite's ssh check, SSH_TIMEOUT_S + 5 s (20 s); the manager passes the pool's own
+# value (its site's backfill interval) until it records a measured acquisition
+# (``acquisition_s`` of its "grow" events in segments.jsonl), mirrored here for a
+# consult that is passed none (a unit test ties the two). The run keeps running
+# meanwhile, so the latency defers the gain rather than stopping the run: a growth
+# beyond the slots held must repay transition plus acquisition over the horizon, while
+# the lazy gate waits for the transition alone.
+ACQUISITION_BOUND_S = 70.0
 
 
 def segment_records(run_dir):

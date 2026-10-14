@@ -922,7 +922,7 @@ class ClosedLoopGrowthTests(unittest.TestCase):
     def test_partial_grant_relaunches_at_the_slots_held(self):
         m, cluster, pool, tmp, after, consults = self.run_growth(gain=16, delay_s=0.05, total=400)
         self.assertEqual([launch["ranks"]["md"] for launch in cluster.launches][:3], [7, 7, 23])
-        self.assertIn("idle nodes gave 23 of 40 ranks", (pathlib.Path(tmp) / "manager.log").read_text())
+        self.assertIn("the pool gave 23 of 40 ranks", (pathlib.Path(tmp) / "manager.log").read_text())
         # the segment launched at the partial grant is consulted with the count applied
         seg2 = [c for c in self.fake.calls if c["segment_index"] == 2]
         self.assertTrue(seg2)
@@ -933,8 +933,8 @@ class ClosedLoopGrowthTests(unittest.TestCase):
         self.assertEqual([launch["ranks"]["md"] for launch in cluster.launches], [7, 7])
         self.assertGreaterEqual(len(pool.acquired_at), 1)
         log = (pathlib.Path(tmp) / "manager.log").read_text()
-        self.assertIn("idle nodes gave 7 of 40 ranks)", log)
-        self.assertIn("hold (grow; idle nodes gave 7 of 40 ranks)", log)
+        self.assertIn("the pool gave 7 of 40 ranks)", log)
+        self.assertIn("hold (grow; the pool gave 7 of 40 ranks)", log)
         segs = [r for r in records(tmp) if "event" not in r]
         self.assertTrue(segs[-1]["finished"])
         self.assertIsNone(segs[-1]["stop_at_cycle"])
