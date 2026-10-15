@@ -39,7 +39,7 @@ JOB_END_POLL_S = 60.0
 def run_cmd(args, timeout=30):
     """stdout of a scheduler command, '' on any failure."""
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout if r.returncode == 0 else ""
@@ -395,7 +395,10 @@ def report(env=None, fixed_ranks=1, grow=True, runner=None, topology=smt_core_ce
         info.update(partition=pool.partition, mpi=pool.flavor, cpus_per_task=pool.cpus_per_task,
                     base_nodes=[list(h) for h in pool.base], idle_nodes=[list(h) for h in pool.idle_nodes()],
                     spare_nodes=[list(h) for h in pool.spare_nodes()],
-                    held_slots=held, reachable_slots=reachable)
+                    held_slots=held, reachable_slots=reachable,
+                    # the fabric features satellites must carry (read by the scans above), the
+                    # memory per CPU they ask for and how long one may take to start
+                    fabric=pool.fabric, mem_per_cpu=pool.mem_per_cpu, grace_s=pool.grace_s)
         # the manager's held_ceiling and reachable_ceiling at the first decision
         lowered = ceiling_reserve(slots, reserve)
         out["held_ceiling"] = held_ceiling(derived["start"], held, fixed_ranks, lowered)

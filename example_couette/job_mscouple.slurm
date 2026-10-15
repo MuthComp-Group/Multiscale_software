@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=couette-mscouple
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=64     # the GPU node's cores: DPD takes 1, MD starts on the other 63
+#SBATCH --ntasks-per-node=64     # the GPU node's cores: DPD takes 1, mscouple 1, MD the other 62
 #SBATCH --cpus-per-task=1
 #SBATCH --gres=gpu:1             # the DPD peer's GPU. Add a type on a mixed cluster, e.g. gpu:a100:1
 #SBATCH --time=04:00:00
 #SBATCH --output=slurm-%j.out
 #
 # Runs the unmodified example_couette scripts under mscouple. The job reserves
-# only the GPU node. MD starts on its 63 free cores; when the model says more
-# ranks shorten the run, mscouple takes whole idle nodes of this partition
-# through extra jobs that must start immediately, and cancels them when the
-# ranks are released (mscouple/README.md, "Growing into idle nodes"). This
+# only the GPU node. MD starts on 62 of its cores (one stays with mscouple);
+# when the model says more ranks shorten the run, mscouple takes whole idle
+# nodes of this partition, then spare cores of partly used nodes whose GPUs
+# are all in use, through extra jobs that must start within the site's
+# backfill time, and cancels them when the ranks are released
+# (mscouple/README.md, "Growing into idle nodes"). This
 # needs ssh into nodes of your own jobs (pam_slurm_adopt); without it the run
 # stays on this node. Nothing below is a tuning parameter: the SBATCH lines
 # are the reservation, and the last line is the ordinary MPMD mpirun command

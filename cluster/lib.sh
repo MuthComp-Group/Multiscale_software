@@ -94,6 +94,13 @@ lib_provenance() {
         nvidia-smi topo -m
         lscpu | grep -E '^(Model name|Socket\(s\)|Core\(s\) per socket|Thread\(s\) per core|CPU\(s\)|NUMA node)'
         python -c "import lammps, mpi4py; mpi4py.rc.initialize = False; mpi4py.rc.finalize = False; from mpi4py import MPI; print('lammps module:', lammps.__file__); print('mpi4py:', MPI.Get_library_version().splitlines()[0])"
+        # what a launch across nodes can use: the MPI's transports and launchers, the
+        # locked-memory limit InfiniBand needs, and the site's MPI settings in the environment
+        echo "transports:"
+        ompi_info 2>/dev/null | grep -E 'MCA (pml|btl|mtl|plm|ras):' | sed 's/^ */  /'
+        ucx_info -v 2>/dev/null | head -2 | sed 's/^/  /'
+        echo "ulimit -l: $(ulimit -l)"
+        env | grep -E '^(OMPI|PMIX|PRTE|UCX)_' | sort
     } > "${out_dir}/env.txt" 2>&1 || true
     # A desktop test on a build without host optimization is a test of the scripts only.
     if ! grep -q -- '-O[1-3s]' <(grep -h '^CMAKE_CXX_FLAGS_RELEASE:' "$(dirname "${gpu_lmp}")/CMakeCache.txt" 2>/dev/null); then

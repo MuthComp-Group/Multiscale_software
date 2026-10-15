@@ -14,7 +14,14 @@
 #          free GPU, and holds them idle until the first boundary; at the
 #          second the satellites are cancelled. It tests the satellite path
 #          (node scan, sbatch, start file, ssh, launch over ssh with Open
-#          MPI's prefix) and gives md's time across nodes.
+#          MPI's prefix) and gives md's time across nodes. A scheduled
+#          count lets the satellite take until shortly before its boundary
+#          to start, not only the pool's grace period.
+#
+# Both runs add --report-bindings to the launch line (each rank's cores in
+# coupling.log). After the grow run, the satellites' nodes (scontrol show
+# node: CPU type, memory) and Slurm's account of the satellite jobs (sacct:
+# submit, start, end, state) are kept beside the runs.
 #
 # The counts: 60 is the largest grid candidate at or below the ceiling of 62
 # for example_couette's box (100.6 x 100.6 x 51 A with a 12 A ghost cutoff:
@@ -51,18 +58,14 @@ run_from="$(cd "${E1_INPUTS:-${repo_root}/example_couette}" && pwd)"
 (( exchanges >= 30 )) || { log "E1_EXCHANGES ${exchanges}: too few for two boundaries"; exit 1; }
 
 job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc_nogrow.json alloc_grow.json
-           settings.json report.txt)
+           settings.json report.txt satellite_nodes.txt satellites.txt)
 lib_keep_earlier "${job_files[@]}"
 lib_provenance mscouple/*.py mscouple/src/* "${run_from#"${repo_root}/"}"/in.* cluster/env.sh cluster/lib.sh \
     cluster/e1.sh cluster/e1_report.py cluster/e0_report.py cluster/size_report.py cluster/job_e1.slurm
 lib_load_sampler
 trap lib_stop_sampler EXIT
 lib_ceiling
-if [[ -n "${SLURM_JOB_ID:-}" ]]; then
-    # what the pool would offer now, growth on: whole idle nodes and spare cores
-    slurm_gap
-    python -m mscouple.allocation --fixed-ranks 1 > "${out_dir}/alloc_grow.json" || true
-fi
+e1_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
 
 b1=$(( exchanges / 3 ))
 b2=$(( 2 * exchanges / 3 ))
@@ -73,7 +76,27 @@ log "E1: inputs ${run_from}; ${exchanges} exchanges, boundaries ${b1},${b2}; md 
     "${md_start} (fixed) and ${md_start} -> ${md_high} -> ${md_start} (grow); md rank ceiling ${ceiling}, derived" \
     "start ${start} on this job"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
-launch=("${mpi_opts[@]}" -np "${md_start}" "${cpu_lmp}" -in in.md : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
+# --report-bindings: each rank's cores in coupling.log, the md ranks on a satellite included
+launch=("${mpi_opts[@]}" --report-bindings -np "${md_start}" "${cpu_lmp}" -in in.md
+        : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
+
+# satellite_record: after the grow run, the nodes its hostfiles named beyond this job's
+# (CPU type, memory) and Slurm's account of its satellite jobs (submit, start, end, state;
+# sacct's Reason leaves out Priority and Resources, so a satellite that pended on those shows
+# None there: its pending reason is the manager's squeue line in the report)
+satellite_record() {
+    [[ -d "${out_dir}/grow" ]] || return 0
+    local hosts
+    hosts="$(cat "${out_dir}"/grow/hosts.seg* 2>/dev/null | awk '{print $1}' | sort -u |
+             grep -vxF -f <(scontrol show hostnames "${SLURM_JOB_NODELIST}" 2>/dev/null) | paste -sd, - || true)"
+    if [[ -n "${hosts}" ]]; then
+        slurm_gap
+        scontrol show node "${hosts}" > "${out_dir}/satellite_nodes.txt" 2>&1 || true
+    fi
+    slurm_gap
+    sacct -X -P --name="mscouple-${SLURM_JOB_ID}" -S "${e1_start}" \
+        -o JobID,State,Submit,Start,End,Elapsed,NodeList,AllocCPUS,Reason > "${out_dir}/satellites.txt" 2>&1 || true
+}
 
 for run in ${runs}; do
     case "${run}" in
@@ -85,8 +108,22 @@ for run in ${runs}; do
                 log "grow: skipped outside a Slurm job (satellites need the scheduler)"
                 continue
             fi
+            # a grow run an earlier job finished is kept (run_mscouple); its snapshot and
+            # satellite records belong to that job, so none is taken here
+            fresh=1
+            if [[ "$(cat "${out_dir}/grow.rc" 2>/dev/null)" == 0 ]] && run_finished "${out_dir}/grow"; then
+                fresh=0
+            fi
+            if (( fresh )); then
+                # what the pool offers right before the run: whole idle nodes and spare cores
+                slurm_gap
+                python -m mscouple.allocation --fixed-ranks 1 > "${out_dir}/alloc_grow.json" || true
+            fi
             run_mscouple grow 1500 --boundaries "${b1},${b2}" --ranks-at "${b1}=${md_high},${b2}=${md_start}" \
-                "${launch[@]}" ;;
+                "${launch[@]}"
+            if (( fresh )); then
+                satellite_record
+            fi ;;
         *)
             log "unknown run '${run}' in E1_RUNS" ;;
     esac

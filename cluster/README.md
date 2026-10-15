@@ -294,9 +294,21 @@ scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e0_<A> cluster/
 
 ## 7. E1: example_couette across nodes
 
+Before submitting, check on the login node that Palmetto's submit checks
+accept a satellite as mscouple now asks for one (memory per CPU, both
+interconnect features of an A100 node); take any idle CPU node `sinfo` lists
+with both features, and its CPU count (the second column):
+
 ```bash
+sinfo -p work1 -N -h -t idle -o '%N %c %m %G %f' | grep interconnect_hdr | grep interconnect_25ge | grep -v gpu:
+sbatch --test-only --nodes=1 --nodelist=<node> --ntasks=<its CPUs> --mem-per-cpu=1024 --cpus-per-task=1 \
+    --no-requeue --partition=work1 --constraint='interconnect_25ge&interconnect_hdr' --time=30 --wrap='sleep 1'
 sbatch cluster/job_e1.slurm   # job J
 ```
+
+`Submit checks complete` is what matters; the start estimate only reflects
+that node's state now. Quote the `&` for the shell (mscouple passes it
+without one).
 
 The job takes every core and one A100 of a 64-core A100 node, like E0, and
 runs `example_couette` with its own scripts (10,000 exchanges) twice:
@@ -310,9 +322,12 @@ runs `example_couette` with its own scripts (10,000 exchanges) twice:
   use, all on the same network fabric as your job. It holds them until the
   first boundary, and cancels them at the second. This tests the whole
   growth path on Palmetto: the node scan, the satellites' start, ssh into
-  their nodes (`pam_slurm_adopt`) and `mpirun` over ssh. When nothing is
-  free, or a satellite does not start within its window, the run goes on at
-  60 ranks and the report gives Slurm's reason.
+  their nodes (`pam_slurm_adopt`) and `mpirun` over ssh. A satellite may
+  take until shortly before the first boundary to start (about 2 minutes).
+  When nothing is free, sbatch refuses, a satellite does not start in time,
+  ssh fails, or the first launch over ssh fails or stalls, the run goes on
+  at 60 ranks on the job's node and the report gives the reason (Slurm's,
+  ssh's or mpirun's).
 
 The job takes about 25 minutes once it starts. Satellites are short extra
 jobs under your account that the run submits and cancels by itself; `squeue
@@ -320,9 +335,17 @@ jobs under your account that the run submits and cancels by itself; `squeue
 
 `cluster/results/e1_<J>/report.txt` gives, per run and segment, the md ranks
 and the nodes they ran on, the cycle and each peer's active service, the
-transition costs, what the pool offered at the start (whole idle nodes,
-spare cores), each growth attempt and the health of every run. Copy it back
-as in step 4:
+transition costs, why a run or segment failed, what the pool offered right
+before the grow run (whole idle nodes, spare cores, the fabric, the memory
+per CPU and the start allowed), each growth attempt (each satellite's start
+after sbatch, the ssh check and the locked-memory limit there), the
+satellites' node types (`satellite_nodes.txt`) and Slurm's account of them
+(`satellites.txt`; its Reason column leaves out Priority and Resources, so a
+satellite that pended on those shows its reason only in the manager's line
+of the report), and the health of every run, including whether the grow run
+reached a satellite at all. Each segment's `coupling.log` lists every
+rank's cores (`--report-bindings`), and `env.txt` the MPI's transports and
+the locked-memory limit. Copy it back as in step 4:
 
 ```bash
 scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e1_<J> cluster/results/   # desktop

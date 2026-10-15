@@ -14,29 +14,41 @@ A node in any other state, or with a state flag (drained, planned for a
 pending job, reserved, powered down, ...), is not offered, nor are the base
 job's nodes, nodes this run already holds, and nodes a failed segment named.
 When the site gives every job a matching-OR constraint over its fabrics
-(`Features=[a|b|...]`, Palmetto 2's interconnects), only nodes carrying the
-base node's fabric are offered and every satellite is constrained to it, so
-one MPI job never spans two fabrics. Slots are physical cores (cores per
+(`Features=[a|b|...]`, Palmetto 2's interconnects), only nodes carrying every
+one of those features the base nodes carry are offered, and every satellite
+is constrained to all of them, so one MPI job never spans two fabrics and
+keeps the best one its base node has (a Palmetto 2 A100 node carries both
+interconnect_hdr and interconnect_25ge: a satellite must have HDR InfiniBand
+too, not only the Ethernet). Slots are physical cores (cores per
 socket x sockets, or the effective CPUs over the threads per core) divided by
 the job's CPUs per task.
 
 One acquisition covers the slots asked with at most two extra jobs
 ("satellites"), each naming its nodes, so Slurm cannot place it on a node the
 scan did not offer: whole idle nodes first, those with the most slots first,
-every slot and all the memory of each (which keeps other jobs off their cores
-without --exclusive, which some sites refuse); the rest from spare cores, the
-slots still needed from the nodes with the most of them, at the base job's
-memory per CPU. Satellites are not requeued. They may only start promptly:
-one not running within the grace period (GRACE_S plus one backfill interval
-of the site, from `scontrol show config`, since in a busy partition a
-low-priority job usually starts in a backfill cycle) is cancelled, the
-pending reason is logged, and the run continues at the slots it holds. A
+every slot of each (no other job can start on a node whose cores are all
+taken; sites refuse --exclusive, and Palmetto 2 refuses --mem=0); the rest
+from spare cores, the slots still needed from the nodes with the most of them.
+Both kinds ask for the base job's memory per CPU, and a node offers no more
+slots than its free memory holds at that rate (less the memory the site keeps
+for the system, MemSpecLimit). Satellites are not requeued. They may only
+start promptly: one not running within the grace period is cancelled, the
+pending reason is logged, and the run continues at the slots it holds. In a
+busy partition a low-priority job starts in a backfill cycle, which begins
+bf_interval seconds after the previous one ended and may run bf_max_time
+seconds (default bf_interval); a job submitted while one runs waits for the
+next. The grace period is therefore GRACE_S plus bf_max_time plus
+bf_interval of the site (`scontrol show config`). A developer's fixed
+schedule, whose boundary cannot use the slots before its stop anyway, lets a
+satellite take until shortly before that stop (acquire's wait_s). A
 satellite announces its start by writing its node list and tasks and CPUs per
 node to a file in the run directory, so the manager waits on the shared
-filesystem rather than on the scheduler. When no file has appeared by the end
-of the grace period (a filesystem may show a new file late), one squeue
-decides for a whole-node satellite; a spare-core satellite, whose tasks per
-node only the file gives, is then cancelled. The manager times each
+filesystem rather than on the scheduler; it lists the directory before each
+look, which makes a network filesystem revalidate a cached lookup of the
+missing name. When no file has appeared by the end of the wait, one squeue
+decides; a running satellite's CPUs per node then come from `scontrol show
+job -d` (a whole-node satellite holds every slot it asked for), and one
+whose allocation cannot be read is cancelled. The manager times each
 acquisition; until one has granted slots it takes acquisition_bound_s() (the
 grace period plus the first satellite's ssh check) as the time a boundary
 onto new resources waits for them. A running satellite only holds its slots:
@@ -51,8 +63,7 @@ at the boundary and their resources return to the cluster.
 
 Repeated scheduler queries are at least SLURM_POLL_S apart, as sites ask of
 Slurm commands in a loop (Palmetto 2: 60 s): the node scan is cached that
-long (and refreshed for an acquisition whose offers are older than the grace
-period), acquisitions start no sooner after the previous one, and each
+long, acquisitions start no sooner after the previous one, and each
 satellite checks its parent job once per SLURM_POLL_S.
 
 A launch that spans the base job and satellites cannot use the job's own
@@ -60,11 +71,17 @@ srun-based startup, which only reaches the base job's nodes, so the SLURM
 variables are removed from mpirun's environment and it starts remote ranks
 over ssh. That needs ssh into nodes of one's own jobs, which clusters with
 pam_slurm_adopt allow. The first satellite is checked with a non-interactive
-ssh before use; if that fails it is cancelled and growth is disabled for the
-run. Open MPI is given the prefix of the mpirun in use when its remote daemon
-lives there, so the remote daemons start from the same installation without
-the job's modules, and starts every remote daemon from the first node (no
-tree spawn).
+ssh before use, which also reports the session's locked-memory limit (it
+decides whether MPI may register memory with InfiniBand); if the check fails,
+ssh's message is logged, the satellite is cancelled and growth is disabled
+for the run (the manager also disables it when launches over satellites
+fail before their first coupled window: Manager.retry_segment). Open MPI is given the prefix of the mpirun in use when its remote
+daemon lives there, so the remote daemons start from the same installation
+without the job's modules, and starts every remote daemon from the first node
+(no tree spawn). The site's PMIx settings (PMIX_MCA_*) stay in mpirun's
+environment; when the environment already lists the variables Open MPI
+forwards (OMPI_MCA_mca_base_env_list, which Open MPI refuses to combine with
+-x), the forwarded ones are added to that list instead.
 
 A segment whose mpirun fails on a launch over satellites is retried without
 the host the failure names (blacklist: its satellite is cancelled with every
@@ -85,51 +102,70 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import time
 
 from . import allocation
 
-GRACE_S = 20.0            # the main scheduler's chance to start a satellite (the site's backfill interval is added)
+GRACE_S = 20.0            # the main scheduler's chance to start a satellite (the site's backfill timing is added)
 BF_INTERVAL_S = 30.0      # Slurm's default bf_interval, when the site's SchedulerParameters name none
+                          # (bf_max_time defaults to bf_interval)
 SLURM_POLL_S = 60.0       # least time between repeated calls of one scheduler query (Palmetto 2: 60 s)
 IDLE_CACHE_S = SLURM_POLL_S   # the node scan is not repeated more often than this
 BACKOFF_S = 300.0         # after a satellite failed to start, nothing is offered for this long
 SSH_TIMEOUT_S = 15
+SSH_CHECK_S = SSH_TIMEOUT_S + 5.0   # the longest the first satellite's ssh check takes (connect plus command)
 HOLD_MISSES = 3           # a satellite lets go after this many empty answers in a row about its parent (a minute apart)
 
 
 run_cmd = allocation.run_cmd     # stdout of a scheduler command, '' on any failure
 
 
+def run_capture(args, timeout=30):
+    """(stdout, '') of a command that succeeded, else ('', its message): why sbatch or ssh refused."""
+    try:
+        # a site banner or an rc file may write bytes that are not UTF-8
+        r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "", str(e)
+    if r.returncode == 0:
+        return r.stdout, ""
+    return "", " ".join((r.stderr or r.stdout or "").split()) or f"exit status {r.returncode}"
+
+
 def scheduler_grace_s(config):
-    """Seconds a satellite may take to start: GRACE_S plus one backfill interval of the site.
+    """Seconds a satellite may take to start: GRACE_S plus the time a backfill cycle takes to come round.
 
     In a busy partition the main scheduler stops at the first pending job it
     cannot start, so a low-priority satellite usually starts in a backfill
-    cycle, which runs every bf_interval seconds (`scontrol show config`,
-    SchedulerParameters; Slurm's default 30 s). Without the backfill
-    scheduler only GRACE_S is allowed.
+    cycle. A cycle begins bf_interval seconds after the previous one ended and
+    may run bf_max_time seconds (`scontrol show config`, SchedulerParameters;
+    Slurm's defaults 30 s and bf_interval), and a job submitted while one runs
+    waits for the next: up to bf_max_time + bf_interval before a cycle
+    considers it. Without the backfill scheduler only GRACE_S is allowed.
     """
     text = config or ""
     kind = re.search(r"^SchedulerType\s*=\s*(\S+)", text, re.M)
     if kind and "backfill" not in kind.group(1):
         return GRACE_S
     m = re.search(r"\bbf_interval=(\d+)", text)
-    return GRACE_S + (float(m.group(1)) if m else BF_INTERVAL_S)
+    interval = float(m.group(1)) if m else BF_INTERVAL_S
+    m = re.search(r"\bbf_max_time=(\d+)", text)
+    return GRACE_S + interval + (float(m.group(1)) if m else interval)
 
 
 def acquisition_bound_s(ssh_checked=False, grace_s=None):
     """Longest a satellite acquisition can block the manager, from the pool's declared limits.
 
     A satellite not running within the grace period (scheduler_grace_s;
-    GRACE_S plus Slurm's default backfill interval when unknown) is
-    cancelled, and the first one is also checked with an ssh of at most
-    SSH_TIMEOUT_S (+5 s for the command itself). The manager passes this
-    bound to the controller as the acquisition time of a boundary onto new
-    nodes until an acquisition was measured.
+    GRACE_S plus Slurm's default backfill timing, twice bf_interval, when
+    unknown) is cancelled, and the first one is also checked with an ssh of
+    at most SSH_TIMEOUT_S (+5 s for the command itself). The manager passes
+    this bound to the controller as the acquisition time of a boundary onto
+    new nodes until an acquisition was measured.
     """
-    grace = GRACE_S + BF_INTERVAL_S if grace_s is None else grace_s
-    return grace + (0.0 if ssh_checked else SSH_TIMEOUT_S + 5.0)
+    grace = GRACE_S + 2 * BF_INTERVAL_S if grace_s is None else grace_s
+    return grace + (0.0 if ssh_checked else SSH_CHECK_S)
 
 
 def expand_hostlist(text, runner=run_cmd):
@@ -209,22 +245,23 @@ def node_offer(fields, partition, cpus_per_task, fabric=None):
     "spare": the idle cores of a partly used node whose GPUs, if any, are all
     in use, less the cores the site keeps for GPU jobs
     (RestrictedCoresPerGPU). The node must be in the job's partition, in
-    state IDLE or MIXED without flags, and carry `fabric` among its active
-    features when one is given.
+    state IDLE or MIXED without flags, and carry every feature of `fabric`
+    (a list) among its active features when one is given.
     """
     if partition and partition not in fields.get("Partitions", "").split(","):
         return None
     state = fields.get("State", "")
     if state not in OFFERED_STATES:
         return None
-    if fabric and fabric not in fields.get("ActiveFeatures", "").split(","):
+    if fabric and not set(fabric) <= set(fields.get("ActiveFeatures", "").split(",")):
         return None
     threads = max(1, _int(fields.get("ThreadsPerCore"), 1))
     cpus = _int(fields.get("CPUEfctv")) or _int(fields.get("CPUTot"))
     alloc = _int(fields.get("CPUAlloc"))
     gpus = gpu_count(fields.get("CfgTRES"), fields.get("Gres"))
     used_gpus = gpu_count(fields.get("AllocTRES"), fields.get("GresUsed"))
-    free_mb = _int(fields.get("RealMemory")) - _int(fields.get("AllocMem"))
+    # what Slurm can still schedule: the memory the site keeps for the system is not
+    free_mb = _int(fields.get("RealMemory")) - _int(fields.get("MemSpecLimit")) - _int(fields.get("AllocMem"))
     per_task = max(1, cpus_per_task)
     if state == "IDLE" and alloc == 0:
         if gpus:
@@ -284,17 +321,23 @@ def hostfile_lines(hosts, flavor):
 
 
 class SlurmPool:
-    def __init__(self, env=None, runner=run_cmd, clock=time.time, sleep=time.sleep, say=print, run_dir=None):
+    def __init__(self, env=None, runner=run_cmd, clock=time.time, sleep=time.sleep, say=print, run_dir=None,
+                 capture=None):
         """run_dir: a directory every node sees, where satellites announce their start (the run directory);
-        without one the pool learns of a start from one squeue at the end of the grace period."""
+        without one the pool learns of a start from one squeue at the end of the grace period. capture:
+        (stdout, message) of a command, for sbatch and the ssh check (default run_capture; with a test's
+        runner, its output and no message)."""
         self.env = dict(os.environ if env is None else env)
         self.run_dir = os.path.abspath(str(run_dir)) if run_dir else None
         self.runner, self.clock, self.sleep, self.say = runner, clock, sleep, say
+        # sbatch and ssh through a call that keeps their message, so a refusal is logged with its reason
+        self.capture = capture or (run_capture if runner is run_cmd else
+                                   lambda args, timeout=30: (runner(args, timeout=timeout), ""))
         self.job = self.env.get("SLURM_JOB_ID")
         self.partition = self.env.get("SLURM_JOB_PARTITION")
         self.account = self.env.get("SLURM_JOB_ACCOUNT")
         self.cpus_per_task = int(self.env.get("SLURM_CPUS_PER_TASK") or 1)
-        self.mem_per_cpu = base_mem_per_cpu(self.env)     # MB a spare-core satellite asks for per CPU
+        self.mem_per_cpu = base_mem_per_cpu(self.env)     # MB per CPU every satellite asks for; caps offers
         per_node = allocation.slurm_slots(self.env) if self.job else []
         names = expand_hostlist(self.env.get("SLURM_JOB_NODELIST"), runner) if self.job else []
         self.base = list(zip(names, per_node)) if len(names) == len(per_node) else []
@@ -305,11 +348,13 @@ class SlurmPool:
         self._scan = (None, ([], []))
         self.backoff_until = 0.0
         self.last_acquire = None  # when the last acquisition began (its sbatch)
+        self.last_acquisition = {}   # the latest acquisition's wait, start latencies and ssh check (grow record)
         self.job_end = None       # the manager's allocation.JobEnd, for the satellites' time limit
         self.flavor = mpi_flavor(runner) if self.active else None
         self.grace_s = scheduler_grace_s(runner(["scontrol", "show", "config"])) if self.active else GRACE_S
-        # the base job's fabric: the feature of its matching-OR constraint its first node carries,
-        # read from the first node scan; satellites keep to it (None: no such constraint)
+        # the base job's fabrics: the features of its matching-OR constraint all its nodes carry, in the
+        # constraint's order, read from the first node scan; satellites must carry every one (None: no
+        # such constraint)
         self.fabrics = job_fabrics(runner(["scontrol", "show", "job", self.job])) if self.active else []
         self.fabric = None
 
@@ -327,9 +372,9 @@ class SlurmPool:
 
         One `scontrol -o show node`, repeated at most every IDLE_CACHE_S; the
         hosts the pool holds or never offers are filtered out on every read,
-        so an acquisition or a blacklisting needs no new scan. A spare-core
-        offer is capped by the node's free memory at the base job's memory
-        per CPU.
+        so an acquisition or a blacklisting needs no new scan. An offer is
+        capped by the node's free memory at the base job's memory per CPU (a
+        slot holds every thread of its core).
         """
         if not self.active or self.clock() < self.backoff_until:
             return [], []
@@ -337,19 +382,22 @@ class SlurmPool:
         if stamp is None or self.clock() - stamp >= IDLE_CACHE_S:
             nodes = parse_nodes(self.runner(["scontrol", "-o", "show", "node"]))
             if self.fabrics and self.fabric is None:
-                first = next((n for n in nodes if n["NodeName"] == self.base[0][0]), {})
-                active = first.get("ActiveFeatures", "").split(",")
-                self.fabric = next((f for f in self.fabrics if f in active), None)
+                base = {h for h, _ in self.base}
+                carried = [set(n.get("ActiveFeatures", "").split(",")) for n in nodes if n["NodeName"] in base]
+                common = set.intersection(*carried) if carried else set()
+                self.fabric = [f for f in self.fabrics if f in common] or None
                 if self.fabric:
-                    self.say(f"elastic: satellites keep to the base job's fabric, feature {self.fabric}")
+                    self.say(f"elastic: satellites keep to the base job's fabrics, every one of "
+                             f"{', '.join(self.fabric)} (the job's interconnect features its nodes carry)")
             seen, whole, spare = set(), [], []
             for fields in nodes:
                 offer = node_offer(fields, self.partition, self.cpus_per_task, self.fabric)
                 if not offer or offer["name"] in seen:
                     continue
                 seen.add(offer["name"])
-                if offer["kind"] == "spare" and self.mem_per_cpu and offer["free_mb"] is not None:
-                    offer["slots"] = min(offer["slots"], offer["free_mb"] // (self.mem_per_cpu * self.cpus_per_task))
+                if self.mem_per_cpu and offer["free_mb"] is not None:
+                    per_slot = self.mem_per_cpu * self.cpus_per_task * offer["threads"]
+                    offer["slots"] = min(offer["slots"], offer["free_mb"] // per_slot)
                     if offer["slots"] <= 0:
                         continue
                 (whole if offer["kind"] == "whole" else spare).append(offer)
@@ -404,14 +452,26 @@ class SlurmPool:
                 f'echo "$SLURM_JOB_NODELIST $SLURM_TASKS_PER_NODE $SLURM_JOB_CPUS_PER_NODE" > "$f.tmp" '
                 f'&& mv "$f.tmp" "$f.nodes"; ' + hold)
 
-    def wait_for_starts(self, jobs, started):
-        """{job: (state, nodes, tasks per node or '', CPUs per node or '', pending reason)} by the end of the grace period.
+    def wait_for_starts(self, jobs, started, wait_s=None, stop=None):
+        """{job: (state, nodes, tasks per node or '', CPUs per node or '', pending reason, start s or None)}.
 
-        The start files, polled once a second, else one squeue for the jobs
-        without one, which gives no tasks per node.
+        Waits until the end of the grace period, or of wait_s when that is
+        longer, or until stop() returns True. The start files are polled once
+        a second, the run directory listed first (on a network filesystem the
+        listing revalidates a cached lookup of a name that did not exist yet);
+        one squeue then reports the jobs without one, which gives no tasks per
+        node. The start time is the seconds from `started` to the file, None
+        when squeue reported it.
         """
+        limit = max(self.grace_s, wait_s or 0.0)
+        stopped = stop or (lambda: False)
         found = {}
-        while self.run_dir and len(found) < len(jobs) and self.clock() - started < self.grace_s:
+        while (self.run_dir and len(found) < len(jobs) and self.clock() - started < limit
+               and not stopped()):
+            try:
+                os.listdir(self.run_dir)
+            except OSError:
+                pass
             for job in jobs:
                 if job in found:
                     continue
@@ -422,24 +482,42 @@ class SlurmPool:
                     text = []
                 if text:
                     found[job] = ("RUNNING", text[0], text[1] if len(text) > 1 else "",
-                                  text[2] if len(text) > 2 else "", "")
+                                  text[2] if len(text) > 2 else "", "", self.clock() - started)
             if len(found) < len(jobs):
                 self.sleep(1.0)
         missing = [job for job in jobs if job not in found]
         if missing:
-            left = self.grace_s - (self.clock() - started)
-            if left > 0:
-                self.sleep(left)
-            out = self.runner(["squeue", "-h", "-j", ",".join(missing), "-o", "%i %T %N %r"])
+            while not stopped() and self.clock() - started < limit:
+                self.sleep(min(1.0, limit - (self.clock() - started)))
+            # '|' between the fields: a pending job's node list is empty, and a reason may hold spaces
+            out = self.runner(["squeue", "-h", "-j", ",".join(missing), "-o", "%i|%T|%N|%r"])
             seen = {}
             for line in out.splitlines():
-                parts = line.split()
-                if parts:
-                    seen[parts[0]] = (parts + ["", "", ""])[1:4]
+                parts = [part.strip() for part in line.split("|", 3)]
+                if parts[0]:
+                    seen[parts[0]] = tuple((parts + ["", "", ""])[1:4])
             for job in missing:
                 state, nodes, reason = seen.get(job, ("", "", ""))
-                found[job] = (state, nodes if state == "RUNNING" else "", "", "", reason)
+                found[job] = (state, nodes if state == "RUNNING" else "", "", "", reason, None)
         return found
+
+    def allocated_hosts(self, job, chosen):
+        """[(host, slots)] of a running satellite from the CPUs Slurm allocated on each node; None if unread.
+
+        `scontrol show job -d` lists them per group of nodes with the same
+        allocation ('Nodes=c[01-02] CPU_IDs=0-31 Mem=...'); a node's slots are
+        its CPUs over its threads per core and the CPUs per task.
+        """
+        text = self.runner(["scontrol", "show", "job", "-d", job])
+        threads = {o["name"]: o["threads"] for o in chosen}
+        hosts = []
+        for nodes, cpus in re.findall(r"(?<![\w-])Nodes=(\S+)\s+CPU_IDs=(\S+)", text):
+            count = cpu_list_count(cpus)
+            for host in expand_hostlist(nodes, self.runner):
+                slots = count // threads.get(host, 1) // self.cpus_per_task
+                if slots > 0:
+                    hosts.append((host, slots))
+        return hosts or None
 
     def cancel(self, job):
         """scancel a satellite and drop its start file."""
@@ -469,10 +547,12 @@ class SlurmPool:
                     break
                 chosen.append(offer)
                 total += offer["slots"]
-            # every slot and all memory of each node: no other job can use its cores
-            # (no --exclusive, which sites may refuse)
+            # every slot of each node: no other job can start on its cores (sites refuse --exclusive,
+            # Palmetto 2 refuses --mem=0); memory at the base job's rate per CPU, as for spare cores
             opts = [f"--nodes={len(chosen)}", "--nodelist=" + ",".join(o["name"] for o in chosen),
-                    f"--ntasks={total}", "--mem=0"]
+                    f"--ntasks={total}"]
+            if self.mem_per_cpu:
+                opts.append(f"--mem-per-cpu={self.mem_per_cpu}")
             if any(o["threads"] > 1 for o in chosen):
                 opts.append("--hint=nomultithread")
             plans.append(("whole", opts, chosen, total))
@@ -515,27 +595,42 @@ class SlurmPool:
             return list(zip(names, task_counts))
         return None
 
-    def acquire(self, slots):
-        """Try to add at least `slots` slots now, whole idle nodes first, then spare cores; returns the slots gained."""
+    def acquire(self, slots, wait_s=None, stop=None):
+        """Try to add at least `slots` slots now, whole idle nodes first, then spare cores; returns the slots gained.
+
+        A satellite may take the grace period to start, or wait_s when that is
+        longer (a scheduled count's time until its boundary); stop() returning
+        True ends the wait early (the segment's mpirun exited), after which
+        one squeue still decides. last_acquisition then holds the wait
+        allowed, each satellite's start in seconds after sbatch, and the ssh
+        check's time and the remote locked-memory limit, or its error.
+        """
+        self.last_acquisition = {}
         if not self.active or slots <= 0:
             return 0
         if self.last_acquire is not None and self.clock() - self.last_acquire < SLURM_POLL_S:
             self.say(f"grow: the last acquisition began {self.clock() - self.last_acquire:.0f} s ago; "
                      f"the next waits until {SLURM_POLL_S:.0f} s have passed (scheduler calls at most once a minute)")
             return 0
-        stamp = self._scan[0]
-        if stamp is not None and self.clock() - stamp > self.grace_s:
-            self._scan = (None, self._scan[1])     # offers older than a start may take are stale: scan again
         plans = self.plan(slots)
         if not plans:
+            if self.clock() < self.backoff_until:
+                self.say(f"grow: no acquisition for {slots} slots: backing off {self.backoff_until - self.clock():.0f} s "
+                         f"more after a satellite that did not start")
+            else:
+                self.say(f"grow: no offer for {slots} slots now: no whole idle node and no spare cores in partition "
+                         f"{self.partition}" + (f" carrying {' and '.join(self.fabric)}" if self.fabric else "")
+                         + " (node scan at most a minute old)")
             return 0
+        limit = max(self.grace_s, wait_s or 0.0)
+        self.last_acquisition = dict(wait_s=round(limit, 1), starts={})
         common = [f"--cpus-per-task={self.cpus_per_task}", "--output=/dev/null", "--no-requeue"]
         if self.partition:
             common.append(f"--partition={self.partition}")
         if self.account:
             common.append(f"--account={self.account}")
         if self.fabric:
-            common.append(f"--constraint={self.fabric}")
+            common.append("--constraint=" + "&".join(self.fabric))
         left = self.remaining_time()
         if left:
             common.append(f"--time={left}")
@@ -545,51 +640,76 @@ class SlurmPool:
         for kind, opts, chosen, asked in plans:
             args = (["sbatch", "--parsable", f"--job-name=mscouple-{self.job}"] + opts + common
                     + ["--wrap=" + self.satellite_script()])
-            job = self.runner(args).strip().split(";")[0]
+            out, why = self.capture(args)
+            job = out.strip().split(";")[0]
             text = f"{asked} slots of {kind} {'idle nodes' if kind == 'whole' else 'spare cores'} on " + \
                 ",".join(o["name"] for o in chosen)
             if job:
                 submitted.append((job, kind, chosen, text))
             else:
-                self.say(f"grow: sbatch refused the satellite for {text}")
+                self.say(f"grow: sbatch refused the satellite for {text}: {why or 'no job id returned'} "
+                         f"(options {' '.join(opts + common)})")
         if not submitted:
             self.backoff_until = self.clock() + BACKOFF_S
             return 0
-        states = self.wait_for_starts([job for job, _, _, _ in submitted], started)
+        states = self.wait_for_starts([job for job, _, _, _ in submitted], started, wait_s, stop)
         gained, failed = 0, False
         for job, kind, chosen, text in submitted:
-            state, nodes, tasks, cpus, reason = states[job]
+            state, nodes, tasks, cpus, reason, start_s = states[job]
             hosts = self.hosts_of(chosen, nodes, tasks, cpus) if state == "RUNNING" and nodes else None
             if state == "RUNNING" and nodes and hosts is None and kind == "whole" and cpus == "" and tasks == "":
                 # seen by squeue, not by its file: a whole-node satellite holds every slot it asked for
                 hosts = [(o["name"], o["slots"]) for o in chosen] if \
                     sorted(expand_hostlist(nodes, self.runner)) == sorted(o["name"] for o in chosen) else None
+            if state == "RUNNING" and nodes and hosts is None:
+                # running, its start file not seen in time: the CPUs Slurm allocated on each node
+                hosts = self.allocated_hosts(job, chosen)
             if not hosts:
                 self.cancel(job)
                 failed = True
                 why = (f"{state or 'unknown'}{', ' + reason if reason else ''}" if state != "RUNNING"
-                       else "running, but its tasks per node were not announced")
-                self.say(f"grow: satellite {job} for {text} did not start within {self.grace_s:.0f} s ({why}); "
+                       else "running, but neither its start file nor scontrol gave its CPUs per node")
+                self.say(f"grow: satellite {job} for {text} did not start within {limit:.0f} s ({why}); "
                          f"cancelled")
                 continue
+            self.last_acquisition["starts"][job] = None if start_s is None else round(start_s, 1)
             if not self.ssh_checked:
                 host = hosts[0][0]
-                if not self.runner(["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT_S}",
-                                    host, "echo", "ok"], timeout=SSH_TIMEOUT_S + 5).strip():
+                t_ssh = self.clock()
+                # The remote shell runs sh, which prints the session's locked-memory limit last
+                # (an rc file may print before it). LogLevel=INFO keeps what PAM sends before it
+                # closes the connection (pam_slurm_adopt's denial), even over a user's quieter
+                # ssh_config; stderr is read only on failure.
+                out, why = self.capture(["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT_S}",
+                                         "-o", "LogLevel=INFO", host, "sh", "-c",
+                                         shlex.quote("echo ok $(ulimit -l)")], timeout=SSH_CHECK_S)
+                ssh_s = self.clock() - t_ssh
+                words = (out.strip().splitlines() or [""])[-1].split()
+                self.last_acquisition["ssh_s"] = round(ssh_s, 1)
+                if not words or words[0] != "ok":
                     for other, _, _, _ in submitted:
                         self.cancel(other)
                     self.satellites = [s for s in self.satellites if s["job"] not in {j for j, _, _, _ in submitted}]
                     self.active = False
-                    self.say(f"grow: cannot ssh to {host} in satellite {job}; mpirun could not start ranks "
-                             f"there, so growth beyond this job is disabled (the cluster needs ssh into "
-                             f"nodes of one's own jobs, e.g. pam_slurm_adopt)")
+                    message = " ".join((why or out or "no output").split())[-200:]
+                    self.last_acquisition["ssh_error"] = message
+                    self.say(f"grow: cannot ssh to {host} in satellite {job} ({message}; after {ssh_s:.1f} s); "
+                             f"mpirun could not start ranks there, so growth beyond this job is disabled (the "
+                             f"cluster needs ssh into nodes of one's own jobs, e.g. pam_slurm_adopt)")
                     return 0
                 self.ssh_checked = True
+                memlock = words[1] if len(words) > 1 else "unknown"
+                self.last_acquisition["memlock"] = memlock
+                self.say(f"grow: ssh to {host} works ({ssh_s:.1f} s); locked-memory limit there: {memlock}"
+                         + (" KB" if memlock.isdigit() else ""))
             self.satellites.append(dict(job=job, kind=kind, hosts=hosts))
             gained += sum(n for _, n in hosts)
             what = "whole idle nodes" if kind == "whole" else "spare cores of partly used nodes"
+            when = (f"started {start_s:.1f} s after sbatch" if start_s is not None
+                    else f"seen running by squeue after {limit:.0f} s")
             self.say(f"grow: satellite {job} running on {nodes} (+{sum(n for _, n in hosts)} slots, {what}: "
-                     f"{', '.join(f'{h} {n}' for h, n in hosts)}) after {self.clock() - started:.1f} s")
+                     f"{', '.join(f'{h} {n}' for h, n in hosts)}); {when} (wait allowed {limit:.0f} s); "
+                     f"ready after {self.clock() - started:.1f} s")
         if failed and not gained:
             self.backoff_until = self.clock() + BACKOFF_S
         return gained
@@ -657,8 +777,10 @@ class SlurmPool:
         hosts = self.launch_hosts(reserve)
         with open(path, "w") as f:
             f.write("\n".join(hostfile_lines(hosts, self.flavor)) + "\n")
+        # the job step's variables go (they would select Slurm's launcher), the site's PMIx settings stay
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("SLURM_", "SLURMD_", "PMI_", "PMIX_", "OMPI_MCA_plm", "OMPI_MCA_ras"))}
+               if not k.startswith(("SLURM_", "SLURMD_", "PMI_", "OMPI_MCA_plm", "OMPI_MCA_ras"))
+               and not (k.startswith("PMIX_") and not k.startswith("PMIX_MCA_"))}
         if self.flavor == "openmpi":
             opts = ["--hostfile", path]
             prefix = mpi_prefix()
@@ -667,8 +789,17 @@ class SlurmPool:
             # every remote daemon started from this node (Open MPI 4: plm_rsh, 5: PRRTE's plm_ssh)
             env["OMPI_MCA_plm_rsh_no_tree_spawn"] = "1"
             env["PRTE_MCA_plm_ssh_no_tree_spawn"] = "1"
-            for var in ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES"):
-                if var in env:
+            names = [var for var in ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "OMP_NUM_THREADS",
+                                     "CUDA_VISIBLE_DEVICES") if var in env]
+            listed = env.get("OMPI_MCA_mca_base_env_list")
+            if listed is not None:
+                # Open MPI aborts an mpirun that combines -x with this list: extend the list instead
+                delim = env.get("OMPI_MCA_mca_base_env_list_delimiter") or ";"
+                entries = [e for e in listed.split(delim) if e]
+                present = {e.split("=", 1)[0] for e in entries}
+                env["OMPI_MCA_mca_base_env_list"] = delim.join(entries + [n for n in names if n not in present])
+            else:
+                for var in names:
                     opts += ["-x", var]
         else:
             opts = ["-f", path, "-launcher", "ssh"]

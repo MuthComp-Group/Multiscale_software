@@ -118,14 +118,22 @@ the watchdog is off there before), or whose mpirun fails, is terminated and
 relaunched once per boundary from the last verified checkpoint pair. A
 relaunch is timed from its launch against the startup measured for its
 launch path and node count (a new path or node count is allowed the replay
-measured elsewhere plus the prior). The first segment at a new count that
+measured elsewhere plus the prior; before any relaunch is measured, a
+launch over satellites is allowed the first segment's time to its first
+coupled window plus the prior). The first segment at a new count that
 fails is retried at the count that ran up to the pair (stored in run.json
 for a continuation), and that count is banned in the controller when the
-failure came before its first coupled window or repeats. On a launch over
+failure came before its first coupled window or repeats, unless a host
+took the blame or the launch path is the suspect. On a launch over
 satellites whose mpirun failed, the host the failure names is blacklisted,
 or, when none is named or the manager ended a hang, the retry runs on the
-job's own nodes. A segment whose peers reached their stop (or the script's
-end) before mpirun failed or hung at teardown keeps its result. While the
+job's own nodes. Growth is turned off for the run when a launch over
+satellites fails naming no host, or stalls, before its first coupled
+window while none has reached one, and at the second launch over
+satellites that stalls before its first coupled window or fails there
+naming a host on such an unproven path (retry_segment). A segment whose
+peers reached their stop (or the script's end) before mpirun failed or
+hung at teardown keeps its result. While the
 count holds, a safety boundary every 30 to 60 minutes (the measured
 transition cost at 1% of wall time; longer for a relaunch above 36 s), at
 the count held unless the start snap or the probe rides on it, bounds what
@@ -677,6 +685,10 @@ class Progress:
 
 FAILURE_WORDS = re.compile(r"error|exit|kill|signal|lost|abort|fail|terminat|unreachable|timed? ?out|"
                            r"refused|unable", re.IGNORECASE)
+# Lines of Open MPI's daemon messages that name the node on a line of their own, without a
+# failure word: '  Remote daemon: [[x,0],1] on node c02' ([node-died]), '  target node:  c02'
+# ([no-connect]).
+DAEMON_NODE = re.compile(r"^\s*(?:Remote daemon\s*:|target node\s*:)", re.IGNORECASE)
 
 
 def failing_hosts(text, hosts):
@@ -684,12 +696,12 @@ def failing_hosts(text, hosts):
 
     mpirun names the node of a failed rank or a lost daemon (Open MPI:
     '... on node c02 exited on signal 9', 'lost communication with a remote
-    daemon ... on node c02'; Hydra: 'c02: ... terminated'). Only the log's
-    last 400 lines are read.
+    daemon', then '  Remote daemon: ... on node c02'; Hydra: 'c02: ...
+    terminated'). Only the log's last 400 lines are read.
     """
     found = []
     for line in text.splitlines()[-400:]:
-        if not FAILURE_WORDS.search(line):
+        if not FAILURE_WORDS.search(line) and not DAEMON_NODE.search(line):
             continue
         for host in hosts:
             if host not in found and re.search(rf"(?<![\w.-]){re.escape(host)}(?![\w-])", line):
@@ -1055,6 +1067,23 @@ def compare_thermo(columns, before, after):
     return state, virial
 
 
+TIME_TOLERANCE = 1.0e-8     # coupling periods; the fix's time_tolerance for a cycle's alignment
+
+
+def manifest_values_agree(key, a, b):
+    """Whether two peers' manifests agree on `key`: counts exactly, times within TIME_TOLERANCE periods.
+
+    Each peer derives its shared time and coupling period from its own
+    timestep, dt and time scale (step * dt * tscale), so equal physical times
+    can differ in the last bits: 3333 * 0.0002 * 5000 is 3333.0000000000005.
+    """
+    x, y = a.get(key), b.get(key)
+    if key not in ("shared_time", "coupling_period") or x is None or y is None:
+        return x == y
+    period = max(abs(a.get("coupling_period") or 0.0), abs(b.get("coupling_period") or 0.0)) or 1.0
+    return abs(x - y) <= TIME_TOLERANCE * period
+
+
 def thermo_rows(log_path, last=False):
     """{step: [fields]} from a LAMMPS log; the first occurrence of a step wins unless last=True.
 
@@ -1182,6 +1211,9 @@ class Manager:
         self.failure_state = None             # "invalid" for a failure a continuation would repeat
         self.retried = set()                  # boundaries (resume_from, -1 for the start) retried once
         self.startup_basis = {}               # launch key -> largest transition cost this manager measured
+        self.first_start_s = None             # launch to first coupled status of this manager's first segment
+        self.satellite_path_worked = False    # a launch over satellites reached a coupled window
+        self.path_strikes = 0                 # launches over satellites that stalled or failed on an unproven path
         self.failed_counts = {}               # count -> failures of the first segment launched at it
         self.resume_ranks = None              # the count that ran the segment whose pair is resumed from
         self.every = {}                       # peer -> coupling cadence in steps, from its statuses
@@ -2014,7 +2046,7 @@ class Manager:
 
     # -- slots -------------------------------------------------------------------------
 
-    def secure_slots(self, choice):
+    def secure_slots(self, choice, wait_s=None, stop=None):
         """Acquire slots from the pool for a pick above those held; returns the count the slots held allow.
 
         Short of the pick, the count is the best grid candidate at or below
@@ -2026,12 +2058,17 @@ class Manager:
         "measured" from these records), and as blocked_s when it granted
         none, a wait that measures no acquisition (a satellite cancelled
         after the pool's grace period would otherwise read as a measured
-        latency of that bound).
+        latency of that bound). wait_s lets a satellite take longer than the
+        pool's grace period (a scheduled count, fixed_growth); stop ends the
+        wait early (the segment's mpirun exited). Every grow record also
+        holds the pool's account of the acquisition (the wait allowed, each
+        satellite's start after sbatch, the ssh check's time and the remote
+        locked-memory limit, or its error).
         """
         held = self.held_ceiling()
         if choice > held and self.pool:
             t_asked = time.time()
-            gained = self.pool.acquire(choice - held)
+            gained = self.pool.acquire(choice - held, wait_s=wait_s, stop=stop)
             spent = time.time() - t_asked
             if gained:
                 self.acquisition_s = max(self.acquisition_s or 0.0, spent)
@@ -2039,7 +2076,8 @@ class Manager:
             timing = {"acquisition_s" if gained else "blocked_s": round(spent, 3)}
             self.record(event="grow", wanted=choice, gained_slots=gained, held_ranks=held,
                         satellites=[s["job"] for s in self.pool.satellites],
-                        satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing)
+                        satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing,
+                        **(getattr(self.pool, "last_acquisition", None) or {}))
         return choice if choice <= held else self.best_at_or_below(held)
 
     def plan_fixed_count(self, stop_at, wanted):
@@ -2066,9 +2104,14 @@ class Manager:
                  f"ceiling {held}; launched as asked")
         return wanted, None
 
-    def fixed_growth(self, stop_at, wanted):
-        """Acquire slots for a scheduled count above those held; returns the count to launch."""
-        secured = self.secure_slots(wanted)
+    def fixed_growth(self, stop_at, wanted, wait_s=None, stop=None):
+        """Acquire slots for a scheduled count above those held; returns the count to launch.
+
+        wait_s: how long a satellite may take to start, when longer than the
+        pool's grace period (the time left before the scheduled stop); stop:
+        ends the wait when it returns True (the segment's mpirun exited).
+        """
+        secured = self.secure_slots(wanted, wait_s=wait_s, stop=stop)
         if secured < wanted:
             self.say(f"schedule: {wanted} {self.cpu} ranks after cycle {stop_at}, but the slots held place "
                      f"{secured}; that boundary uses {secured}")
@@ -2249,7 +2292,7 @@ class Manager:
             checkpoints[name] = ck
         a, b = (checkpoints[n].get("manifest") or {} for n in (self.cpu, self.acc))
         for key in ("cycle", "exchanges", "coupling_period", "shared_time"):
-            if a and b and a.get(key) != b.get(key):
+            if a and b and not manifest_values_agree(key, a, b):
                 raise SystemExit(f"segment {segment}: manifests disagree on {key}: {a.get(key)} vs {b.get(key)}")
         for name in (self.cpu, self.acc):
             # the stop both fixes agreed on through the coupling (0: none), when the build records it
@@ -2721,12 +2764,17 @@ class Manager:
         the first launch onto a satellite, is allowed the replay measured on
         another key plus CHECKPOINT_PRIOR_S for its unmeasured part (ssh
         startup, cold imports on a new node), RESERVE_FACTOR times over.
-        Before any measurement a relaunch is not timed.
+        Before any relaunch is measured (a fixed schedule has no null
+        relaunch) a launch over satellites, the path most likely to stall, is
+        allowed the same with the start of this manager's first segment in
+        place of the replay; any other relaunch is then not timed.
         """
         if key in self.startup_basis:
             return max(timeout, RESERVE_FACTOR * self.startup_basis[key])
         if self.startup_basis:
             return max(timeout, RESERVE_FACTOR * (max(self.startup_basis.values()) + CHECKPOINT_PRIOR_S))
+        if self.first_start_s is not None and key is not None and key[0] == SATELLITE_PATH:
+            return max(timeout, RESERVE_FACTOR * (self.first_start_s + CHECKPOINT_PRIOR_S))
         return None
 
     @staticmethod
@@ -2752,8 +2800,9 @@ class Manager:
           controller when the failure came before the segment's first
           coupled window (a decomposition, memory or launch fault) or is that
           count's second (ban_count), unless a host took the blame or the
-          manager ended a hang of a launch over satellites (the launch path
-          is then the suspect).
+          launch path is the suspect: the manager ended a hang of a launch
+          over satellites, or such a launch failed before its first coupled
+          window, naming no host, while none had reached one (below).
         - Otherwise the same count.
 
         On a launch over satellites whose mpirun failed, the satellite hosts
@@ -2761,7 +2810,16 @@ class Manager:
         manager itself terminated the segment as hung (mpirun then names the
         nodes of the ranks the manager's signal ended), every satellite is
         released without blame and the retry runs on the job's own nodes.
-        The count is then lowered to the best candidate the slots held place.
+        The launch path itself (remote daemons, their libraries, the network
+        between the nodes) is the suspect, and growth is disabled for the
+        run with nothing banned, so the same broken path is not tried at
+        every decision, when such a launch failed before its first coupled
+        window naming no host while no launch over satellites had reached
+        one in the run, or at the second strike: a launch over satellites
+        that stalled before its first coupled window, or failed there naming
+        a host while none had reached one (the first such host is only
+        blacklisted). The count is then lowered to the best candidate the
+        slots held place.
         A failure after SIGTERM or SIGUSR1, or one too close to the job's end
         for a relaunch (no_room_for_relaunch), is not retried. The controller
         is told of a retry (forget_segment), so it matches no window of the
@@ -2782,6 +2840,7 @@ class Manager:
         self.retried.add(key)
         failed = self.ranks[self.cpu]
         dropped, notes, blamed, named = [], [], False, []
+        unproven = not coupled and not self.satellite_path_worked
         if launch_opts and self.pool:
             hosts = self.pool.satellite_hosts()
             if not hung:
@@ -2790,6 +2849,8 @@ class Manager:
                 except OSError:
                     text = ""
                 named = failing_hosts(text, hosts)
+            if (hung and not coupled) or (named and unproven):
+                self.path_strikes += 1
             if named:
                 for host in named:
                     self.pool.blacklist(host)
@@ -2804,6 +2865,15 @@ class Manager:
                 dropped = hosts
                 notes.append("terminated as hung, so no host is blamed; the retry runs on the job's own nodes"
                              if hung else "the log names no host; the retry runs on the job's own nodes")
+            if (unproven and not named) or self.path_strikes >= 2:
+                self.pool.release(keep=0)
+                dropped = hosts
+                self.pool.active = False
+                notes.append(("no launch over satellites has reached a coupled window in this run"
+                              if unproven and not named else
+                              f"{self.path_strikes} launches over satellites stalled or failed before their first "
+                              f"coupled window") + ", so the launch path is the suspect and growth beyond this "
+                             "job is disabled")
         count = failed
         previous = self.resume_ranks
         if resume_from is not None and previous is not None and previous != failed:
@@ -2811,8 +2881,9 @@ class Manager:
             self.failed_counts[failed] = self.failed_counts.get(failed, 0) + 1
             notes.append(f"the first segment at {failed} ranks failed; back to the {previous} that ran up to "
                          f"seg{resume_from:02d}'s pair")
-            # a hang on a launch over satellites points at the launch path, not at the count
-            path_suspect = bool(hung and launch_opts and self.pool)
+            # a hang on a launch over satellites, or a failure of a launch path that has never
+            # worked, points at the path, not at the count
+            path_suspect = bool(launch_opts and self.pool and not named and (hung or unproven))
             if not blamed and not path_suspect and (not coupled or self.failed_counts[failed] >= 2):
                 notes.append(self.ban_count(segment, failed, previous))
         if count > self.placeable() and (self.pool or self.batch):
@@ -2995,10 +3066,6 @@ class Manager:
                 proc = self.start_mpirun(cmd, env, out)
                 exited, exit_info = wait_in_thread(proc)
                 while not exited.wait(POLL_S):
-                    if pending_grow is not None:
-                        # blocking here is safe: the scheduled stop cycle is already written
-                        next_ranks[self.cpu] = self.fixed_growth(stop_at, pending_grow)
-                        pending_grow = None
                     # windows before statuses: the fix flushes a window inside the chunk's
                     # last exchange, before the driver writes its status
                     windows = self.windows(segment)
@@ -3007,6 +3074,12 @@ class Manager:
                     self.cycle_s = latest_cycle_s(self.edge_rows(segment)) or self.cycle_s
                     self.note_cadence(statuses)
                     silent = progress.update(self.window_total(), statuses, t_read)
+                    if progress.coupled:
+                        if self.first_start_s is None:
+                            # a launch over satellites' startup basis until a relaunch is measured
+                            self.first_start_s = t_read - start
+                        if launch_opts:
+                            self.satellite_path_worked = True
                     limit = self.watchdog_timeout(progress, statuses, stop_at, resume_from is not None,
                                                   launch_key=launch_key, chunked=chunked)
                     if limit is not None and silent > limit:
@@ -3015,6 +3088,19 @@ class Manager:
                                  f"terminating it")
                         self.halt(proc, exited)
                         break
+                    if pending_grow is not None and self.signal_name:
+                        pending_grow = None   # the pending stop ends the run: no relaunch needs the slots
+                    if pending_grow is not None and self.cycle_s and self.current_cycle(statuses) is not None:
+                        # Blocking here is safe: the scheduled stop cycle is already written. The
+                        # boundary cannot use the slots before its stop, so a satellite may take
+                        # until then, less a first ssh check, unless mpirun exits first; the next
+                        # poll reads afresh.
+                        left_s = (stop_at - self.current_cycle(statuses)) * self.cycle_s
+                        ssh_s = 0.0 if getattr(self.pool, "ssh_checked", False) else elastic.SSH_CHECK_S
+                        next_ranks[self.cpu] = self.fixed_growth(stop_at, pending_grow, wait_s=left_s - ssh_s,
+                                                                 stop=exited.is_set)
+                        pending_grow = None
+                        continue
                     if self.signal_name and not signal_noted:
                         signal_noted = True
                         self.say(f"{self.signal_name} received: checkpointing at the earliest safe cycle; "
@@ -3119,7 +3205,7 @@ class Manager:
                     if result["needs_slots"] > 0 or choice > self.held_ceiling():
                         # the simulation keeps running while the satellite job starts; the
                         # manager blocks here, so the stop below comes from a fresh cycle
-                        secured = self.secure_slots(choice)
+                        secured = self.secure_slots(choice, stop=exited.is_set)
                         if secured != choice:
                             reason += f"; the pool gave {secured} of {choice} ranks"
                             choice = secured
@@ -3145,6 +3231,9 @@ class Manager:
             exit_wall = exit_info.get("wall", time.time())
             statuses = self.statuses(segment)
             self.note_processors(segment, statuses)
+            # a segment the poll loop never read with a window (a short one, or one that ended
+            # while a scheduled acquisition blocked) still gives the box for snapping counts
+            self.observe_geometry(segment, statuses)
             self.note_cadence(statuses)
             failed = hung is not None or code != 0
             finished = all(st and st.get("finished") for st in statuses.values())

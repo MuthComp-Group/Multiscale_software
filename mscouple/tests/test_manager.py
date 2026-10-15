@@ -325,7 +325,7 @@ class StubPool:
     def reachable_slots(self):
         return self.held + self.idle
 
-    def acquire(self, slots):
+    def acquire(self, slots, wait_s=None, stop=None):
         self.acquired_at.append(time.time())
         time.sleep(self.delay_s)
         if self.gain:
@@ -1968,7 +1968,8 @@ class WatchdogUnitTests(unittest.TestCase):
                "ORTE has lost communication with a remote daemon.\n"
                "  Remote daemon: [[1,0],2] on node c03.cluster.org\n"
                "c01 is mentioned without trouble\n")
-        self.assertEqual(mgr.failing_hosts(log, ["c01", "c02", "c03"]), ["c02"])
+        # Open MPI's [node-died] names the lost daemon's node on a line of its own
+        self.assertEqual(mgr.failing_hosts(log, ["c01", "c02", "c03"]), ["c02", "c03"])
         self.assertEqual(mgr.failing_hosts(log + "error: c03 unreachable\n", ["c01", "c03"]), ["c03"])
         self.assertEqual(mgr.failing_hosts("c010 failed\n", ["c01"]), [])
         self.assertEqual(mgr.failing_hosts("", ["c01"]), [])

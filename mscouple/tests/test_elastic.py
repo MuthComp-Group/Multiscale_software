@@ -132,7 +132,8 @@ class FakeSlurm:
             lines = []
             for one in job.split(","):
                 state, nodes, _ = self.jobs[one]
-                lines.append(f"{one} {state} {nodes or '(null)'} {self.reason if state == 'PENDING' else 'None'}")
+                # as squeue prints '%i|%T|%N|%r': a pending job's node list is empty
+                lines.append(f"{one}|{state}|{nodes}|{self.reason if state == 'PENDING' else 'None'}")
             return "\n".join(lines) + "\n"
         if tool == "scancel":
             self.cancelled.append(args[1])
@@ -165,7 +166,7 @@ class ElasticTests(unittest.TestCase):
         self.assertEqual(pool.acquire(70), 128)
         self.assertEqual(pool.held_slots(), 136)
         args = fake.jobs["200"][2]
-        for flag in ("--nodes=2", "--nodelist=c01,c02", "--ntasks=128", "--mem=0", "--partition=work",
+        for flag in ("--nodes=2", "--nodelist=c01,c02", "--ntasks=128", "--partition=work",
                      "--account=lab", "--time=1:30:00", "--no-requeue"):
             self.assertIn(flag, args)
         self.assertNotIn("--exclusive", args)              # Palmetto 2 refuses it; every slot keeps the node
@@ -175,7 +176,7 @@ class ElasticTests(unittest.TestCase):
         # P1.1: the longest an acquisition can block is the grace period, plus the ssh check of a
         # first satellite; the manager passes it to the controller until one is measured
         pool, _ = make_pool(FakeSlurm())
-        grace = elastic.GRACE_S + elastic.BF_INTERVAL_S                  # backfill without a site bf_interval
+        grace = elastic.GRACE_S + 2 * elastic.BF_INTERVAL_S              # backfill with Slurm's defaults
         self.assertEqual(pool.grace_s, grace)
         self.assertEqual(pool.acquisition_bound_s(), grace + elastic.SSH_TIMEOUT_S + 5.0)
         self.assertEqual(elastic.acquisition_bound_s(), pool.acquisition_bound_s())
@@ -305,14 +306,15 @@ class SlurmPacingTests(unittest.TestCase):
             self.assertFalse(pathlib.Path(run_dir, "satellite.321.tmp").exists())
 
     def test_acquisitions_are_a_minute_apart(self):
-        fake = FakeSlurm()
-        pool, clock = make_pool(fake)
-        self.assertEqual(pool.acquire(10), 64)
-        before = len(fake.calls)
-        self.assertEqual(pool.acquire(10), 0)                           # too soon: no scheduler call at all
-        self.assertEqual(len(fake.calls), before)
-        clock[0] += elastic.SLURM_POLL_S
-        self.assertEqual(pool.acquire(10), 64)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeSlurm(announce_dir=tmp)                          # each satellite starts at once
+            pool, clock = make_pool(fake, run_dir=tmp)
+            self.assertEqual(pool.acquire(10), 64)
+            before = len(fake.calls)
+            self.assertEqual(pool.acquire(10), 0)                       # too soon: no scheduler call at all
+            self.assertEqual(len(fake.calls), before)
+            clock[0] += elastic.SLURM_POLL_S
+            self.assertEqual(pool.acquire(10), 64)
 
     def test_node_scan_is_cached_for_a_minute(self):
         fake = FakeSlurm(mixed={"c10": 20})
@@ -337,7 +339,7 @@ class SpareCoreTests(unittest.TestCase):
         self.assertEqual(pool.reachable_slots(), 8 + 64 + 40)
         self.assertEqual(pool.acquire(30), 64)
         args = fake.jobs["200"][2]
-        for flag in ("--nodes=1", "--nodelist=c01", "--ntasks=64", "--mem=0"):
+        for flag in ("--nodes=1", "--nodelist=c01", "--ntasks=64"):
             self.assertIn(flag, args)
         self.assertEqual(len(fake.jobs), 1)                                    # no spare-core satellite
         self.assertEqual(pool.satellites[0]["kind"], "whole")
@@ -379,16 +381,16 @@ class SpareCoreTests(unittest.TestCase):
         pool, _ = make_pool(fake)
         self.assertEqual(pool.fabrics, ["ib_fdr", "ib_hdr", "eth25"])
         self.assertEqual(pool.idle_nodes(), [("c06", 64)])
-        self.assertEqual(pool.fabric, "ib_hdr")
+        self.assertEqual(pool.fabric, ["ib_hdr"])
         self.assertEqual(elastic.job_fabrics("JobId=7 Features=(null)"), [])
 
     def test_grace_period_adds_the_sites_backfill_interval(self):
         self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/backfill\n"
-                                                   "SchedulerParameters = bf_interval=90,bf_continue\n"), 110.0)
-        self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/backfill\n"), 50.0)
+                                                   "SchedulerParameters = bf_interval=90,bf_continue\n"), 200.0)
+        self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/backfill\n"), 80.0)
         self.assertEqual(elastic.scheduler_grace_s("SchedulerType = sched/builtin\n"), elastic.GRACE_S)
         pool, _ = make_pool(FakeSlurm(config="SchedulerType = sched/backfill\nSchedulerParameters = bf_interval=60\n"))
-        self.assertEqual(pool.grace_s, 80.0)
+        self.assertEqual(pool.grace_s, 140.0)
 
     def test_pending_reason_is_logged(self):
         said = []
@@ -542,7 +544,7 @@ class StubPool:
     def reachable_slots(self):
         return self.held + self.idle
 
-    def acquire(self, slots):
+    def acquire(self, slots, wait_s=None, stop=None):
         self.held += self.gain
         self.satellites.append(dict(job="s", hosts=[("c01", self.gain)]))
         return self.gain

@@ -140,7 +140,8 @@ malleability, but starts on its own: the controller may aim above the slots
 the job holds, up to those plus what the job's partition offers now
 (`scontrol -o show node`, read at most once a minute):
 
-- whole idle nodes without GPUs, every core of each;
+- whole idle nodes without GPUs, every core of each (fewer when the node's
+  free memory holds fewer at your job's memory per CPU);
 - spare cores of partly used nodes. A node with a free GPU is never used,
   idle or partly used, so CPU ranks do not strand a GPU another job could
   use; cores a site keeps for GPU jobs (`RestrictedCoresPerGPU`) are not
@@ -149,9 +150,12 @@ the job holds, up to those plus what the job's partition offers now
 Nodes in any other state, or with a flag such as drained, planned for a
 pending job, reserved or powered down, are not offered. When the site gives
 every job a constraint over its network fabrics (`Features=[a|b|...]`, as
-Palmetto 2 does for its interconnects), only nodes on the job's own fabric are
-offered. A slot is a physical core (with hyperthreading, one per core). With
-each decision the manager tells the controller the node count and launch path
+Palmetto 2 does for its interconnects), only nodes that carry every one of
+those fabrics your job's nodes carry are offered (on Palmetto 2's A100
+nodes, interconnect_hdr and interconnect_25ge). A slot is a physical
+core (with hyperthreading, one per core), and a node offers no more slots
+than its free memory holds at your job's memory per CPU. With each decision
+the manager tells the controller the node count and launch path
 a move onto new nodes would take, which no boundary may have measured yet, and
 how long a satellite takes to start (the slowest start measured in the run,
 else the time the pool allows: its grace period plus 20 s for a first ssh
@@ -161,24 +165,28 @@ check). When its pick needs more slots than the job holds:
   ("satellites"), each naming its nodes (`--nodelist`), in the same
   partition and account, with the parent's remaining time limit, not
   requeued:
-  - whole idle nodes first, those with the most cores first: every slot and
-    all memory of each node, which keeps other jobs off their cores without
-    `--exclusive` (some sites refuse that flag);
+  - whole idle nodes first, those with the most cores first: every slot
+    each node offers, which keeps other jobs off those cores (sites refuse
+    `--exclusive`, and Palmetto 2 refuses `--mem=0`), at your job's memory
+    per CPU;
   - the rest from spare cores: the slots still needed, from the nodes with
     the most spare cores (the fewest nodes), at your job's memory per CPU;
     Slurm decides how many tasks each node gets.
 
-  A satellite may only start promptly: within the grace period, 20 s plus
-  one backfill interval of the site (`scontrol show config`; Slurm's default
-  30 s), since in a busy partition a job like it usually starts in a
-  backfill cycle. Once running it writes its node list and tasks and CPUs
-  per node to a file in the run directory, and the manager waits for that
-  file. If no file has appeared by the end of the grace period, one `squeue`
-  decides for whole nodes (a shared filesystem may show the file late); a
-  spare-core satellite, whose tasks per node only the file gives, is then
-  cancelled. A satellite that is not running is cancelled with its pending
-  reason in the log, the run carries on at the slots it already holds, and
-  nothing is offered again for 5 minutes. Scheduler queries that repeat are
+  A satellite may only start promptly: within the grace period. In a busy
+  partition a job like it starts in a backfill cycle, which begins
+  `bf_interval` seconds after the previous one ended and may run
+  `bf_max_time` seconds, so the grace period is 20 s plus both of the
+  site's values (`scontrol show config`; 80 s with Slurm's defaults). If
+  sbatch refuses a satellite, Slurm's message and the options are logged.
+  Once running a satellite writes its node list and tasks and CPUs per node
+  to a file in the run directory, and the manager waits for that file. If
+  no file has appeared by the end of the grace period (a shared filesystem
+  may show it late), one `squeue` decides, and the CPUs Slurm allocated on
+  each node (`scontrol show job -d`) give a running satellite's slots. A
+  satellite that is not running is cancelled with its pending reason in the
+  log, the run carries on at the slots it already holds, and nothing is
+  offered again for 5 minutes. Scheduler queries that repeat are
   at least a minute apart, as
   sites ask of Slurm commands in a loop: the node list is reused for a
   minute, acquisitions start at least a minute apart, and a satellite checks
@@ -195,8 +203,20 @@ check). When its pick needs more slots than the job holds:
   installation, so the remote daemons start without your modules, and it
   starts every remote daemon itself (no tree spawn). The cluster must allow
   ssh into nodes of your own jobs (`pam_slurm_adopt`). The first satellite is
-  checked with a non-interactive ssh; if that fails, it is cancelled and
-  growth is turned off for the run.
+  checked with a non-interactive ssh, which also logs the locked-memory
+  limit there (it decides whether MPI may use InfiniBand); if the check
+  fails, ssh's message is logged, the satellite is cancelled and growth is
+  turned off for the run. Growth is also turned off when a launch over
+  satellites stalls, or fails without its log naming a host, before the
+  peers' first coupled window while no launch over satellites has reached
+  one yet, and at the second launch over satellites that stalls before its
+  first coupled window or fails there naming a host on such an unproven
+  path (the first named host is only dropped): the launch path is then the
+  suspect, not the count or the node. Until a relaunch has been measured, a
+  launch over satellites may take three times the sum of one minute and the
+  first segment's time to its first coupled window (setup and any uncoupled
+  equilibration included) before the manager ends it as hung and retries on
+  the job's own nodes.
 - **Release:** when the controller gives ranks back, satellites no longer
   needed are cancelled at the boundary and their resources return to the
   cluster. All satellites are cancelled when the run ends, and a satellite
@@ -305,8 +325,11 @@ Nothing here needs a setting or a change to your job script.
   equilibration is not timed. A relaunch's setup is timed at three times
   the slowest relaunch measured in this job over the same launch path and
   node count; the first launch over a new path or onto new nodes (the first
-  satellite) is allowed three times the replay measured elsewhere plus one
-  minute. A command other than `run` that computes longer than the
+  satellite) is allowed three times the sum of the replay measured
+  elsewhere and one minute. Until a relaunch has been measured, a launch
+  over satellites is allowed three times the sum of one minute and the
+  first segment's time to its first coupled window; other relaunches are
+  then not timed. A command other than `run` that computes longer than the
   allowance after the coupled phase of a later segment (a long `minimize`)
   is taken as a hang.
 - **Retry:** a hung segment is terminated, and a segment whose `mpirun`
@@ -316,8 +339,11 @@ Nothing here needs a setting or a change to your job script.
   that ran up to that checkpoint, and a continuation of the run does too.
   The new count is banned for the rest of the run when it failed before its
   first coupling exchange (a decomposition, memory or launch fault) or fails
-  a second time, unless a satellite host took the blame or the hung launch
-  spanned satellites (the launch, not the count, is then the suspect). When the failed launch spanned satellite nodes, the host
+  a second time, unless a satellite host took the blame, the hung launch
+  spanned satellites, or a launch over satellites failed before its first
+  coupled window without naming a host while none had reached one (the
+  launch, not the count, is then the suspect; growth may also be turned
+  off, see Launch). When the failed launch spanned satellite nodes, the host
   `mpirun` names in its error message is dropped for the rest of the run; if
   it names none, or if mscouple terminated a hung segment (the messages
   `mpirun` writes then name the nodes of the ranks mscouple's own signal
@@ -461,7 +487,9 @@ the first `-np`:
 - `--ranks-at C=N,...` sets the malleable peer's count after boundary C,
   which must be one of the boundaries.
   A count above the slots held is acquired from the pool (idle nodes, then spare cores) while the
-  segment before C runs. If the grant is short, that boundary uses the slots
+  segment before C runs, once its first window has given the cycle time: a
+  satellite may take until shortly before the stop at C to start, not only
+  the grace period. If the grant is short, that boundary uses the slots
   held, and the change is logged. A batch allocation without a pool is never
   launched with more ranks than it holds. A count that is not grid-good is
   moved to the best candidate below it, with a log line; outside a batch
