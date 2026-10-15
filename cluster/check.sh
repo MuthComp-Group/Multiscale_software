@@ -54,6 +54,11 @@ gpu_opts=(-k on g 1 t 1 -sf kk -pk kokkos newton on neigh half)
 mpi_opts=(--bind-to core --map-by slot)
 log "check directory ${check_dir}; steps: ${steps}"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
+# job_build.slurm compiles on a node without a GPU, so the GPU build is test-run here
+# first: a driver or architecture mismatch shows before any coupled run
+if [[ "${arch}" != none ]]; then
+    bash cluster/check_build.sh "$(dirname "${gpu_lmp}")" -k on g 1 t 1 -sf kk 2>&1 | tee -a "${check_dir}/check.log"
+fi
 
 # --- env: versions and code provenance --------------------------------------
 if want env; then

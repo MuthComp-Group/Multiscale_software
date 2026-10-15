@@ -10,7 +10,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 |---|---|
 | `env.sh` | Modules (`MSC_MODULES`), the venv (`MSC_VENV`) and the modules its Python may come from (`MSC_PYTHON_MODULES`); every job sources it. |
 | `setup_venv.sh` | Makes the venv from a Python >= 3.8 it finds (Palmetto 2: the miniforge3 module's), with mpi4py built against the module MPI; `job_build.slurm` runs it when the venv is missing. |
-| `job_build.slurm` | `remake_cluster.sh` on an A100 node: `lammps/build` and `lammps/build_kk_ampere80`, each checked by `check_build.sh`. |
+| `job_build.slurm` | `remake_cluster.sh` on any node, no GPU: `lammps/build` and `lammps/build_kk_ampere80` (`KOKKOS_ARCH=AMPERE80`); the CPU build is checked by `check_build.sh`, the GPU build by the check job on its A100. |
 | `check_build.sh` | Opens one build the way mscouple does: shared libraries, styles, the fix's collective stop, GPU start-up. |
 | `job_check.slurm` | `check.sh` on every core of one A100 node (64 slots; Palmetto 2 refuses `--exclusive`). |
 | `check.sh`, `check_report.py` | The Gate A steps and their PASS/FAIL report, `results/check_<job id>/report.txt`. |
@@ -122,8 +122,10 @@ elsewhere, give both jobs the same `MSC_VENV=<path>` in `--export`.
 
 ## 4. Read the result
 
-A good build ends `build-<B>.out` with two `check_build.sh` blocks
-(`== lammps/build`, `== lammps/build_kk_ampere80`) followed by `done.`.
+A good build ends `build-<B>.out` with the `check_build.sh` block of the CPU
+build (`== lammps/build`) followed by `done.`. The GPU build is test-run at the
+start of the check job, on its A100: `check-<C>.out` opens with the block
+`== .../lammps/build_kk_ampere80`.
 
 `cluster/results/check_<C>/report.txt` has one PASS, FAIL, WARN or SKIP line
 per check. A pass on a 64-core A100 node has no FAIL and no SKIP, and its notes

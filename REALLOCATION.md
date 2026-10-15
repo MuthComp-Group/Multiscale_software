@@ -115,9 +115,12 @@ and 6666; results in `cluster/results/e1_17316682/`.
   cuda/12.3.0 openmpi/5.0.1 by default; `elastic.mpi_prefix` takes the
   prefix of the prted on PATH when none lies next to mpirun (an external
   PRRTE), so the remote prted needs no module; E1 asks for `--display bind`
-  under Open MPI 5; the provenance records `prte_info`'s launchers. Next: move
-  the 4.1.6 builds and venv aside, rebuild and re-run the Gate A checks on
-  5.0.1, then E1's grow run alone (`E1_RUNS=grow`). E0 and E1's fixed run
+  under Open MPI 5; the provenance records `prte_info`'s launchers. The build
+  job asks for no GPU (owner: a GPU request only lengthens the wait; it
+  names `KOKKOS_ARCH=AMPERE80` and compiles on 32 cores with 128 GB), and the
+  check job test-runs the GPU build first on its A100. Next: move the 4.1.6
+  builds and venv aside, rebuild and re-run the Gate A checks on 5.0.1, then
+  E1's grow run alone (`E1_RUNS=grow`). E0 and E1's fixed run
   used 4.1.6, so a baseline for E3 is rerun on 5.0.1.
 
 ## Status 2026-10-14
