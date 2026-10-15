@@ -98,6 +98,7 @@ lib_provenance() {
         # locked-memory limit InfiniBand needs, and the site's MPI settings in the environment
         echo "transports:"
         ompi_info 2>/dev/null | grep -E 'MCA (pml|btl|mtl|plm|ras):' | sed 's/^ */  /'
+        prte_info 2>/dev/null | grep -E 'MCA (plm|ras):' | sed 's/^ */  /'     # Open MPI 5's launchers
         ucx_info -v 2>/dev/null | head -2 | sed 's/^/  /'
         echo "ulimit -l: $(ulimit -l)"
         env | grep -E '^(OMPI|PMIX|PRTE|UCX)_' | sort

@@ -30,10 +30,14 @@
 # Nothing that compiles, installs or tests runs on a login node: Palmetto's RCD
 # terminates such processes there, and bars AI assistants such as Claude Code.
 
-# Palmetto 2 per the RCD docs, compiler first. `module list` must keep all
-# three, else try "gcc/12.3.0 cuda/12.3.0 openmpi/5.0.1". Add a cmake module
-# only if cmake on a compute node is missing or older than 3.20.
-MSC_MODULES="${MSC_MODULES-gcc/12.3.0 openmpi/4.1.6 cuda/12.3.0}"
+# Palmetto 2 per the RCD docs, compiler first; `module list` must keep all
+# three. Open MPI 5.0.1, not 4.1.6: growth into satellite jobs needs an mpirun
+# that starts daemons on another job's nodes over ssh, and Palmetto's 4.1.6
+# has no such launcher (ompi_info: plm isolated and slurm only), while 5.0.1's
+# PRRTE has plm ssh (E1 rerun, 2026-10-15). LAMMPS and mpi4py must be built
+# against the MPI loaded here. Add a cmake module only if cmake on a compute
+# node is missing or older than 3.20.
+MSC_MODULES="${MSC_MODULES-gcc/12.3.0 cuda/12.3.0 openmpi/5.0.1}"
 MSC_VENV="${MSC_VENV:-${HOME}/venvs/mscouple}"
 # RCD documents miniforge3/24.3.0-0 (Python 3.10) and anaconda3/2023.09-0
 # (3.11); the unversioned names are each module's default.

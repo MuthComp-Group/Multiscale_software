@@ -64,7 +64,7 @@ commits. Resubmit the build job only when `mscouple/src` or `lammps/` changed.
 ```bash
 cd <repo>
 module purge
-module load gcc/12.3.0 openmpi/4.1.6 cuda/12.3.0
+module load gcc/12.3.0 cuda/12.3.0 openmpi/5.0.1
 module list                                                     # all three listed
 which g++ mpicxx mpirun nvcc cmake && cmake --version | head -1    # cmake >= 3.16
 sinfo -p work1 -N -o '%N %c %G' | grep a100 | head -3           # 64 CPUs per node
@@ -74,8 +74,11 @@ sbatch --test-only cluster/job_check.slurm
 ```
 
 If something doesn't match:
-- **`module list` drops a module:** use `gcc/12.3.0 cuda/12.3.0 openmpi/5.0.1`.
-  Pass it to both jobs as `--export=ALL,MSC_MODULES="..."`.
+- **`module list` drops a module:** load the three in another order and pass
+  that to both jobs as `--export=ALL,MSC_MODULES="..."`. Keep Open MPI 5:
+  Palmetto's openmpi/4.1.6 has no ssh launcher (`ompi_info | grep "MCA plm"`
+  lists only isolated and slurm), so runs built with it cannot grow into
+  other nodes; 5.0.1's PRRTE has one (`prte_info | grep "MCA plm"`: ssh).
 - **The A100 nodes don't have 64 CPUs:** give the check job
   `--ntasks-per-node=<CPUs>`.
 - **Whole A100 nodes are slow to come free** (the check job pends with
@@ -86,6 +89,17 @@ If something doesn't match:
   command-line options override the `#SBATCH` lines.
 
 ## 3. Build, then check
+
+A clone built before 2026-10-15 used openmpi/4.1.6. CMake keeps the MPI it
+found in each build directory, and `setup_venv.sh` keeps an installed
+mpi4py, so move both builds and the venv aside first; the build job then
+makes all three against openmpi/5.0.1:
+
+```bash
+mv lammps/build lammps/build_ompi416
+mv lammps/build_kk_ampere80 lammps/build_kk_ampere80_ompi416
+mv ~/venvs/mscouple ~/venvs/mscouple_ompi416
+```
 
 ```bash
 sbatch cluster/job_build.slurm                             # job B

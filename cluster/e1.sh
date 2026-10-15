@@ -18,8 +18,8 @@
 #          count lets the satellite take until shortly before its boundary
 #          to start, not only the pool's grace period.
 #
-# Both runs add --report-bindings to the launch line (each rank's cores in
-# coupling.log). After the grow run, the satellites' nodes (scontrol show
+# Both runs add the binding report to the launch line (each rank's cores in
+# coupling.log; --report-bindings, or --display bind with Open MPI 5). After the grow run, the satellites' nodes (scontrol show
 # node: CPU type, memory) and Slurm's account of the satellite jobs (sacct:
 # submit, start, end, state) are kept beside the runs.
 #
@@ -76,8 +76,14 @@ log "E1: inputs ${run_from}; ${exchanges} exchanges, boundaries ${b1},${b2}; md 
     "${md_start} (fixed) and ${md_start} -> ${md_high} -> ${md_start} (grow); md rank ceiling ${ceiling}, derived" \
     "start ${start} on this job"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
-# --report-bindings: each rank's cores in coupling.log, the md ranks on a satellite included
-launch=("${mpi_opts[@]}" --report-bindings -np "${md_start}" "${cpu_lmp}" -in in.md
+# each rank's cores in coupling.log, the md ranks on a satellite included (Open MPI 5
+# replaced --report-bindings with --display bind)
+case "$(mpirun --version 2>/dev/null | head -1)" in
+    *"Open MPI) 4."*) bindings=(--report-bindings) ;;
+    *"Open MPI)"*)    bindings=(--display bind) ;;
+    *)                bindings=() ;;
+esac
+launch=("${mpi_opts[@]}" "${bindings[@]}" -np "${md_start}" "${cpu_lmp}" -in in.md
         : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
 
 # satellite_record: after the grow run, the nodes its hostfiles named beyond this job's

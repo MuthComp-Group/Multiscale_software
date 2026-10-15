@@ -104,6 +104,21 @@ and 6666; results in `cluster/results/e1_17316682/`.
   - the site's Open MPI with `plm slurm` can reach a satellite only through
     an srun into that one satellite job, which covers a single satellite
     and depends on the daemons' numbering in Open MPI: not pursued.
+- **Checks on the login node and the decision (owner, 2026-10-15): Open MPI
+  5.0.1.** openmpi/4.1.6 lists `plm: isolated, slurm`; openmpi/5.0.1's PRRTE
+  (3.0.9, newer than the one 5.0.1 bundles, so presumably an external PRRTE)
+  lists `plm: slurm, ssh` and `pml: ucx`; intel-oneapi-mpi/2021.11.0 and
+  mpich/4.2.3 also exist. `ssh -o BatchMode=yes node0422 true` from the login
+  node accepted the key and was refused only by pam_slurm_adopt ("you have no
+  active jobs on this node"), so ssh into a satellite's node is admitted
+  while the satellite holds it. Changes: `cluster/env.sh` loads gcc/12.3.0
+  cuda/12.3.0 openmpi/5.0.1 by default; `elastic.mpi_prefix` takes the
+  prefix of the prted on PATH when none lies next to mpirun (an external
+  PRRTE), so the remote prted needs no module; E1 asks for `--display bind`
+  under Open MPI 5; the provenance records `prte_info`'s launchers. Next: move
+  the 4.1.6 builds and venv aside, rebuild and re-run the Gate A checks on
+  5.0.1, then E1's grow run alone (`E1_RUNS=grow`). E0 and E1's fixed run
+  used 4.1.6, so a baseline for E3 is rerun on 5.0.1.
 
 ## Status 2026-10-14
 
