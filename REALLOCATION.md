@@ -221,8 +221,14 @@ verifier each):
   nodes by count, which Slurm could have met with an idle GPU node): whole
   idle nodes first, every slot, then the slots still needed from spare
   cores, both at the base job's memory per CPU (the first version asked
-  `--mem=0` for whole nodes, which Palmetto refuses: E1). Satellites are
-  not requeued, and their time limit comes from the manager's job end.
+  `--mem=0` for whole nodes, which Palmetto refuses: E1). Whole nodes are
+  taken by best fit (owner, 2026-10-15): the smallest node that covers the
+  slots still needed, the largest while no single node does. The first
+  version took the largest first, which on the idle list of 2026-10-15
+  would have held a 192-core Genoa node (node0463) for E1's 64 ranks; best
+  fit takes the 64-core node0422, and the run grows into further nodes when
+  it needs them. Satellites are not requeued, and their time limit comes
+  from the manager's job end.
 - **Start window.** A satellite may take GRACE_S (20 s) plus the site's
   bf_max_time and bf_interval (`scontrol show config`; Slurm's defaults
   30 s each): in a busy partition the main scheduler stops at the first

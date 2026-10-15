@@ -165,10 +165,12 @@ check). When its pick needs more slots than the job holds:
   ("satellites"), each naming its nodes (`--nodelist`), in the same
   partition and account, with the parent's remaining time limit, not
   requeued:
-  - whole idle nodes first, those with the most cores first: every slot
-    each node offers, which keeps other jobs off those cores (sites refuse
-    `--exclusive`, and Palmetto 2 refuses `--mem=0`), at your job's memory
-    per CPU;
+  - whole idle nodes first, by best fit: the smallest node that covers the
+    slots needed (several, the largest first, when no single node does), so
+    the run holds no more of a node than it needs and grows into further
+    nodes when it needs more; every slot each node offers, which keeps other
+    jobs off those cores (sites refuse `--exclusive`, and Palmetto 2 refuses
+    `--mem=0`), at your job's memory per CPU;
   - the rest from spare cores: the slots still needed, from the nodes with
     the most spare cores (the fewest nodes), at your job's memory per CPU;
     Slurm decides how many tasks each node gets.

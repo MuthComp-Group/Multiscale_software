@@ -25,8 +25,9 @@ the job's CPUs per task.
 
 One acquisition covers the slots asked with at most two extra jobs
 ("satellites"), each naming its nodes, so Slurm cannot place it on a node the
-scan did not offer: whole idle nodes first, those with the most slots first,
-every slot of each (no other job can start on a node whose cores are all
+scan did not offer: whole idle nodes first, by best fit (the smallest node
+that covers the slots still needed, the largest while none does), every
+slot of each (no other job can start on a node whose cores are all
 taken; sites refuse --exclusive, and Palmetto 2 refuses --mem=0); the rest
 from spare cores, the slots still needed from the nodes with the most of them.
 Both kinds ask for the base job's memory per CPU, and a node offers no more
@@ -532,20 +533,26 @@ class SlurmPool:
     def plan(self, slots):
         """[(kind, sbatch options, offers, slots asked)] covering `slots` slots: at most one of each kind.
 
-        Whole idle nodes first, those with the most slots first, every slot
-        of each; the rest from spare cores, from the nodes with the most of
-        them, only the slots still needed. Every satellite names its nodes, so
-        Slurm cannot put it on a node the scan did not offer (an idle GPU
-        node, another fabric).
+        Whole idle nodes first, by best fit, every slot of each: while no
+        single node covers the slots still needed, the largest is taken, and
+        then the smallest that covers the rest (in the scan's order among
+        equal sizes), so the run holds no more of a node than it needs and
+        grows into further nodes when it needs them (owner, 2026-10-15: E1's
+        idle list would otherwise have given a 192-core node for 64 ranks).
+        The rest from spare cores, from the nodes with the most of them, only
+        the slots still needed. Every satellite names its nodes, so Slurm
+        cannot put it on a node the scan did not offer (an idle GPU node,
+        another fabric).
         """
         whole, spare = self.scan()
         plans, need = [], slots
         if whole:
-            chosen, total = [], 0
-            for offer in whole:
-                if total >= need:
-                    break
+            chosen, total, rest = [], 0, list(whole)     # most slots first, the scan's order among equals
+            while total < need and rest:
+                covering = [o for o in rest if o["slots"] >= need - total]
+                offer = min(covering, key=lambda o: o["slots"]) if covering else rest[0]
                 chosen.append(offer)
+                rest.remove(offer)
                 total += offer["slots"]
             # every slot of each node: no other job can start on its cores (sites refuse --exclusive,
             # Palmetto 2 refuses --mem=0); memory at the base job's rate per CPU, as for spare cores
