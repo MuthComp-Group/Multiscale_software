@@ -15,11 +15,14 @@ pending job, reserved, powered down, ...), is not offered, nor are the base
 job's nodes, nodes this run already holds, and nodes a failed segment named.
 When the site gives every job a matching-OR constraint over its fabrics
 (`Features=[a|b|...]`, Palmetto 2's interconnects), only nodes carrying every
-one of those features the base nodes carry are offered, and every satellite
-is constrained to all of them, so one MPI job never spans two fabrics and
-keeps the best one its base node has (a Palmetto 2 A100 node carries both
-interconnect_hdr and interconnect_25ge: a satellite must have HDR InfiniBand
-too, not only the Ethernet). Slots are physical cores (cores per
+one of those features the base nodes carry are offered, so one MPI job never
+spans two fabrics and keeps the best one its base node has (a Palmetto 2 A100
+node carries both interconnect_hdr and interconnect_25ge: a satellite must
+have HDR InfiniBand too, not only the Ethernet). A satellite passes no
+--constraint: it names its nodes, and a site may refuse a constraint naming
+several interconnects (Palmetto 2: "Multiple interconnect types are not
+allowed") and add its own matching-OR, which the named nodes satisfy. Slots
+are physical cores (cores per
 socket x sockets, or the effective CPUs over the threads per core) divided by
 the job's CPUs per task.
 
@@ -636,8 +639,6 @@ class SlurmPool:
             common.append(f"--partition={self.partition}")
         if self.account:
             common.append(f"--account={self.account}")
-        if self.fabric:
-            common.append("--constraint=" + "&".join(self.fabric))
         left = self.remaining_time()
         if left:
             common.append(f"--time={left}")

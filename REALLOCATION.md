@@ -17,7 +17,11 @@ scripts as written, and set the final goal: `example_couette` growing from
 one GPU node to about 105 md ranks (Status 2026-10-14). E1's first attempt
 the same day ran only the first segment of each run: an exact comparison of
 the peers' shared times stopped both at the first boundary, and Palmetto
-refused the satellite's `--mem=0` (Status 2026-10-14, E1). Gate B was
+refused the satellite's `--mem=0` (Status 2026-10-14, E1). Its rerun on
+2026-10-15 completed the fixed schedule; growth was refused again (a
+constraint naming two interconnects), and the run's provenance showed that
+Palmetto's Open MPI has no ssh launcher, so a launch over satellites cannot
+start with it (Status 2026-10-15). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -49,6 +53,57 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-15
+
+**E1 rerun (job 17316682, code e4141fad).** node0414 (64-core Xeon 8358,
+one A100), `example_couette` as written, 10,000 exchanges, boundaries 3333
+and 6666; results in `cluster/results/e1_17316682/`.
+- **fixed (60 -> 32 -> 60): finished, rc 0, no dangerous builds or error
+  lines.** Cycle 55.3 ms at 60 (segment 0), 101.6 ms at 32, 58.7 ms at 60
+  (segment 2); md's active service is the whole cycle in every segment, the
+  GPU peer's 9.7-10.7 ms (MUI work 2.6 ms). Transitions 2.2 and 3.2 s. From
+  32 to 60 ranks md speeds up 1.73x (92% of linear against segment 2); the
+  two-point fit over (32, 60) is md = 2942/n + 9.7 ms, which predicts about
+  33 ms at 126 ranks before any cost of crossing nodes. No first-segment
+  effect: the GPU peer's MUI work is the same in segments 0 and 2 (0.997),
+  and segment 0's cycle is 6% faster than segment 2's because md's cost
+  rises over the run (the per-rank atom imbalance grows), as the review
+  predicted.
+- **grow: finished at 60 -> 60 -> 60, rc 0.** The pool chose node0422 by
+  best fit (idle: 72, 64, 64, 64, 64 and 56 cores), and sbatch refused the
+  satellite: "Requested Features: interconnect_25ge&interconnect_hdr ...
+  Job Rejected: Multiple interconnect types are not allowed". Fixed: the
+  request passes no `--constraint` (the scan already admits only nodes
+  carrying every base fabric, and the satellite names its node). The
+  boundary count was snapped 62 -> 60 after the scheduled wait, and the
+  report flagged that the run never reached a satellite.
+- **Palmetto's backfill timing.** The pool's start window came out at
+  320 s, so bf_interval + bf_max_time = 300 s there. A closed-loop
+  acquisition may block the manager up to 340 s with the ssh check (P0.1c);
+  the scheduled wait of a fixed schedule ends at mpirun's exit anyway.
+- **Blocker for growth on Palmetto: no ssh launcher.** The run's `env.txt`
+  lists the Open MPI 4.1.6 module's launchers as `plm: isolated, slurm`,
+  with no `rsh` (the site also sets
+  `OMPI_MCA_plm_slurm_args=--external-launcher`). With the Slurm variables
+  removed, as for a launch over satellites, mpirun has no way to start
+  remote daemons; with them, srun starts daemons only inside the base job's
+  allocation, while a satellite's node belongs to another job. So even a
+  granted satellite would fail at its first launch (and the run would go on
+  at 60 with growth turned off). Inter-node transport would be UCX (pml ucx,
+  system UCX 1.18, NIC mlx5_0; `ulimit -l` unlimited in the job). The ways
+  out, for the owner to choose after a check of what Palmetto offers:
+  - an MPI whose launcher can start remote daemons: openmpi/5.0.1 if its
+    PRRTE has `plm ssh`, an MPICH or Intel MPI module (Hydra), or a private
+    Open MPI 4.1.6 build with `rsh`; each needs both LAMMPS builds and
+    mpi4py rebuilt against it;
+  - with such a launcher, the remote daemons can be started by ssh (needs
+    pam_slurm_adopt, untested) or by an agent script that runs `srun
+    --jobid=<satellite> --nodelist=<host> --overlap` per host, which needs
+    no ssh at all;
+  - the site's Open MPI with `plm slurm` can reach a satellite only through
+    an srun into that one satellite job, which covers a single satellite
+    and depends on the daemons' numbering in Open MPI: not pursued.
 
 ## Status 2026-10-14
 
@@ -85,8 +140,10 @@ cycles 3333 and 6666; results in `cluster/results/e1_17288394/`.
     E1's job), and every offer is capped by free memory at that rate, less
     the site's MemSpecLimit;
   - satellites must carry every feature of the job's matching-OR
-    constraint the base nodes carry (`interconnect_25ge&interconnect_hdr`
-    on Palmetto);
+    constraint the base nodes carry (interconnect_25ge and
+    interconnect_hdr on Palmetto), checked by the node scan; the request
+    passes no `--constraint` (the rerun showed Palmetto refuses one naming
+    both: "Multiple interconnect types are not allowed");
   - sbatch's and ssh's messages are logged (the ssh check runs with
     LogLevel=INFO, which keeps the text PAM sends before it closes the
     connection, e.g. pam_slurm_adopt's denial, and reads `ok` from the
@@ -211,10 +268,13 @@ verifier each):
   to every job (`Features=[interconnect_10ge|...|interconnect_ndr]`), which
   a separate satellite job does not inherit. The pool reads the base job's
   constraint, keeps to every one of its fabrics the base node carries (E1:
-  interconnect_hdr and interconnect_25ge), offers only nodes carrying them
-  and passes them as `--constraint` (joined by `&`), so one MPI job never
-  spans two fabrics. (Until E1 the pool kept to the first such feature,
-  interconnect_25ge, which admitted Ethernet-only nodes.)
+  interconnect_hdr and interconnect_25ge) and offers only nodes carrying
+  them, so one MPI job never spans two fabrics. A satellite names its nodes
+  and passes no `--constraint`: Palmetto refuses one naming several
+  interconnects, and adds its own matching-OR, which the named nodes
+  satisfy. (Until E1 the pool kept to the first such feature,
+  interconnect_25ge, which admitted Ethernet-only nodes, and passed it as
+  `--constraint`; E1's rerun found `a&b` refused.)
 - **Requests.** One acquisition covers the slots with at most two
   satellites, each naming its nodes (`--nodelist`), so Slurm cannot place
   one on a node the scan did not offer (the first version asked for whole

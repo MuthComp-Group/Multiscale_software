@@ -295,20 +295,20 @@ scp -r <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e0_<A> cluster/
 ## 7. E1: example_couette across nodes
 
 Before submitting, check on the login node that Palmetto's submit checks
-accept a satellite as mscouple now asks for one (memory per CPU, both
-interconnect features of an A100 node); take any idle CPU node `sinfo` lists
-with both features, and its CPU count (the second column):
+accept a satellite as mscouple now asks for one (memory per CPU, its node
+named, no `--constraint`); take any idle CPU node `sinfo` lists with both
+interconnect features of an A100 node, and its CPU count (the second
+column):
 
 ```bash
 sinfo -p work1 -N -h -t idle -o '%N %c %m %G %f' | grep interconnect_hdr | grep interconnect_25ge | grep -v gpu:
 sbatch --test-only --nodes=1 --nodelist=<node> --ntasks=<its CPUs> --mem-per-cpu=1024 --cpus-per-task=1 \
-    --no-requeue --partition=work1 --constraint='interconnect_25ge&interconnect_hdr' --time=30 --wrap='sleep 1'
+    --no-requeue --partition=work1 --time=30 --wrap='sleep 1'
 sbatch cluster/job_e1.slurm   # job J
 ```
 
 `Submit checks complete` is what matters; the start estimate only reflects
-that node's state now. Quote the `&` for the shell (mscouple passes it
-without one).
+that node's state now.
 
 The job takes every core and one A100 of a 64-core A100 node, like E0, and
 runs `example_couette` with its own scripts (10,000 exchanges) twice:
