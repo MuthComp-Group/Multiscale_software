@@ -112,15 +112,26 @@ and 6666; results in `cluster/results/e1_17316682/`.
   node accepted the key and was refused only by pam_slurm_adopt ("you have no
   active jobs on this node"), so ssh into a satellite's node is admitted
   while the satellite holds it. Changes: `cluster/env.sh` loads gcc/12.3.0
-  cuda/12.3.0 openmpi/5.0.1 by default; `elastic.mpi_prefix` takes the
-  prefix of the prted on PATH when none lies next to mpirun (an external
-  PRRTE), so the remote prted needs no module; E1 asks for `--display bind`
-  under Open MPI 5; the provenance records `prte_info`'s launchers. The build
+  cuda/12.3.0 openmpi/5.0.1 by default; E1 asks for `--display bind` under
+  Open MPI 5; the provenance records `prte_info`'s launchers. (A fallback
+  in `elastic.mpi_prefix` to the prted on PATH, for an external PRRTE, was
+  dropped again: check job 17356944 showed Palmetto's prted inside
+  openmpi/5.0.1's own prefix, where mpi_prefix already looks, and the
+  fallback made a unit test depend on the PATH.) The build
   job asks for no GPU (owner: a GPU request only lengthens the wait; it
   names `KOKKOS_ARCH=AMPERE80` and compiles on 32 cores with 128 GB), and the
   check job test-runs the GPU build first on its A100. Next: move the 4.1.6
   builds and venv aside, rebuild and re-run the Gate A checks on 5.0.1, then
-  E1's grow run alone (`E1_RUNS=grow`). E0 and E1's fixed run
+  E1's grow run alone (`E1_RUNS=grow`).
+- **Check job 17356944 (node0286, code c8dabe14): 58 of 59 pass, on a
+  mixed MPI.** mpirun was openmpi/5.0.1, but `lmp` and the venv's mpi4py
+  ran on Open MPI 4.1.6 (`lmp -h`, `ldd`): the builds and the venv had not
+  been remade against 5.0.1. On one node the mix works, since PMIx connects
+  across versions, so the fixed, static, auto and resume checks all pass;
+  it is not a supported setup and says nothing about 5.0.1. The one failure
+  was the PATH-dependent mpi_prefix test above. `cluster/check_build.sh` now
+  stops a build or check whose `lmp` or mpi4py runs on another Open MPI
+  than the mpirun. The checks are to be repeated after the rebuild. E0 and E1's fixed run
   used 4.1.6, so a baseline for E3 is rerun on 5.0.1.
 
 ## Status 2026-10-14

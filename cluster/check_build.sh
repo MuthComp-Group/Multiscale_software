@@ -21,7 +21,19 @@ nm -DC "${lib}" | grep -c 'FixMUIMultiscale::push_stop_request' > /dev/null \
     || { echo "${lib}: fix mui/multiscale predates the collective stop (python3 mscouple/install.py lammps, rebuild)" >&2; exit 1; }
 mpirun -np 1 "${dir}/lmp" -h > "${dir}/lmp-help.txt"
 grep -E '^(Compiler:|MPI v|KOKKOS package API|Kokkos library version)' "${dir}/lmp-help.txt"
+# The build and the venv's mpi4py must run on the MPI of the mpirun that launches them
+# (cluster/env.sh). One made against another Open MPI loads that one's libmpi, which a run on
+# one node does not reveal (check job 17356944: mpirun 5.0.1, lmp and mpi4py on 4.1.6).
+mpirun_version="$( (mpirun --version 2>&1 || true) | sed -n 's/.*Open MPI) \([0-9][0-9.]*\).*/\1/p' | head -1)"
+lmp_version="$(sed -n 's/^MPI v[0-9.]*: Open MPI v\([0-9][0-9.]*\).*/\1/p' "${dir}/lmp-help.txt" | head -1)"
+if [[ -n "${mpirun_version}" && -n "${lmp_version}" && "${mpirun_version}" != "${lmp_version}" ]]; then
+    echo "${dir}: lmp runs on Open MPI ${lmp_version}, but mpirun is Open MPI ${mpirun_version}: move the" \
+         "build aside and rebuild it (cluster/README.md, step 3)" >&2
+    exit 1
+fi
+export MSC_MPIRUN_VERSION="${mpirun_version}"
 mpirun -np 1 python3 - "${lib}" "$@" <<'PY'
+import os
 import sys
 from mpi4py import MPI
 from mscouple.driver import open_lammps
@@ -33,7 +45,12 @@ if "kk" in opts:
     need += [("pair", "dpd/kk"), ("fix", "nve/kk"), ("fix", "setforce/kk"), ("fix", "wall/reflect/kk")]
 missing = [f"{c} {n}" for c, n in need if not lmp.has_style(c, n)]
 print(lib, lmp.version(), " ".join(lmp.installed_packages), lmp.accelerator_config["KOKKOS"])
-print("mpi4py:", MPI.Get_library_version().splitlines()[0])
+library = MPI.Get_library_version().splitlines()[0]
+print("mpi4py:", library)
+want = os.environ.get("MSC_MPIRUN_VERSION")
+if want and f"Open MPI v{want}" not in library:
+    sys.exit(f"mpi4py runs on {library}, but mpirun is Open MPI {want}: move the venv aside and rebuild "
+             f"it (cluster/README.md, step 3)")
 lmp.close()
 lmp.lib.lammps_kokkos_finalize()   # as driver.py does: release the device before exit
 sys.exit(f"{lib}: missing styles {missing}" if missing else 0)

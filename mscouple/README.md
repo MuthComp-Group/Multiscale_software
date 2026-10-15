@@ -201,9 +201,9 @@ check). When its pick needs more slots than the job holds:
   satellites (the first node with one slot less when the manager keeps a
   core there). The SLURM variables are removed from its environment and
   remote ranks are started over ssh, because the job's own startup reaches
-  only its own nodes. With Open MPI, `mpirun` is given the prefix of its
-  remote daemon's installation (Open MPI's own, or PRRTE's for an Open MPI 5
-  on an external PRRTE), so the remote daemons start without your modules,
+  only its own nodes. With Open MPI, `mpirun` is given the prefix of its own
+  installation when its remote daemon (`orted`, or PRRTE's `prted` in Open
+  MPI 5) lives there, so the remote daemons start without your modules,
   and it starts every remote daemon itself (no tree spawn). The MPI must be
   able to start daemons over ssh: `ompi_info | grep "MCA plm"` (Open MPI 4)
   or `prte_info | grep "MCA plm"` (Open MPI 5) lists `rsh` or `ssh`; a build

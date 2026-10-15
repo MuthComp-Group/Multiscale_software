@@ -82,8 +82,7 @@ for the run (the manager also disables it when launches over satellites
 fail before their first coupled window: Manager.retry_segment). Open MPI is given the prefix of the mpirun in use when its remote
 daemon lives there, so the remote daemons start from the same installation
 without the job's modules, and starts every remote daemon from the first node
-(no tree spawn); with Open MPI 5 on an external PRRTE the prefix is
-PRRTE's (mpi_prefix). An MPI whose mpirun cannot start daemons over ssh
+(no tree spawn). An MPI whose mpirun cannot start daemons over ssh
 (Palmetto 2's openmpi/4.1.6 has only its isolated and slurm launchers)
 cannot launch over satellites. The site's PMIx settings (PMIX_MCA_*) stay in mpirun's
 environment; when the environment already lists the variables Open MPI
@@ -305,23 +304,19 @@ def base_mem_per_cpu(env):
 
 
 def mpi_prefix(path=None):
-    """The installation prefix of the remote daemon of the mpirun in use; None when none is found.
+    """The installation prefix of the mpirun in use, when its remote daemon lives there; else None.
 
-    Open MPI 4 starts <prefix>/bin/orted on remote nodes, Open MPI 5 the
-    prted of its PRRTE, under its own prefix when PRRTE is built in. An Open
-    MPI 5 on an external PRRTE (Palmetto 2's openmpi/5.0.1 reports PRRTE
-    3.0.9) has no prted there; mpirun's --prefix then names PRRTE's
-    installation, found from the prted on PATH, so the remote shell needs no
-    module for it. Without a daemon found, no --prefix is given.
+    Open MPI 4 starts <prefix>/bin/orted on remote nodes, Open MPI 5 (PRRTE)
+    <prefix>/bin/prted (Palmetto 2's openmpi/5.0.1 has its prted there). An
+    Open MPI 5 built against an external PRRTE has no prted under its own
+    prefix; --prefix would then break the remote start, so none is given.
     """
     found = path or shutil.which("mpirun")
     if not found:
         return None
-    for exe in (found, shutil.which("prted")):
-        if exe:
-            prefix = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
-            if any(os.path.exists(os.path.join(prefix, "bin", daemon)) for daemon in ("orted", "prted")):
-                return prefix
+    prefix = os.path.dirname(os.path.dirname(os.path.realpath(found)))
+    if any(os.path.exists(os.path.join(prefix, "bin", daemon)) for daemon in ("orted", "prted")):
+        return prefix
     return None
 
 

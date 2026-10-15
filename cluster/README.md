@@ -123,7 +123,9 @@ elsewhere, give both jobs the same `MSC_VENV=<path>` in `--export`.
 ## 4. Read the result
 
 A good build ends `build-<B>.out` with the `check_build.sh` block of the CPU
-build (`== lammps/build`) followed by `done.`. The GPU build is test-run at the
+build (`== lammps/build`) followed by `done.`. `check_build.sh` stops when
+`lmp` or the venv's mpi4py runs on another Open MPI than `mpirun` (a build
+or venv left from the previous MPI: step 3). The GPU build is test-run at the
 start of the check job, on its A100: `check-<C>.out` opens with the block
 `== .../lammps/build_kk_ampere80`.
 
