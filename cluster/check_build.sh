@@ -31,13 +31,12 @@ if [[ -n "${mpirun_version}" && -n "${lmp_version}" && "${mpirun_version}" != "$
          "build aside and rebuild it (cluster/README.md, step 3)" >&2
     exit 1
 fi
-export MSC_MPIRUN_VERSION="${mpirun_version}"
-mpirun -np 1 python3 - "${lib}" "$@" <<'PY'
-import os
+# the version goes in as an argument: an environment variable need not reach the process
+mpirun -np 1 python3 - "${mpirun_version:-unknown}" "${lib}" "$@" <<'PY'
 import sys
 from mpi4py import MPI
 from mscouple.driver import open_lammps
-lib, opts = sys.argv[1], sys.argv[2:]
+want, lib, opts = sys.argv[1], sys.argv[2], sys.argv[3:]
 lmp = open_lammps(lib, ["-log", "none", "-screen", "none"] + opts, MPI.COMM_WORLD)
 need = [("fix", "mui/multiscale"), ("pair", "lj/cut"), ("pair", "dpd"), ("pair", "dpd/tstat"),
         ("atom", "full"), ("bond", "harmonic"), ("angle", "harmonic")]
@@ -47,11 +46,10 @@ missing = [f"{c} {n}" for c, n in need if not lmp.has_style(c, n)]
 print(lib, lmp.version(), " ".join(lmp.installed_packages), lmp.accelerator_config["KOKKOS"])
 library = MPI.Get_library_version().splitlines()[0]
 print("mpi4py:", library)
-want = os.environ.get("MSC_MPIRUN_VERSION")
-if want and f"Open MPI v{want}" not in library:
-    sys.exit(f"mpi4py runs on {library}, but mpirun is Open MPI {want}: move the venv aside and rebuild "
-             f"it (cluster/README.md, step 3)")
 lmp.close()
 lmp.lib.lammps_kokkos_finalize()   # as driver.py does: release the device before exit
+if want != "unknown" and f"Open MPI v{want}" not in library:
+    sys.exit(f"mpi4py runs on {library}, but mpirun is Open MPI {want}: move the venv aside and rebuild "
+             f"it (cluster/README.md, step 3)")
 sys.exit(f"{lib}: missing styles {missing}" if missing else 0)
 PY

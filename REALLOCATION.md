@@ -131,7 +131,11 @@ and 6666; results in `cluster/results/e1_17316682/`.
   it is not a supported setup and says nothing about 5.0.1. The one failure
   was the PATH-dependent mpi_prefix test above. `cluster/check_build.sh` now
   stops a build or check whose `lmp` or mpi4py runs on another Open MPI
-  than the mpirun. The checks are to be repeated after the rebuild. E0 and E1's fixed run
+  than the mpirun. The checks are to be repeated after the rebuild. The
+  rebuild that followed put the CPU build on 5.0.1 but kept the venv's
+  mpi4py on 4.1.6 (the venv had not been moved aside); the guard, then read
+  from an environment variable the launched process need not see, let it
+  pass, and now takes the mpirun's version as an argument. E0 and E1's fixed run
   used 4.1.6, so a baseline for E3 is rerun on 5.0.1.
 
 ## Status 2026-10-14
