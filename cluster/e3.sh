@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# E3 (REALLOCATION.md, the final goal): example_couette from one 64-core A100
+# node, its scripts as written except their run length, 50,000 exchanges by
+# default (owner, 2026-10-16; the scripts run 10,000). The scripts are copied
+# into the result directory with only their production run line scaled
+# (inputs/, the change in inputs.diff) and the data they read linked:
+#
+#   auto    the user's own line, -np auto with growth on and no developer
+#           option: the controller picks every count, growing into idle nodes
+#           one node at a time while the next node's predicted saving over the
+#           rest of the run repays its transition and acquisition (P1.1), and
+#           stopping where it no longer does or md stops getting faster.
+#   static  60 md ranks on the job's node for the whole run (--no-grow, one
+#           segment): the one-node baseline the growth is measured against.
+#
+# auto runs first, so its result survives a job cut short. After it, the
+# satellites' nodes and Slurm's account of them are kept beside the runs
+# (satellite_record, lib.sh). Both runs show each rank's cores in
+# coupling.log (--report-bindings, or --display bind with Open MPI 5).
+#
+# Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
+# "auto static"), E3_EXCHANGES (default 50000; a multiple of the scripts'
+# run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
+# run, default 60, the largest grid candidate on one 64-core node) and
+# E3_INPUTS (the directory of in.md, in.dpd and their data, default
+# example_couette). A run an earlier job with the same E3_DIR finished is kept
+# when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
+# run is bounded at 75 ms per exchange plus 10 minutes, the static run's
+# time with room to spare.
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+runs="${E3_RUNS:-auto static}"
+exchanges="${E3_EXCHANGES:-50000}"
+static_ranks="${E3_STATIC:-60}"
+for value in "${exchanges}" "${static_ranks}"; do
+    [[ "${value}" =~ ^[0-9]+$ ]] || { echo "e3.sh: '${value}' is not a whole number (E3_* settings)" >&2; exit 1; }
+done
+stamp="${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}"
+lib_init "${E3_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/results/e3_${stamp}}" e3
+source_dir="$(cd "${E3_INPUTS:-${repo_root}/example_couette}" && pwd)"
+[[ -f "${source_dir}/in.md" && -f "${source_dir}/in.dpd" ]] || { log "no in.md and in.dpd in ${source_dir}"; exit 1; }
+
+job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc_nogrow.json alloc_grow.json
+           settings.json report.txt satellite_nodes.txt satellites.txt inputs.diff)
+lib_keep_earlier "${job_files[@]}"
+
+# The scripts as written, run longer: each one's single production run line scaled
+# from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
+# the files they read (read_data, read_restart, include, molecule) are linked.
+run_from="${out_dir}/inputs"
+python - "${source_dir}" "${run_from}" "${exchanges}" "${out_dir}/inputs.diff" <<'PY'
+import difflib, os, pathlib, re, sys
+src, dst, exchanges, diff_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+SOURCE_EXCHANGES = 10000
+dst.mkdir(parents=True, exist_ok=True)
+diff, needed = [], set()
+for name in ("in.md", "in.dpd"):
+    text = (src / name).read_text()
+    runs = list(re.finditer(r"(?m)^(\s*run\s+)(\d+)(\s*)$", text))
+    if len(runs) != 1:
+        sys.exit(f"e3.sh: {src / name} has {len(runs)} run lines; expected its one production run")
+    steps = int(runs[0].group(2))
+    if steps * exchanges % SOURCE_EXCHANGES:
+        sys.exit(f"e3.sh: {name}: run {steps} does not scale to {exchanges} exchanges")
+    new = text[:runs[0].start(2)] + str(steps * exchanges // SOURCE_EXCHANGES) + text[runs[0].end(2):]
+    (dst / name).write_text(new)
+    diff += difflib.unified_diff(text.splitlines(True), new.splitlines(True), str(src / name), str(dst / name))
+    for m in re.finditer(r"(?m)^\s*(?:read_data|read_restart|include|molecule\s+\S+)\s+(\S+)", text):
+        needed.add(m.group(1))
+for name in sorted(needed):
+    if "$" in name or "/" in name:
+        sys.exit(f"e3.sh: input '{name}' is not a plain file name beside the scripts; link it by hand")
+    if not (src / name).exists():
+        sys.exit(f"e3.sh: {src / name}, read by the scripts, is missing")
+    link = dst / name
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    os.symlink(src / name, link)
+pathlib.Path(diff_path).write_text("".join(diff))
+PY
+
+lib_provenance mscouple/*.py mscouple/src/* "${source_dir#"${repo_root}/"}"/in.* "${run_from}"/in.* cluster/env.sh \
+    cluster/lib.sh cluster/e3.sh cluster/e3_report.py cluster/e1_report.py cluster/e0_report.py cluster/size_report.py \
+    cluster/job_e3.slurm
+lib_load_sampler
+trap lib_stop_sampler EXIT
+lib_ceiling
+e3_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
+
+python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
+    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
+lib_guard_settings "auto static" "${job_files[@]}"
+bound=$(( exchanges * 75 / 1000 + 600 ))
+log "E3: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${runs}; md rank ceiling ${ceiling}," \
+    "derived start ${start} on this job; static at ${static_ranks}; each run bounded at ${bound} s"
+log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
+# each rank's cores in coupling.log, the md ranks on a satellite included (Open MPI 5
+# replaced --report-bindings with --display bind)
+case "$(mpirun --version 2>/dev/null | head -1)" in
+    *"Open MPI) 4."*) bindings=(--report-bindings) ;;
+    *"Open MPI)"*)    bindings=(--display bind) ;;
+    *)                bindings=() ;;
+esac
+peers=(-in in.md : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
+
+for run in ${runs}; do
+    case "${run}" in
+        auto)
+            # a run an earlier job finished is kept (run_mscouple); its snapshot and
+            # satellite records belong to that job, so none is taken here
+            fresh=1
+            if [[ "$(cat "${out_dir}/auto.rc" 2>/dev/null)" == 0 ]] && run_finished "${out_dir}/auto"; then
+                fresh=0
+            fi
+            if (( fresh )) && [[ -n "${SLURM_JOB_ID:-}" ]]; then
+                # what the pool offers right before the run: whole idle nodes and spare cores
+                slurm_gap
+                python -m mscouple.allocation --fixed-ranks 1 > "${out_dir}/alloc_grow.json" || true
+            fi
+            run_mscouple auto "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -np auto "${cpu_lmp}" "${peers[@]}"
+            if (( fresh )); then
+                satellite_record auto "${e3_start}"
+            fi ;;
+        static)
+            # one segment: a stop past the run's end, no controller, no pool
+            run_mscouple static "${bound}" --no-grow --boundaries "$(( 2 * exchanges ))" \
+                "${mpi_opts[@]}" "${bindings[@]}" -np "${static_ranks}" "${cpu_lmp}" "${peers[@]}" ;;
+        *)
+            log "unknown run '${run}' in E3_RUNS" ;;
+    esac
+done
+
+lib_stop_sampler
+python cluster/e3_report.py "${out_dir}" | tee "${out_dir}/report.txt"

@@ -21,7 +21,9 @@ refused the satellite's `--mem=0` (Status 2026-10-14, E1). Its rerun on
 2026-10-15 completed the fixed schedule; growth was refused again (a
 constraint naming two interconnects), and the run's provenance showed that
 Palmetto's Open MPI has no ssh launcher, so a launch over satellites cannot
-start with it (Status 2026-10-15). Gate B was
+start with it (Status 2026-10-15). On 2026-10-15/16, after the move to
+Open MPI 5.0.1, E1's grow run grew onto a second node and back as
+scheduled (Status 2026-10-16). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -53,6 +55,76 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-16
+
+**E1 grow run (job 17400913, code 70403fd1, Open MPI 5.0.1).** node0288
+(64-core Xeon 8358, one A100), `example_couette` as written, schedule 60 ->
+126 -> 60 md ranks at cycles 3333 and 6666; results in
+`cluster/results/e1_17400913/`. The rebuilt stack had passed the Gate A
+checks before (check job reported passed by the owner; its directory was
+not copied). The checkout differed from its commit only by a deleted
+`build.sh`, an old desktop helper the runs do not use.
+- **The satellite path works on Palmetto, end to end.** The pool offered one
+  whole idle node (node0425, 64 cores, the same Xeon 8358) and many
+  spare-core nodes; best fit took node0425. sbatch accepted the request (no
+  `--constraint`, `--mem-per-cpu=1024`); Slurm started it 10 s after
+  submission (sacct), the manager saw its start file at 15.1 s, the ssh
+  check (pam_slurm_adopt) took 1.5 s and found the locked-memory limit
+  unlimited; the acquisition took 16.7 s in all, against an allowance of
+  320 s. At the second boundary the satellite was cancelled (sacct: 4 min
+  35 s held).
+- **Growth pays as predicted, and more.** Segment 1 ran 126 md ranks, 62 on
+  node0288 and 64 on node0425, launched over ssh (PRRTE), at a 29.6 ms
+  cycle against 55.7 ms at 60 ranks in segment 2 (53.8 in segment 0): 1.88x
+  faster for 2.1x the ranks, below the 33 ms the two-point fit of E1's
+  fixed run predicted. md's solver time is the same on both hosts (29.4 and
+  29.5 ms mean), md stays the bottleneck (active 29.5 ms against the GPU
+  peer's 9.6), and the GPU peer's MUI work is unchanged (2.6 ms). Over (60,
+  126) md = 2990/n + 5.9 ms, so the balance count lies far beyond 126.
+- **Transitions.** 8.9 s onto the two nodes (the first launch over ssh) and
+  4.8 s back to one; on one node under Open MPI 4.1.6 they were 2.2-3.2 s
+  (E1's fixed run), so 5.0.1's same-node relaunch may be about 2 s slower
+  (one sample each). Wall time of the three segments: 183, 108 and 189 s.
+- **Consequence for E3: at 10,000 exchanges the controller would not grow.**
+  A move beyond the slots held is eligible only when the LCB of the saving
+  over the exchanges left exceeds the transition cost plus the acquisition
+  (P1.1). Until a run has measured an acquisition, that is the pool's bound,
+  the grace period plus the ssh check: 340 s on Palmetto (bf_interval +
+  bf_max_time = 300 s). At the first decision of a 10,000-exchange run,
+  after the null relaunch, about 9,500 exchanges remain; growth to 126 saves
+  22-26 ms each, 210-250 s in all, against about 27 s (the unmeasured
+  transition bound) + 340 s required. The bound overstates the cost twice
+  over: the satellite here took 17 s, and the run goes on during an
+  acquisition, so a wait of A seconds loses only the saving it defers, A
+  times the relative saving (0.4-0.47 here), not A. Two ways out, for the
+  owner: a longer E3 run (the present rule needs about 15,000-17,000
+  exchanges left at the first decision, so E3 at 20,000 or more), or
+  counting the acquisition as the saving it defers (c + A x relative
+  saving, about 160 s here), which lets a 10,000-exchange run grow at its
+  first decision. Either is a change to decision 5 or to P1.1's rule.
+
+**E3 (owner, 2026-10-16): 50,000 exchanges, the rule unchanged.** E3 is to
+show the optimum the controller reaches, growing one node at a time while
+the next node's predicted saving over the rest of the run repays its cost,
+with the balance point (md = DPD, about 808 ranks by E1's fit) as the cap;
+neither 126 (E1's schedule) nor about 105 (the desktop's -O0 estimate of
+2026-10-14) is a target. A simulation driving the real controller with E1's
+calibration (md = 2990/n + 5.9 ms, GPU peer 9.6 ms, E1's measured costs, idle
+nodes always free, the box's real grid candidates 126, 190, 242, 286, 374,
+442, 506, 638, ...) gives: at 10,000 exchanges no growth (the 340 s bound);
+at 20,000, 60 -> 126 -> 190 -> 242, 2.4x faster than 60 static; at 50,000,
+on to 286 -> 374 -> 442, 863 s against 2,787 s (3.2x); at 100,000, on to
+506 -> 638 (4.0x). If md flattens (a per-rank cost c added through E1's two
+points, 100,000 exchanges), the controller stops at the fastest count or one
+step short of it: c = 0.01 ms per rank -> 442 (fastest 506), 0.02 -> 374
+(374), 0.04 -> 286 (286). Scaling past 126 is unmeasured: 51,000 atoms
+leave about 200 per rank at 250 ranks, and above 256 ranks the 12 A ghost
+cutoff needs more than one ghost exchange per direction, so E3's path is
+whatever md's measured scaling allows. The job: `cluster/job_e3.slurm`
+(`e3.sh`, `e3_report.py`), first the user's own `-np auto` line with growth
+on, then 60 md ranks static on the node as the baseline; inputs copied with
+only the run lines scaled (`inputs.diff`).
 
 ## Status 2026-10-15
 
@@ -1511,6 +1583,8 @@ cores, one GPU):
 
 | Date | Decision | Consequence |
 | --- | --- | --- |
+| 2026-10-16 | Owner: E3 runs `example_couette` at 50,000 exchanges, its scripts copied with only their run lines scaled; the goal is the wall-time optimum the controller reaches by growing one node at a time, not a fixed count. | `cluster/job_e3.slurm`, `e3.sh`, `e3_report.py` (Status 2026-10-16). |
+| 2026-10-15 | Owner: no more unit tests for this project; existing ones are adapted minimally when a change breaks them. The build job asks for no GPU (compiling needs none); the check job test-runs the GPU build. Palmetto's stack moves to Open MPI 5.0.1, whose PRRTE has an ssh launcher. Whole idle nodes are taken by best fit. | Status 2026-10-15; the tests added while fixing E1 were removed. |
 | 2026-10-09 | Fixes of the check of v6 (32 agents; 15 findings upheld, 5 medium): no verification of a change a failed segment decided (also after a reload, from the manager's retry events); no pair across any retry boundary; a hold naming a probe written whenever the record before it named none; a forced release onto a banned count says so; documents and run notes corrected. | 406 + 4 unit tests pass (each of eight more mutants fails its test); the final code's simulator matrix matches v5 run for run in its decisions, wall time and consults, with 13% smaller decision records. Gate B unchanged: not met (five rows of four scenarios). |
 | 2026-10-09 | Fixes of the final review of v5 (83 agents; 38 of 39 findings upheld, 8 medium, and one medium from the completeness critic): the manager tells the controller of every retry (`forget_segment`), so nothing is paired across the retry boundary, stationary or not (and, after the check of v6, no change the failed segment decided is verified); the first hold naming a probe is written as an event instead of `probe_pick` being a key of the record state, which defeated the record rate; documents corrected (the c2 light and h_c_gpu accounts, the flat rows' drift, the desktop runs' mechanism, the G1 contract, the start snap, the README's Start, grid and Probe passages). | 402 + 4 unit tests pass (each of eight mutants reverting one fix fails its test); the v6 simulator matches v5 run for run in its decisions, wall time and consults, with 14% smaller decision records. Gate B still not met: five rows of four scenarios (a2 heavy, b3 structural; c2 light, one h_c_gpu light seed the rule's). |
 | 2026-10-09 | Fixes of the second review of the 2026-10-08 change (32 findings upheld, none refuted; 6 medium): a segment feeds the controller's regime history only once stationary, so a probe segment that failed before then, retried at the count it left, feeds nothing and the probe may be named again (a later failure: the row above); the count a probe left stays a return target (`probe_home`), grid candidate or not, and the move back is marked `probe_return`, which the manager launches without its grid snap (contract G1); a retry restarts the safety clock; `--safety-interval` with `--boundaries` has no effect and says so; `probe_pick` in RECORD_STATE_KEYS; the results page no longer counts the manager's records as controller proposals; documents corrected (probe once unless its segment fails, jobs under about an hour never probe, a continuation carries no probe; Gate B misses not all structural; the desktop fixed-code run lifted the floor in segment 2). The simulator now charges a fixed consult time, so its runs repeat exactly. | 396 + 3 unit tests pass (12 new); the simulator re-run of v3, v4 and v5 with the fixed charge: v5 equals v4 except the flat null rows (g, i3 light: 2-3 of 5 seeds return 45 -> 62 at no gain, +0.03 points, inside the noise; heavy: more consults); c2 light has 5 decision boundaries in v3, v4 and v5 under the fixed charge (4 or 5 with the consult time charged, so 4 was first recorded for v3); a desktop run on the v5 code (`results/gateB1009_auto_gpu_v5`: the probe 7 -> 5, then 5 -> 4 verified -2.75%). Gate B still not met: a2 heavy and b3 structural, c2 light and one h_c_gpu light seed the rule's. |

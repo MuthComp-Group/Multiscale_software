@@ -86,24 +86,6 @@ esac
 launch=("${mpi_opts[@]}" "${bindings[@]}" -np "${md_start}" "${cpu_lmp}" -in in.md
         : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
 
-# satellite_record: after the grow run, the nodes its hostfiles named beyond this job's
-# (CPU type, memory) and Slurm's account of its satellite jobs (submit, start, end, state;
-# sacct's Reason leaves out Priority and Resources, so a satellite that pended on those shows
-# None there: its pending reason is the manager's squeue line in the report)
-satellite_record() {
-    [[ -d "${out_dir}/grow" ]] || return 0
-    local hosts
-    hosts="$(cat "${out_dir}"/grow/hosts.seg* 2>/dev/null | awk '{print $1}' | sort -u |
-             grep -vxF -f <(scontrol show hostnames "${SLURM_JOB_NODELIST}" 2>/dev/null) | paste -sd, - || true)"
-    if [[ -n "${hosts}" ]]; then
-        slurm_gap
-        scontrol show node "${hosts}" > "${out_dir}/satellite_nodes.txt" 2>&1 || true
-    fi
-    slurm_gap
-    sacct -X -P --name="mscouple-${SLURM_JOB_ID}" -S "${e1_start}" \
-        -o JobID,State,Submit,Start,End,Elapsed,NodeList,AllocCPUS,Reason > "${out_dir}/satellites.txt" 2>&1 || true
-}
-
 for run in ${runs}; do
     case "${run}" in
         fixed)
@@ -128,7 +110,7 @@ for run in ${runs}; do
             run_mscouple grow 1500 --boundaries "${b1},${b2}" --ranks-at "${b1}=${md_high},${b2}=${md_start}" \
                 "${launch[@]}"
             if (( fresh )); then
-                satellite_record
+                satellite_record grow "${e1_start}"
             fi ;;
         *)
             log "unknown run '${run}' in E1_RUNS" ;;

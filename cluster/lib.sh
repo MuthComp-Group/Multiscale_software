@@ -294,3 +294,22 @@ run_mscouple() {
     fi
     log "${name} rc ${rc}$( (( rc != 124 )) || echo ": ended at its bound")"
 }
+
+# satellite_record RUN SINCE: after a run that may have grown, the nodes its hostfiles
+# named beyond this job's (CPU type, memory) in satellite_nodes.txt, and Slurm's account
+# of its satellite jobs since SINCE (submit, start, end, state) in satellites.txt.
+# sacct's Reason leaves out Priority and Resources, so a satellite that pended on those
+# shows None there: its pending reason is the manager's squeue line in manager.log.
+satellite_record() {
+    local run="$1" since="$2" hosts
+    [[ -d "${out_dir}/${run}" && -n "${SLURM_JOB_ID:-}" ]] || return 0
+    hosts="$(cat "${out_dir}/${run}"/hosts.seg* 2>/dev/null | awk '{print $1}' | sort -u |
+             grep -vxF -f <(scontrol show hostnames "${SLURM_JOB_NODELIST}" 2>/dev/null) | paste -sd, - || true)"
+    if [[ -n "${hosts}" ]]; then
+        slurm_gap
+        scontrol show node "${hosts}" > "${out_dir}/satellite_nodes.txt" 2>&1 || true
+    fi
+    slurm_gap
+    sacct -X -P --name="mscouple-${SLURM_JOB_ID}" -S "${since}" \
+        -o JobID,State,Submit,Start,End,Elapsed,NodeList,AllocCPUS,Reason > "${out_dir}/satellites.txt" 2>&1 || true
+}
