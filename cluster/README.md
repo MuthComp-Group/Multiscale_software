@@ -17,7 +17,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at three md counts derived from the slots, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
 | `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
-| `job_e3.slurm`, `e3.sh`, `e3_report.py` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then 60 md ranks on one node as the baseline, `results/e3_<job id>/`. |
+| `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then 60 md ranks on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 
 Palmetto 2 rules behind these steps:
@@ -380,44 +380,80 @@ result directory with only those two lines changed (`inputs.diff`) and the
 data file linked. Then the same inputs run at 60 md ranks on the node for
 the whole run, the baseline the growth is measured against.
 
-Before submitting, on the login node (seconds):
+Before submitting, on the login node, the pre-flight the 2026-10-16 review
+of E3 asked for (about 15 minutes: Slurm queries and `sbatch --test-only`
+only, one Slurm call a minute; `E3_PREFLIGHT_SSH=1` adds a 1-core,
+5-minute job on the first spare-core node and an ssh into it, the one node
+class no satellite has used):
 
 ```bash
-sbatch --test-only cluster/job_e3.slurm
-sinfo -p work1 -N -h -t idle -o '%N %c %m %G %f' | grep interconnect_hdr | grep interconnect_25ge | grep -v gpu: | wc -l
-sacctmgr -nP show assoc user=$USER format=account,qos,grptres,maxtres,maxjobs,maxsubmit
-sacctmgr -nP show qos normal format=name,grptres,maxtrespu,maxjobspu,maxsubmitpu
+bash cluster/e3_preflight.sh     # writes cluster/results/e3_preflight_<date>.txt
 ```
 
-The second line counts the whole idle CPU nodes the run could grow into
-now; growth also takes spare cores of partly used nodes, but whole nodes
-first. The last two show per-user or per-account limits (CPUs, jobs): a
-limit stops growth where it is reached, and the satellite that hits it is
-cancelled with its pending reason in the log. Then:
+It shows, each with what to look for: the code state; the base job's
+`--test-only`; your other jobs (submit E3 with nothing else running: limits
+count them, and pam_slurm_adopt adopts an ssh into your newest job on a
+node); the limits with their current use (`scontrol show assoc_mgr`), the
+association, account and QOS limits and the partition (growth to 442 md
+ranks needs about 380 satellite CPUs beyond the base 64, 7-8 running jobs
+and about 70,000 CPU-minutes, since each satellite asks for the job's time
+left, about 160 minutes); the backfill timing (bf_interval + bf_max_time =
+300 s gives the 320 s satellite wait and the 340 s acquisition bound E3 was
+sized with), MessageTimeout and KillWait; reservations; the nodes the pool
+would offer now, read with mscouple's own rule, with their CPU type and any
+owner partition (owner jobs preempt work1 jobs a whole node at a time); the
+growth steps E3 would take on that scan if every satellite started; and a
+`--test-only` of the first whole-node and the first spare-core satellite as
+the pool would shape them. A spare-core satellite on another user's GPU
+node has never been submitted: its `--test-only` says whether Palmetto
+admits one. Then:
 
 ```bash
 sbatch cluster/job_e3.slurm   # job J
 ```
 
-The baseline takes about 47 minutes. The auto run, if it grows as the
-simulation calibrated on E1 predicts, takes about 15-20 minutes: one node
-at a time, 60 -> 126 -> 190 -> ..., while the next node's predicted saving
-over the rest of the run repays its cost, stopping where md stops getting
-faster or the run is too close to its end. If it holds on one node, the
-report's decision lines say why (the predicted gain against the gain
-required). `squeue -u $USER` shows the satellites as `mscouple-<J>`.
+A job cut short (preempted, or the static run cut by the time limit) is
+resubmitted into the same directory; the finished auto run is kept when the
+settings match, and the report takes its satellite records from the job
+that ran it:
+
+```bash
+sbatch --export=ALL,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
+```
+
+The baseline takes about 47 minutes. The auto run starts at the derived 62
+md ranks (31x2x1) and grows one node at a time while the next node's
+predicted saving over the rest of the run repays its transition and
+acquisition. Driven by the real manager with E1's calibration it reaches
+374 md ranks in about 16 minutes with quiet telemetry (2.7-3.0x the
+baseline), and stops at 242 (about 18-19 minutes, 2.4-2.5x) when md drifts
+slower early in the run as it did in E1; 442 is not reached at 50,000
+exchanges. One acquisition of 150 s stops growth at 190; a satellite that
+does not start costs about 10 minutes at the count held, and its nodes are
+not offered again. Beyond the whole idle nodes, growth takes spare cores
+of other users' GPU nodes, up to two nodes per step and often of another
+CPU type, and md then runs at the slowest host's pace. A satellite pending
+on a user, account or QOS limit stops growth where it is. If the run holds,
+the report's hold lines say why (the predicted gain against the gain
+required); a hold whose record shows a quantile of 3 or more is the
+drift-aware lower bound on the saving, not md flattening. `squeue -u
+$USER` shows the satellites as `mscouple-<J>`; after the auto run, any of
+them still queued is cancelled before the baseline.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each
-peer's active service, transition cost, wall time), every decision that
-changed the count with its prediction beside the cycle measured after it,
-each growth attempt, the satellites' node types and Slurm's account of them,
-and the comparison: wall time of both runs, auto's speedup over the
-baseline, the largest and final md count, and node-hours. Copy it back as in
-step 4, leaving out the trajectories the scripts' `dump` writes (about 125 MB
-per run at 50,000 exchanges; the report does not read them, and Palmetto asks
-that transfers above 100 MB go through its data transfer nodes):
+peer's active service, transition cost, wall time), every boundary the
+manager placed with the controller's prediction beside the cycle measured
+after it, the proposals not carried out, each segment's last hold line,
+each growth attempt, the satellites' node types and Slurm's account of
+them, and the comparison: wall time of both runs, auto's speedup over the
+baseline (when both finished), the largest and final md count, and
+CPU-hours. Copy it back as in step 4, leaving out the trajectories the
+scripts' `dump` writes (about 90 MB per run at 50,000 exchanges; the report
+does not read them, and Palmetto asks that transfers above 100 MB go
+through its data transfer nodes), and the pre-flight output with it:
 
 ```bash
 rsync -a --exclude '*.lammpstrj' <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_<J> cluster/results/   # desktop
+rsync -a '<user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_preflight_*.txt' cluster/results/            # desktop
 ```

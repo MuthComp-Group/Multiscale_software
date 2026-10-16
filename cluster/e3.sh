@@ -45,6 +45,10 @@ source_dir="$(cd "${E3_INPUTS:-${repo_root}/example_couette}" && pwd)"
 job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc_nogrow.json alloc_grow.json
            settings.json report.txt satellite_nodes.txt satellites.txt inputs.diff)
 lib_keep_earlier "${job_files[@]}"
+# before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
+python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
+    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
+lib_guard_settings "auto static" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -89,9 +93,6 @@ trap lib_stop_sampler EXIT
 lib_ceiling
 e3_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
 
-python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
-    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static" "${job_files[@]}"
 bound=$(( exchanges * 75 / 1000 + 600 ))
 log "E3: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${runs}; md rank ceiling ${ceiling}," \
     "derived start ${start} on this job; static at ${static_ranks}; each run bounded at ${bound} s"
@@ -120,6 +121,12 @@ for run in ${runs}; do
                 python -m mscouple.allocation --fixed-ranks 1 > "${out_dir}/alloc_grow.json" || true
             fi
             run_mscouple auto "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -np auto "${cpu_lmp}" "${peers[@]}"
+            if (( fresh )) && [[ -n "${SLURM_JOB_ID:-}" ]]; then
+                # a satellite the manager could not cancel (an sbatch that timed out after Slurm
+                # made the job, a failed scancel) would hold its node through the static run
+                slurm_gap
+                scancel --user="${USER}" --name="mscouple-${SLURM_JOB_ID}" || true
+            fi
             if (( fresh )); then
                 satellite_record auto "${e3_start}"
             fi ;;

@@ -191,7 +191,7 @@ class ElasticTests(unittest.TestCase):
         self.assertEqual(pool.held_slots(), 8)
         self.assertEqual(pool.reachable_slots(), 8)       # idle nodes withheld during the backoff
         clock[0] += elastic.BACKOFF_S + 1
-        self.assertEqual(pool.reachable_slots(), 8 + 3 * 64)
+        self.assertEqual(pool.reachable_slots(), 8 + 2 * 64)  # the node it pended on is not offered again
 
     def test_unreachable_satellite_disables_growth(self):
         fake = FakeSlurm(ssh=False)

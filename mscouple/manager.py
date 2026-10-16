@@ -130,8 +130,11 @@ or, when none is named or the manager ended a hang, the retry runs on the
 job's own nodes. Growth is turned off for the run when a launch over
 satellites fails naming no host, or stalls, before its first coupled
 window while none has reached one, and at the second launch over
-satellites that stalls before its first coupled window or fails there
-naming a host on such an unproven path (retry_segment). A segment whose
+satellites that stalls or fails naming a host before its first coupled
+window, so a node class where every launch fails at start-up is not
+tried node after node; once a launch over satellites has worked, a second
+such failure that names a host keeps the satellites held and only stops
+adding more (retry_segment). A segment whose
 peers reached their stop (or the script's end) before mpirun failed or
 hung at teardown keeps its result. While the
 count holds, a safety boundary every 30 to 60 minutes (the measured
@@ -697,10 +700,13 @@ def failing_hosts(text, hosts):
     mpirun names the node of a failed rank or a lost daemon (Open MPI:
     '... on node c02 exited on signal 9', 'lost communication with a remote
     daemon', then '  Remote daemon: ... on node c02'; Hydra: 'c02: ...
-    terminated'). Only the log's last 400 lines are read.
+    terminated'). Only the log's last 400 lines are read, without Open MPI's
+    notices of components it skipped, which name every rank's node and end
+    in '(ignored)' (on a node without a GPU, four per rank: 'unable to open
+    mca_accelerator_cuda: libcuda.so.1 ...').
     """
     found = []
-    for line in text.splitlines()[-400:]:
+    for line in [line for line in text.splitlines() if not line.rstrip().endswith("(ignored)")][-400:]:
         if not FAILURE_WORDS.search(line) and not DAEMON_NODE.search(line):
             continue
         for host in hosts:
@@ -1213,7 +1219,7 @@ class Manager:
         self.startup_basis = {}               # launch key -> largest transition cost this manager measured
         self.first_start_s = None             # launch to first coupled status of this manager's first segment
         self.satellite_path_worked = False    # a launch over satellites reached a coupled window
-        self.path_strikes = 0                 # launches over satellites that stalled or failed on an unproven path
+        self.path_strikes = 0                 # launches over satellites that stalled or failed before coupling
         self.failed_counts = {}               # count -> failures of the first segment launched at it
         self.resume_ranks = None              # the count that ran the segment whose pair is resumed from
         self.every = {}                       # peer -> coupling cadence in steps, from its statuses
@@ -2816,10 +2822,14 @@ class Manager:
         every decision, when such a launch failed before its first coupled
         window naming no host while no launch over satellites had reached
         one in the run, or at the second strike: a launch over satellites
-        that stalled before its first coupled window, or failed there naming
-        a host while none had reached one (the first such host is only
-        blacklisted). The count is then lowered to the best candidate the
-        slots held place.
+        that stalled or failed naming a host before its first coupled
+        window, whether or not an earlier launch had reached one (the first
+        such host is only blacklisted; without the strike, growth would try
+        a node class whose launches fail at start-up node after node). When
+        a launch over satellites has reached a coupled window in the run and
+        the second strike names a host, the satellites held stay (they ran)
+        and only growth stops. The count is then lowered to the best
+        candidate the slots held place.
         A failure after SIGTERM or SIGUSR1, or one too close to the job's end
         for a relaunch (no_room_for_relaunch), is not retried. The controller
         is told of a retry (forget_segment), so it matches no window of the
@@ -2849,7 +2859,7 @@ class Manager:
                 except OSError:
                     text = ""
                 named = failing_hosts(text, hosts)
-            if (hung and not coupled) or (named and unproven):
+            if not coupled and (hung or named):
                 self.path_strikes += 1
             if named:
                 for host in named:
@@ -2866,14 +2876,19 @@ class Manager:
                 notes.append("terminated as hung, so no host is blamed; the retry runs on the job's own nodes"
                              if hung else "the log names no host; the retry runs on the job's own nodes")
             if (unproven and not named) or self.path_strikes >= 2:
-                self.pool.release(keep=0)
-                dropped = hosts
                 self.pool.active = False
-                notes.append(("no launch over satellites has reached a coupled window in this run"
-                              if unproven and not named else
-                              f"{self.path_strikes} launches over satellites stalled or failed before their first "
-                              f"coupled window") + ", so the launch path is the suspect and growth beyond this "
-                             "job is disabled")
+                if named and self.satellite_path_worked:
+                    # the path has worked: the satellites that ran keep running, nothing more is added
+                    notes.append(f"{self.path_strikes} launches over satellites stalled or failed before their "
+                                 f"first coupled window, so growth beyond the slots held is disabled")
+                else:
+                    self.pool.release(keep=0)
+                    dropped = hosts
+                    notes.append(("no launch over satellites has reached a coupled window in this run"
+                                  if unproven and not named else
+                                  f"{self.path_strikes} launches over satellites stalled or failed before their "
+                                  f"first coupled window") + ", so the launch path is the suspect and growth beyond "
+                                 "this job is disabled")
         count = failed
         previous = self.resume_ranks
         if resume_from is not None and previous is not None and previous != failed:
@@ -2888,6 +2903,7 @@ class Manager:
                 notes.append(self.ban_count(segment, failed, previous))
         if count > self.placeable() and (self.pool or self.batch):
             count = self.best_at_or_below(self.placeable(), floor=1)
+            notes.append(f"the slots still held place {count}")
         self.ranks[self.cpu] = count
         if count != failed:
             for entry in self.verified:

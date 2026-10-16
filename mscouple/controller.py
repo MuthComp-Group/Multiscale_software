@@ -322,7 +322,9 @@ move is verified; the lazy gate is waived, the regret being measured.
 Only an identified model replaces a revert: the unidentified prior
 predicted the change that failed. When such a replacement fails too and
 the failed count it left is banned, it returns to the count the first
-change left (``revert_home``), measured faster. A revert record carries
+change left (``revert_home``), measured faster; a replacement lying
+between those two counts bans its own count alone, since its region
+would cover the count it returns to. A revert record carries
 ``reverted_from``, is never verified itself and never returns a banned
 count. A count the acceptance test rejected is banned exactly. The
 manager's start snap (a derived start moved onto the candidate set once
@@ -3234,24 +3236,34 @@ class Controller:
         # scaling, _fit_cpu), a release that did not make it faster every count at or
         # below it. A growth measured slower within the bound is reverted on its point
         # estimate and bans that count alone (until the region bans expire): one noisy
-        # verification bans no region and refutes no prior.
+        # verification bans no region and refutes no prior. A replacement of a revert
+        # that lies between the count the first change left (home, measured faster) and
+        # the failed count also bans its count alone: its region would cover home, and a
+        # revert never returns a banned count.
+        home = p.get("home")
+        covers_home = home is not None and (home > to if to > back else home < to)
         if to > back:
             if change <= bound:
                 self.ban_counts.add(int(to))
                 reason = (f"growth {back} -> {to} measured {change:+.1%} slower, within the bound "
                           f"{bound:.1%} over every window available; ")
             else:
-                self.ban_above = to if self.ban_above is None else min(self.ban_above, to)
+                if covers_home:
+                    self.ban_counts.add(int(to))
+                else:
+                    self.ban_above = to if self.ban_above is None else min(self.ban_above, to)
                 self.refuted_above = to if self.refuted_above is None else min(self.refuted_above, to)
                 reason = f"growth {back} -> {to} slowed the cycle by {change:+.1%} (bound {bound:.1%}); "
         else:
-            self.ban_below = to if self.ban_below is None else max(self.ban_below, to)
+            if covers_home:
+                self.ban_counts.add(int(to))
+            else:
+                self.ban_below = to if self.ban_below is None else max(self.ban_below, to)
             reason = (f"release {back} -> {to} did not make the cycle faster ({change:+.1%}, "
                       f"standard error {se:.1%}); ")
         if self.is_banned(back) or back > reachable or back < self.min_ranks:
             # a replacement of a revert (the failed count it left is banned) returns to the
             # count the failed change before it left, known faster, rather than holding
-            home = p.get("home")
             if (home is not None and home != to and not self.is_banned(home)
                     and self.min_ranks <= home <= reachable):
                 return (int(home), reason + f"cannot return to {back}; returning to {home}, which the change "

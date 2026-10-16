@@ -64,7 +64,8 @@ def status_hosts(seg):
 
 def failure_lines(seg, limit=10):
     """The lines of a segment's mpirun log that name a failure, as the manager reads it; else its last 5."""
-    lines = [line.rstrip() for line in sr.text(seg / "coupling.log").splitlines()[-400:] if line.strip()]
+    lines = [line.rstrip() for line in sr.text(seg / "coupling.log").splitlines()
+             if line.strip() and not line.rstrip().endswith("(ignored)")][-400:]
     named = [line for line in lines if not DRIVER_NOTE.match(line)
              and (mgr.FAILURE_WORDS.search(line) or mgr.DAEMON_NODE.search(line))]
     return named[-limit:] if named else lines[-5:]

@@ -37,7 +37,11 @@ Both kinds ask for the base job's memory per CPU, and a node offers no more
 slots than its free memory holds at that rate (less the memory the site keeps
 for the system, MemSpecLimit). Satellites are not requeued. They may only
 start promptly: one not running within the grace period is cancelled, the
-pending reason is logged, and the run continues at the slots it holds. In a
+pending reason is logged, and the run continues at the slots it holds. Its
+nodes are not offered again (the best fit would ask for the same nodes
+after every backoff); one held back by a limit of the user, account or
+QOS (a pending reason such as QOSMaxCpuPerUserLimit) ends growth for the
+run, since the slots the run holds count against it. In a
 busy partition a low-priority job starts in a backfill cycle, which begins
 bf_interval seconds after the previous one ended and may run bf_max_time
 seconds (default bf_interval); a job submitted while one runs waits for the
@@ -350,6 +354,7 @@ class SlurmPool:
         self.active = bool(self.job and self.base and runner(["sinfo", "--version"]))
         self.satellites = []      # dict(job, kind, hosts=[(host, slots)])
         self.blacklisted = set()  # hosts a failed segment named; never offered again
+        self.passed_over = set()  # nodes a satellite did not start on within its wait; never offered again
         self.ssh_checked = False
         self._scan = (None, ([], []))
         self.backoff_until = 0.0
@@ -370,8 +375,8 @@ class SlurmPool:
         return sum(n for _, n in self.base) + sum(n for s in self.satellites for _, n in s["hosts"])
 
     def mine(self):
-        """Hosts the pool never offers: the base job's, those its satellites hold, blacklisted ones."""
-        return {h for h, _ in self.base} | set(self.satellite_hosts()) | self.blacklisted
+        """Hosts the pool never offers: the base job's, its satellites', blacklisted and passed-over ones."""
+        return {h for h, _ in self.base} | set(self.satellite_hosts()) | self.blacklisted | self.passed_over
 
     def scan(self):
         """(whole, spare): the offers (node_offer) of the job's partition, most slots first.
@@ -679,8 +684,19 @@ class SlurmPool:
                 failed = True
                 why = (f"{state or 'unknown'}{', ' + reason if reason else ''}" if state != "RUNNING"
                        else "running, but neither its start file nor scontrol gave its CPUs per node")
+                if state == "PENDING" and re.search(r"Limit\b", reason or ""):
+                    # a limit of the user, account or QOS, which the slots held count against:
+                    # no later acquisition can start either
+                    self.active = False
+                    self.say(f"grow: satellite {job} for {text} did not start within {limit:.0f} s ({why}); "
+                             f"cancelled; a limit, which the slots held count against, so growth stops here")
+                    continue
+                if state != "RUNNING":
+                    # the scheduler did not start a job on these nodes in time (a reservation, a
+                    # job planned there): the next plan takes other offers
+                    self.passed_over |= {o["name"] for o in chosen}
                 self.say(f"grow: satellite {job} for {text} did not start within {limit:.0f} s ({why}); "
-                         f"cancelled")
+                         f"cancelled" + ("; its nodes are not offered again" if state != "RUNNING" else ""))
                 continue
             self.last_acquisition["starts"][job] = None if start_s is None else round(start_s, 1)
             if not self.ssh_checked:

@@ -23,7 +23,8 @@ constraint naming two interconnects), and the run's provenance showed that
 Palmetto's Open MPI has no ssh launcher, so a launch over satellites cannot
 start with it (Status 2026-10-15). On 2026-10-15/16, after the move to
 Open MPI 5.0.1, E1's grow run grew onto a second node and back as
-scheduled (Status 2026-10-16). Gate B was
+scheduled, and E3, the final goal at 50,000 exchanges, was set up, reviewed
+before submission and fixed (Status 2026-10-16). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -119,12 +120,100 @@ on to 286 -> 374 -> 442, 863 s against 2,787 s (3.2x); at 100,000, on to
 points, 100,000 exchanges), the controller stops at the fastest count or one
 step short of it: c = 0.01 ms per rank -> 442 (fastest 506), 0.02 -> 374
 (374), 0.04 -> 286 (286). Scaling past 126 is unmeasured: 51,000 atoms
-leave about 200 per rank at 250 ranks, and above 256 ranks the 12 A ghost
-cutoff needs more than one ghost exchange per direction, so E3's path is
-whatever md's measured scaling allows. The job: `cluster/job_e3.slurm`
-(`e3.sh`, `e3_report.py`), first the user's own `-np auto` line with growth
-on, then 60 md ranks static on the node as the baseline; inputs copied with
-only the run lines scaled (`inputs.diff`).
+leave about 200 per rank at 250 ranks, and past 126 ranks every candidate on
+E3's path needs 2-4 ghost exchanges in x or y with the 12 A ghost cutoff
+(190 = 19x5x2 needs 3 in x), as does the `-np auto` start, 62 = 31x2x1 (4
+in x); E1's 60 = 5x4x3 and 126 = 7x6x3 need one, and only 256 = 8x8x4, not a
+candidate, keeps one. E3's first step past E1's measurements therefore
+crosses that change, and its path is whatever md's measured scaling allows.
+The job: `cluster/job_e3.slurm` (`e3.sh`, `e3_report.py`), first the user's
+own `-np auto` line with growth on, then 60 md ranks static on the node as
+the baseline; inputs copied with only the run lines scaled (`inputs.diff`).
+
+**E3 pre-flight review (2026-10-16).** One workflow, four lenses
+(controller, satellite pool, harness and report, site) with a verifier
+each, on code 749b3dea. No blocker. What to expect, corrected: the figures
+above drove the controller alone. Driven by the real manager (the real
+Manager, Controller and grid on fake drivers, E1's calibration and costs),
+the run starts at the derived 62, not 60 (the start snap does not pay), and
+grows one node at a time, 62 -> 126 -> 190 -> 242 -> 286 -> 374, in 926-1,023
+s against 2,787 s static (2.7-3.0x); the step to 442 fails its gate (31.0 s
+predicted over the 25,884 exchanges left against 31.75 s required), so 442
+is not reached at 50,000 exchanges. With E1's start-up drift (md 10% slower
+over the first ~5,000 exchanges) 3 of 5 emulated runs held at 242 to the end
+(1,095-1,136 s, 2.45-2.55x): the null relaunch pairs two points taken on the
+trend, the drift quantile comes out at 3.0-4.3, and the lower bound on the
+next step's saving stays below its cost. A hold whose reason reads "does
+not exceed the transition cost" with a record quantile of 3 or more is that
+drift-aware bound at work, not md flattening. One acquisition of 150 s stops
+growth at 190 (1,209 s); one satellite that does not start costs about 620
+s at the count held (its 320 s wait and the 300 s backoff). No safety
+boundary or probe can act in E3 (a safety boundary needs 1,800 s held and
+more than an hour of work exposed; the whole run at 62 ranks is 2,787 s).
+Beyond the whole idle nodes (E1's scan offered one, against 192 nodes with
+spare cores), growth takes spare cores of other users' GPU nodes, up to two
+nodes per step, often of another CPU type (node2087-2120 are Xeon Gold
+6258R; the GPU peer ran about 1.5x slower there in the sizing jobs); md's
+static decomposition then runs at the slowest host's pace. Satellites on
+GPU nodes have never been submitted. Transitions onto more hosts will cost
+more than E1's 8.9 s (read_restart's special-bonds pass took 1.0 s on two
+nodes against 0.003-0.006 s on one; imports 3.6 s at 126 ranks against 2.2
+s at 60). Fixed after the review (no new unit tests; one existing test
+adapted, the pending satellite's node no longer offered again):
+- controller: a failed replacement of a revert that lies between the
+  count the first change left (home) and the failed count bans its own
+  count alone. Before, its region ban covered home, so the run was
+  trapped at the slower count with the extra node (emulated: 182 ranks on
+  three nodes for 44,875 exchanges at 32.4 ms against 29.7 ms at 126);
+- manager: the failure rule skips Open MPI's component-load notices,
+  which end in "(ignored)" and name every rank's node on a node without a
+  GPU (256 lines from node0425 in E1's seg01); before, any failure early
+  in a launch over a CPU-only satellite blamed and blacklisted every such
+  satellite;
+- manager: every launch over satellites that stalls or fails naming a
+  host before its first coupled window is a strike, also after the path
+  worked, so the second turns growth off. Before, once one launch had
+  coupled, a node class whose launches fail at start-up was tried node
+  after node without bound. Once a launch over satellites has worked, the
+  second strike keeps the satellites held (the retry runs at the count
+  that ran) and only stops adding more; before any has worked it still
+  returns them all. Owner-relevant: two independent node faults before
+  coupling now end growth for the run;
+- pool: a satellite pending on a limit (a reason such as
+  QOSMaxCpuPerUserLimit or AssocGrpCpuLimit) ends growth for the run;
+  before, it was retried about every 10 minutes, each time blocking the
+  manager 320 s. Any other satellite that does not start within its wait
+  has its nodes passed over for the rest of the run; before, best fit asked
+  for the same nodes after every backoff, so one blocked first-choice node
+  (a reservation within the satellite's ~160 min, a job planned there)
+  stopped all growth. Owner-relevant: a passed-over node is not retried
+  even when it frees later;
+- harness: settings are checked before the input copy rewrites `inputs/`
+  (a refused resubmission left the kept runs' scripts at the refused
+  length); after the auto run, satellites of this job still in the queue
+  are cancelled before the static run;
+- report: decisions are the boundaries the manager placed (its "stop at
+  cycle" lines, the null relaunch marked), each with the controller's
+  prediction and the cycle measured at the count launched; proposals not
+  carried out are listed as such; each segment's last hold line, the last
+  stationary hold record (pick, gain against required, lower bound on the
+  saving, quantile) and the last decision say why the run held; the
+  speedup is printed only when both runs finished with rc 0; the pool
+  snapshot and satellite records come from the job that ran auto when a
+  resubmission kept it; CPU-hours (satellites by AllocCPUS x Elapsed)
+  replace node-hours by host count; Health flags a change of either
+  peer's atom count (in.dpd ignores lost atoms) and auto and static runs
+  of different scripts (run.json identity).
+Not changed: a hang or a failure naming no host still returns every
+satellite (retry_segment's documented design; keeping the old satellites
+would make an old satellite's fault end the run). For the owner, not done:
+preferring the base node's CPU type among spare-core offers, taking every
+spare core of a node named, and ranking offers by preemption exposure
+(nodes of owner partitions can preempt work1 jobs a whole node at a time;
+E1 was preempt-eligible from its start, and E3 has `--no-requeue`); each
+changes the 2026-10-14 rule (most spare cores first, only the slots still
+needed). The site checks the review proposed run as `cluster/e3_preflight.sh`
+on the login node before submitting (README section 8).
 
 ## Status 2026-10-15
 
@@ -1583,6 +1672,7 @@ cores, one GPU):
 
 | Date | Decision | Consequence |
 | --- | --- | --- |
+| 2026-10-16 | E3 pre-flight review fixes: a failed replacement between home and the failed count bans its count alone; Open MPI's "(ignored)" notices blame no host; any pre-coupled failure over satellites is a strike; a satellite pending on a limit ends growth, one that does not start otherwise has its nodes passed over; the E3 report shows launched decisions, holds and CPU-hours. | Status 2026-10-16; owner-relevant: the strike and passed-over rules; open for the owner: CPU type and preemption in the choice of offers. |
 | 2026-10-16 | Owner: E3 runs `example_couette` at 50,000 exchanges, its scripts copied with only their run lines scaled; the goal is the wall-time optimum the controller reaches by growing one node at a time, not a fixed count. | `cluster/job_e3.slurm`, `e3.sh`, `e3_report.py` (Status 2026-10-16). |
 | 2026-10-15 | Owner: no more unit tests for this project; existing ones are adapted minimally when a change breaks them. The build job asks for no GPU (compiling needs none); the check job test-runs the GPU build. Palmetto's stack moves to Open MPI 5.0.1, whose PRRTE has an ssh launcher. Whole idle nodes are taken by best fit. | Status 2026-10-15; the tests added while fixing E1 were removed. |
 | 2026-10-09 | Fixes of the check of v6 (32 agents; 15 findings upheld, 5 medium): no verification of a change a failed segment decided (also after a reload, from the manager's retry events); no pair across any retry boundary; a hold naming a probe written whenever the record before it named none; a forced release onto a banned count says so; documents and run notes corrected. | 406 + 4 unit tests pass (each of eight more mutants fails its test); the final code's simulator matrix matches v5 run for run in its decisions, wall time and consults, with 13% smaller decision records. Gate B unchanged: not met (five rows of four scenarios). |

@@ -11,18 +11,27 @@ with the reason it ended, the end of its output when it failed, and per
 segment the md ranks, the nodes each peer ran on, the steady telemetry
 windows with the median cycle and each peer's active service, the GPU
 peer's MUI work, the transition cost into the segment and its wall time
-(cluster/e1_report.py's segment table). For auto: every decision that
-changed the count (the controller's, or the manager's start snap and
-probes), with what it predicted beside the cycle then measured at the new
-count; each growth attempt (slots wanted and gained, the wait allowed, each
-satellite's start after sbatch, the ssh check); the manager's growth,
+(cluster/e1_report.py's segment table). For auto: every boundary the
+manager placed (its log's "stop at cycle ..., next ranks N" lines, the
+null relaunch marked), with the controller's prediction for a change beside
+the cycle then measured at the count launched; the controller's proposals
+that were not carried out (a short grant, too few cycles left); each
+segment's last hold line, which says why the count held, the run's last
+stationary hold record (pick, gain predicted against required, the lower
+bound on the saving and the drift quantile) and the manager's last
+decision; each growth attempt (slots wanted and gained, the wait allowed,
+each satellite's start after sbatch, the ssh check); the manager's growth,
 shrink, schedule and failure lines; the satellites' nodes and Slurm's
-account of them. Then the comparison: wall time of each run, auto's speedup
-over static, the largest md count and node count auto reached and where it
-ended, and node-hours (the job's node for the run plus the satellites' held
-time). Health: exit codes, run states, failed or retried segments, dangerous
-builds and error lines. Values to read, nothing judged; standard library and
-the repository's mscouple package only.
+account of them (from DIR, or from the earlier job whose auto run a
+resubmission kept). Then the comparison: wall time of each run, auto's
+speedup over static (only when both finished with rc 0), the largest md
+count and node count auto reached and where it ended, and CPU-hours (the
+job's CPUs for the run plus each satellite's CPUs for the time it was
+held) with their node equivalent. Health: exit codes, run states, failed or
+retried segments, dangerous builds, error lines, a peer's atom count that
+changed during a run (in.dpd ignores lost atoms), and runs whose scripts or
+inputs differ (run.json identity). Values to read, nothing judged; standard
+library and the repository's mscouple package only.
 """
 
 import json
@@ -35,6 +44,15 @@ import e1_report as e1      # noqa: E402  the segment table, failure lines, sate
 e0, sr = e1.e0, e1.sr
 
 RUNS = ("auto", "static")
+STAMP = r"^\[manager [\d:]+\] "
+SEGMENT_LINE = re.compile(STAMP + r"segment (\d+): \S+ ranks (\d+), window")
+# a boundary the manager placed: 'window W, cycle C: <reason>; stop at cycle S (<detail>), next ranks N'
+LAUNCHED = re.compile(STAMP + r"window (\d+), cycle (\d+): (.*); stop at cycle (\d+) \((.*)\), next ranks (\d+)$")
+HOLD = re.compile(STAMP + r"window (\d+), cycle (\d+): hold \((.*)\)(?:; next consult in \d+ windows)?$")
+# a proposal the manager did not carry out: too few cycles left, or no stop could be placed
+NOT_CARRIED = re.compile(STAMP + r"(window \d+(?:, cycle \d+)?: .*(?:only \d+ cycles remain, hold|"
+                         r"no boundary this window))$")
+LAST_DECISION = re.compile(STAMP + r"last decision: (.*)$")
 
 
 def run_wall(run):
@@ -50,20 +68,6 @@ def segment_walls(run):
             if not r.get("event") and "segment" in r}
 
 
-def hostlist_count(text):
-    """Number of nodes in a Slurm hostlist such as 'node[0425-0427,0500],node0612'."""
-    count = 0
-    for item in re.findall(r"[^,\[]+(?:\[[^\]]*\])?", text or ""):
-        ranges = re.search(r"\[([^\]]*)\]", item)
-        if not ranges:
-            count += 1 if item.strip() else 0
-            continue
-        for part in ranges.group(1).split(","):
-            lo, _, hi = part.partition("-")
-            count += (int(hi) - int(lo) + 1) if hi.isdigit() and lo.isdigit() else 1
-    return count
-
-
 def elapsed_s(text):
     """Seconds of a sacct Elapsed such as '1-02:03:04', '02:03:04' or '03:04'."""
     days, _, rest = (text or "").rpartition("-")
@@ -73,8 +77,8 @@ def elapsed_s(text):
     return (int(days) if days.isdigit() else 0) * 86400 + parts[-3] * 3600 + parts[-2] * 60 + parts[-1]
 
 
-def satellite_node_seconds(path):
-    """Node-seconds the satellite jobs held (sacct: Elapsed x nodes), and how many there were."""
+def satellite_cpu_seconds(path):
+    """CPU-seconds the satellite jobs held (sacct: Elapsed x AllocCPUS), and how many there were."""
     lines = [line for line in sr.text(path).splitlines() if line.strip()]
     if len(lines) < 2:
         return 0.0, 0
@@ -85,17 +89,155 @@ def satellite_node_seconds(path):
         if not row.get("JobID") or not row.get("Start") or row.get("Start") in ("Unknown", "None"):
             continue
         jobs += 1
-        total += elapsed_s(row.get("Elapsed")) * max(1, hostlist_count(row.get("NodeList")))
+        cpus = row.get("AllocCPUS", "")
+        total += elapsed_s(row.get("Elapsed")) * (int(cpus) if cpus.isdigit() else 0)
     return total, jobs
 
 
-def decisions(run):
-    """The decision records that changed the count, in order."""
-    out = []
+def records_dir(d):
+    """Where the auto run's pool snapshot and satellite records are: DIR, else the newest earlier*/ holding them.
+
+    satellite_record writes satellites.txt in every job that ran auto; a
+    resubmission that kept a finished auto run moved that job's records to
+    earlier<k>/ and wrote none.
+    """
+    if (d / "satellites.txt").exists():
+        return d
+    earlier = [p for p in d.glob("earlier*") if (p / "satellites.txt").exists() and p.name[7:].isdigit()]
+    return max(earlier, key=lambda p: int(p.name[7:])) if earlier else d
+
+
+def base_cpus(d):
+    """CPUs of the job's own node(s), from scontrol.txt; None when unknown."""
+    m = re.search(r"\bNumCPUs=(\d+)", sr.text(d / "scontrol.txt"))
+    return int(m.group(1)) if m else None
+
+
+def manager_segments(run):
+    """{segment: {ranks, launched, hold, not_carried}} from a run's manager.log, and its last decision line.
+
+    launched is the boundary the manager placed in that segment, (window,
+    cycle, reason, stop, next ranks), or None; hold the segment's last hold
+    line, (window, cycle, reason); not_carried the proposals it did not
+    carry out.
+    """
+    segs, current, last = {}, None, None
+    for line in sr.text(run / "manager.log").splitlines():
+        line = line.rstrip()
+        m = SEGMENT_LINE.match(line)
+        if m:
+            current = int(m.group(1))
+            segs[current] = dict(ranks=int(m.group(2)), launched=None, hold=None, not_carried=[])
+            continue
+        m = LAST_DECISION.match(line)
+        if m:
+            last = m.group(1)
+            continue
+        if current is None:
+            continue
+        m = LAUNCHED.match(line)
+        if m:
+            segs[current]["launched"] = (int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)),
+                                         int(m.group(6)))
+            continue
+        m = HOLD.match(line)
+        if m:
+            segs[current]["hold"] = (int(m.group(1)), int(m.group(2)), m.group(3))
+            continue
+        m = NOT_CARRIED.match(line)
+        if m:
+            segs[current]["not_carried"].append(m.group(1))
+    return segs, last
+
+
+def count_changes(run):
+    """{segment: [records]}: the decision records that proposed another count, in order."""
+    out = {}
     for r in sr.jsonl(run / "decisions.jsonl"):
         if r.get("choice") is not None and r.get("current_ranks") is not None and r["choice"] != r["current_ranks"]:
-            out.append(r)
+            out.setdefault(r.get("segment"), []).append(r)
     return out
+
+
+def atom_counts(run):
+    """{peer: (atoms_total in the run's first monitor row, in its last)} over the run's segments."""
+    out = {}
+    for seg in sorted(p for p in run.iterdir() if p.is_dir() and e0.SEG.match(p.name)):
+        for path in sorted(seg.glob("*_monitor.jsonl")):
+            rows = [r["atoms_total"] for r in sr.jsonl(path) if isinstance(r.get("atoms_total"), (int, float))]
+            if rows:
+                peer = path.name[:-len("_monitor.jsonl")]
+                out[peer] = (out.get(peer, (rows[0],))[0], rows[-1])
+    return out
+
+
+def prediction(r):
+    """The prediction of a count-changing record, for its decision line."""
+    predicted = r.get("t_pick_ms", r.get("predicted_ms"))
+    text = f"cycle {sr.fmt(r.get('t_current_ms'))} ms, predicted {sr.fmt(predicted)} ms"
+    if r.get("predicted_gain_s") is not None:
+        text += (f", gain predicted {sr.fmt(r['predicted_gain_s'], 0)} s against "
+                 f"{sr.fmt(r.get('required_gain_s'), 0)} s required")
+    return text + f", {r.get('remaining_cycles') or 0} cycles left"
+
+
+def print_decisions(run, rows):
+    """The boundaries the manager placed, the proposals it did not carry out, and why the count held."""
+    by_index = {row["index"]: row for row in rows}
+    segs, last = manager_segments(run)
+    changes = count_changes(run)
+    used = set()
+    for index in sorted(segs):
+        seg = segs[index]
+        launched = seg["launched"]
+        if launched:
+            window, cycle, reason, stop, nxt_ranks = launched
+            nxt = by_index.get(index + 1)
+            ran = nxt["ranks"] if nxt else None
+            if nxt_ranks == seg["ranks"]:
+                print(f"  seg{index:02d} window {window}: null relaunch at {nxt_ranks} (stop at cycle {stop})"
+                      + (f"; seg{index + 1:02d} ran {ran} (the start snap or probe it carried)"
+                         if ran is not None and ran != nxt_ranks else ""))
+            else:
+                # the record the boundary carries out: the segment's last proposal of another count
+                record = (changes.get(index) or [None])[-1]
+                if record is not None:
+                    used.add(id(record))
+                measured = (f"then measured {sr.fmt(nxt['stats']['op']['cycle'])} ms at {ran} in seg{index + 1:02d}"
+                            if nxt and nxt["stats"] and ran == nxt_ranks else
+                            f"seg{index + 1:02d} ran {ran if ran is not None else '?'} md ranks"
+                            + (", failed" if nxt and nxt["error"] else ""))
+                print(f"  seg{index:02d} window {window}: {seg['ranks']} -> {nxt_ranks} (stop at cycle {stop}; "
+                      + (prediction(record) + "; " if record else "") + f"{measured}): {reason[:220]}")
+        for line in seg["not_carried"]:
+            print(f"  seg{index:02d} not carried out: {line[:260]}")
+        if seg["hold"]:
+            window, cycle, reason = seg["hold"]
+            print(f"  seg{index:02d} last hold, window {window}, cycle {cycle}: {reason[:300]}")
+    unused = [r for index in sorted(changes, key=lambda i: -1 if i is None else i) for r in changes[index]
+              if id(r) not in used]
+    for r in unused[:12]:
+        print(f"  seg{(r.get('segment') or 0):02d} proposal not carried out: {r['current_ranks']} -> {r['choice']} "
+              f"({r.get('action')}; {prediction(r)}): {(r.get('reason') or '')[:160]}")
+    if len(unused) > 12:
+        print(f"  ... and {len(unused) - 12} more proposals not carried out (decisions.jsonl)")
+    holds = [r for r in sr.jsonl(run / "decisions.jsonl")
+             if r.get("stationary") and r.get("choice") == r.get("current_ranks") and r.get("pick") is not None]
+    if holds:
+        r = holds[-1]
+        parts = [f"at {r.get('current_ranks')}, pick {r.get('pick')}"]
+        if r.get("predicted_gain_s") is not None:
+            parts.append(f"gain predicted {sr.fmt(r['predicted_gain_s'], 0)} s against "
+                         f"{sr.fmt(r.get('required_gain_s'), 0)} s required")
+        if r.get("lcb_saving_ms") is not None:
+            parts.append(f"lower bound on the saving {sr.fmt(r['lcb_saving_ms'], 2)} ms")
+        if r.get("quantile") is not None:
+            parts.append(f"quantile {sr.fmt(r['quantile'], 2)}")
+        parts.append(f"{r.get('remaining_cycles') or 0} cycles left")
+        print(f"  last stationary hold record (seg{(r.get('segment') or 0):02d}, {r.get('consults') or 1} consult(s)): "
+              + ", ".join(parts))
+    if last:
+        print(f"  last decision: {last[:300]}")
 
 
 def main(argv):
@@ -113,7 +255,10 @@ def main(argv):
     for line in sr.text(d / "inputs.diff").splitlines():
         if re.match(r"^[-+]\s*run\s+\d+", line):
             print(f"  inputs: {line}")
-    offer = sr.load_json(d / "alloc_grow.json") or {}
+    kept = records_dir(d)
+    if kept != d:
+        print(f"  the auto run's pool snapshot and satellite records: {kept.name}/ (the job that ran it)")
+    offer = sr.load_json(kept / "alloc_grow.json") or {}
     pool = offer.get("pool") or {}
     base = {e1.short(h) for h, _ in pool.get("base_nodes") or []} or \
         {e1.short(e0.env_line(env)[1]) for env in e0.env_files(d)}
@@ -121,10 +266,11 @@ def main(argv):
         print(f"  pool before the auto run: {pool.get('reason')}; fabric {pool.get('fabric')}; memory per CPU "
               f"{pool.get('mem_per_cpu')} MB; start allowed {pool.get('grace_s')} s; whole idle nodes "
               f"{len(pool.get('idle_nodes') or [])} {[h for h, _ in pool.get('idle_nodes') or []][:12]}; "
-              f"spare-core nodes {len(pool.get('spare_nodes') or [])}; reachable md ceiling "
+              f"spare-core nodes {len(pool.get('spare_nodes') or [])} "
+              f"{[f'{h} {n}' for h, n in pool.get('spare_nodes') or []][:8]}; reachable md ceiling "
               f"{offer.get('reachable_ceiling')}")
 
-    bad, walls, summary = [], {}, {}
+    bad, walls, summary, ends, identity = [], {}, {}, {}, {}
     for name in RUNS:
         run = d / name
         if not run.is_dir():
@@ -136,6 +282,8 @@ def main(argv):
         reason = state.get("reason")
         rc = sr.text(d / f"{name}.rc").strip() or "?"
         walls[name] = run_wall(run)
+        ends[name] = (state.get("state"), rc)
+        identity[name] = state.get("identity")
         print(f"\n{name}: state {state.get('state')}, rc {rc}" + (f"; {reason}" if reason else "")
               + (f"; wall {walls[name]:.0f} s" if walls[name] is not None else ""))
         if rc != "0":
@@ -165,20 +313,8 @@ def main(argv):
             if row["error"]:
                 for line in e1.failure_lines(row["dir"]):
                     print(f"      mpirun: {line}")
-        by_index = {row["index"]: row for row in rows}
         if name == "auto":
-            for r in decisions(run):
-                nxt = by_index.get((r.get("next_index") or (r.get("segment", -1) + 1)))
-                measured = nxt["stats"]["op"]["cycle"] if nxt and nxt["stats"] else None
-                predicted = r.get("t_pick_ms", r.get("predicted_ms"))
-                gains = ""
-                if r.get("predicted_gain_s") is not None:
-                    gains = (f", gain predicted {sr.fmt(r['predicted_gain_s'], 0)} s against "
-                             f"{sr.fmt(r.get('required_gain_s'), 0)} s required")
-                print(f"  decision in seg{r.get('segment', 0):02d}: {r['current_ranks']} -> {r['choice']} "
-                      f"({r.get('action')}; cycle {sr.fmt(r.get('t_current_ms'))} ms, predicted "
-                      f"{sr.fmt(predicted)} ms, then measured {sr.fmt(measured)} ms{gains}; "
-                      f"{(r.get('remaining_cycles') or 0)} cycles left): {(r.get('reason') or '')[:160]}")
+            print_decisions(run, rows)
             records = sr.jsonl(run / "segments.jsonl")
             for r in (r for r in records if r.get("event") == "grow"):
                 took = r.get("acquisition_s", r.get("blocked_s"))
@@ -202,13 +338,19 @@ def main(argv):
                 or failed or rs["events"]):
             bad.append(f"{name} (rc {rc}, state {state.get('state')}, {failed} failed segment(s), "
                        f"events {rs['events']}, {rs['dangerous']} dangerous builds, {rs['errors']} error lines)")
+        for peer, (first, last) in sorted(atom_counts(run).items()):
+            if first != last:
+                bad.append(f"{name} ({peer} atoms {first:g} at the start, {last:g} at the end)")
+    if identity.get("auto") and identity.get("static") and identity["auto"] != identity["static"]:
+        bad.append(f"auto and static ran different scripts or inputs (run.json identity "
+                   f"{identity['auto'][:12]} against {identity['static'][:12]})")
 
-    nodes = e1.satellite_nodes(d / "satellite_nodes.txt")
+    nodes = e1.satellite_nodes(kept / "satellite_nodes.txt")
     if nodes:
         print("\nsatellite nodes:")
         for node, cpus, mem, threads, features in nodes:
             print(f"  {node}: {cpus} CPUs, {mem} MB, {threads} threads per core; {', '.join(features)}")
-    accounts = [line for line in sr.text(d / "satellites.txt").splitlines() if line.strip()]
+    accounts = [line for line in sr.text(kept / "satellites.txt").splitlines() if line.strip()]
     if accounts:
         print("\nsatellite jobs (sacct):")
         for line in accounts:
@@ -216,20 +358,39 @@ def main(argv):
 
     print("\ncomparison:")
     auto_wall, static_wall = walls.get("auto"), walls.get("static")
+    cpus = base_cpus(d)
     if summary:
         print(f"  auto: md ranks {summary.get('final')} at the end, at most {summary.get('largest')} on "
               f"{summary.get('nodes')} node(s)" + ("" if summary.get("grew") else "; it stayed on the job's node"))
+
+    def unfinished(name):
+        state, rc = ends.get(name, (None, None))
+        return "" if (state, rc) == ("finished", "0") else f" (state {state}, rc {rc}: not finished)"
+
     if auto_wall is not None:
-        held_s, jobs = satellite_node_seconds(d / "satellites.txt")
-        print(f"  auto: wall {auto_wall:.0f} s; node-hours {(auto_wall + held_s) / 3600:.2f} (the job's node "
-              f"{auto_wall / 3600:.2f}, {jobs} satellite job(s) {held_s / 3600:.2f})")
+        held_s, jobs = satellite_cpu_seconds(kept / "satellites.txt")
+        if cpus:
+            total = cpus * auto_wall + held_s
+            print(f"  auto: wall {auto_wall:.0f} s{unfinished('auto')}; CPU-hours {total / 3600:.1f} (the job's "
+                  f"{cpus} CPUs {cpus * auto_wall / 3600:.1f}, {jobs} satellite job(s) {held_s / 3600:.1f}), "
+                  f"{total / cpus / 3600:.2f} node-hours of {cpus} CPUs")
+        else:
+            print(f"  auto: wall {auto_wall:.0f} s{unfinished('auto')}; {jobs} satellite job(s) held "
+                  f"{held_s / 3600:.1f} CPU-hours (the job's CPU count unknown: no scontrol.txt)")
     if static_wall is not None:
-        print(f"  static: wall {static_wall:.0f} s; node-hours {static_wall / 3600:.2f}")
-    if auto_wall and static_wall:
+        print(f"  static: wall {static_wall:.0f} s{unfinished('static')}"
+              + (f"; CPU-hours {cpus * static_wall / 3600:.1f}, {static_wall / 3600:.2f} node-hours of {cpus} CPUs"
+                 if cpus else ""))
+    if auto_wall and static_wall and not unfinished("auto") and not unfinished("static"):
         print(f"  auto against static: {static_wall / auto_wall:.2f}x faster ({static_wall - auto_wall:.0f} s saved)")
+    elif auto_wall or static_wall:
+        print(f"  auto against static: not compared (auto state {ends.get('auto', ('-', '-'))[0]}, rc "
+              f"{ends.get('auto', ('-', '-'))[1]}; static state {ends.get('static', ('-', '-'))[0]}, rc "
+              f"{ends.get('static', ('-', '-'))[1]})")
     print()
-    print("Health: " + ("every run finished with rc 0, no failed or retried segment, no dangerous builds and "
-                        "no error lines" if not bad else "check " + "; ".join(bad)))
+    print("Health: " + ("every run finished with rc 0, no failed or retried segment, no dangerous builds, "
+                        "no error lines and no change of a peer's atom count" if not bad else
+                        "check " + "; ".join(bad)))
     return 0
 
 

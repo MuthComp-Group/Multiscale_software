@@ -4,11 +4,13 @@
 # -np auto with growth on, the controller choosing every count and growing
 # into idle nodes while it pays; then 60 md ranks on this node for the whole
 # run as the one-node baseline. Results in cluster/results/e3_<job id>/,
-# report.txt there. The baseline takes about 47 min; the auto run, if it
-# grows as the E1-calibrated simulation predicts, about 15-20 min. The
-# satellites are extra jobs the run submits and cancels itself. Needs the
-# builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
-# own jobs (pam_slurm_adopt).
+# report.txt there. The baseline takes about 47 min. The auto run starts at
+# the derived 62 md ranks; driven by the real manager with E1's calibration
+# it reaches 374 in about 16 min with quiet telemetry, or stops at 242 in
+# about 18-19 min when md drifts early as in E1. The satellites are extra
+# jobs the run submits and cancels itself. Needs the builds of
+# job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's own jobs
+# (pam_slurm_adopt). Run cluster/e3_preflight.sh on the login node first.
 #
 # Afterwards, on the copy: python3 cluster/e3_report.py cluster/results/e3_<J>
 #
