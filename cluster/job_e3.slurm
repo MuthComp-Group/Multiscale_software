@@ -2,9 +2,9 @@
 # E3, the final goal (cluster/e3.sh): example_couette at 50,000 exchanges
 # (its scripts with only the run lines scaled), first as the user runs it,
 # -np auto with growth on, the controller choosing every count and growing
-# into idle nodes while it pays; then 60 md ranks on this node for the whole
-# run as the one-node baseline. Results in cluster/results/e3_<job id>/,
-# report.txt there. The baseline takes about 47 min. The auto run starts at
+# into idle nodes while it pays; then the count -np auto starts at (62) on
+# this node for the whole run as the one-node baseline. Results in cluster/results/e3_<job id>/,
+# report.txt there. The baseline takes about 43 min. The auto run starts at
 # the derived 62 md ranks; driven by the real manager with E1's calibration
 # it reaches 374 in about 16 min with quiet telemetry, or stops at 242 in
 # about 18-19 min when md drifts early as in E1. The satellites are extra

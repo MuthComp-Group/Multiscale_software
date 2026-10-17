@@ -174,8 +174,10 @@ with open(first_path, "w") as f:
             f.write(f"{kind} {first[kind][0]} {first[kind][1]} {first[kind][2]}\n")
 PY
 
-satellite_test() {   # satellite_test KIND: sbatch --test-only shaped as the pool asks for its first offer
-    local kind="$1" name slots threads hint
+satellite_test() {   # satellite_test KIND [TIME...]: sbatch --test-only shaped as the pool asks for its first offer
+    local kind="$1" name slots threads hint times
+    shift
+    times=("${@:---time=160}")
     read -r _ name slots threads < <(grep "^${kind} " "${work}/first.txt" || true) || true
     if [[ -z "${name:-}" ]]; then
         printf '\n=== %s satellite\n# no %s offer now\n' "${kind}" "${kind}"
@@ -183,12 +185,18 @@ satellite_test() {   # satellite_test KIND: sbatch --test-only shaped as the poo
     fi
     hint="'to start at' about now: a satellite there starts within the 320 s wait; a later time: that node is promised elsewhere within ~160 min (the pool now passes it over after one try); an error: the request is refused"
     [[ "${kind}" == spare ]] && hint="${hint}; spare cores of a GPU node: whether Palmetto admits CPU-only jobs there, never tried"
-    check "${kind} satellite on ${name}" "${hint}" \
+    [[ "${times[*]}" == --time=160 ]] || hint="the same with ${times[*]}: an error names an option Palmetto refuses; an earlier 'to start at' than with --time=160 alone means a shorter limit lets backfill start it sooner"
+    check "${kind} satellite on ${name} (${times[*]})" "${hint}" \
         sbatch --test-only --partition=work1 --nodes=1 --nodelist="${name}" --ntasks="${slots}" --cpus-per-task=1 \
-        --mem-per-cpu=1024 --time=160 --no-requeue --output=/dev/null \
+        --mem-per-cpu=1024 "${times[@]}" --no-requeue --output=/dev/null \
         $( (( threads > 1 )) && echo --hint=nomultithread ) --wrap=true
 }
 satellite_test whole
+# since 2026-10-17 a satellite also asks --time-min, the run's time left at the count held
+# (about 45 min at E3's first growth decision), so backfill may start it on nodes held for
+# a later job; both forms, as the pool sends it and as a plain short limit
+satellite_test whole --time=160 --time-min=45
+satellite_test whole --time=45
 satellite_test spare
 nodes_named="$(awk '{print $2}' "${work}/first.txt" | paste -sd, -)"
 if [[ "${nodes_named}" == *,* ]]; then

@@ -107,7 +107,13 @@ weighs a change against is the exchanges left in the run in progress or
 before the job's end less a reserve (three times the slowest measured
 checkpoint, at least the watchdog's floor), and once the job's end comes
 within reach a final boundary is placed so that its checkpoint completes
-inside that reserve; the run then stops without a relaunch. A boundary
+inside that reserve; the run then stops without a relaunch. A satellite
+asks for the job's time left with a floor of the run's time left at the
+count held (satellite_need_s), so Slurm may start it with a shorter limit;
+one whose limit ends before the run's final deadline is left the same way,
+at a boundary whose checkpoint completes inside the reserve before its end,
+and the run continues at the best candidate the remaining slots place (a
+forced release in the controller's history). A boundary
 after which a relaunch could not reach its own final boundary ends the run
 the same way. SIGTERM or SIGUSR1 to the manager places that stop at the
 earliest safe cycle. A segment that shows no progress (no telemetry window,
@@ -1213,6 +1219,7 @@ class Manager:
         self.checkpoint_s = None              # slowest measured checkpoint (stop reached to exit)
         self.cycle_s = None                   # latest measured wall time per coupling cycle
         self.final_reason = None              # why the stop being placed ends the run
+        self.expiring = None                  # satellites the stop being placed leaves behind (their limit)
         self.signal_name = None               # SIGTERM or SIGUSR1, once received
         self.failure_state = None             # "invalid" for a failure a continuation would repeat
         self.retried = set()                  # boundaries (resume_from, -1 for the start) retried once
@@ -2052,7 +2059,7 @@ class Manager:
 
     # -- slots -------------------------------------------------------------------------
 
-    def secure_slots(self, choice, wait_s=None, stop=None):
+    def secure_slots(self, choice, wait_s=None, stop=None, need_s=None):
         """Acquire slots from the pool for a pick above those held; returns the count the slots held allow.
 
         Short of the pick, the count is the best grid candidate at or below
@@ -2066,15 +2073,18 @@ class Manager:
         after the pool's grace period would otherwise read as a measured
         latency of that bound). wait_s lets a satellite take longer than the
         pool's grace period (a scheduled count, fixed_growth); stop ends the
-        wait early (the segment's mpirun exited). Every grow record also
-        holds the pool's account of the acquisition (the wait allowed, each
-        satellite's start after sbatch, the ssh check's time and the remote
-        locked-memory limit, or its error).
+        wait early (the segment's mpirun exited); need_s is the satellite
+        time the run can use at most (satellite_need_s), the floor of its
+        time limit. Every grow record also holds the pool's account of the
+        acquisition (the wait allowed, the time limit and floor asked, each
+        satellite's start after sbatch, a pending one's reason and expected
+        start, the ssh check's time and the remote locked-memory limit, or
+        its error).
         """
         held = self.held_ceiling()
         if choice > held and self.pool:
             t_asked = time.time()
-            gained = self.pool.acquire(choice - held, wait_s=wait_s, stop=stop)
+            gained = self.pool.acquire(choice - held, wait_s=wait_s, stop=stop, need_s=need_s)
             spent = time.time() - t_asked
             if gained:
                 self.acquisition_s = max(self.acquisition_s or 0.0, spent)
@@ -2085,6 +2095,21 @@ class Manager:
                         satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing,
                         **(getattr(self.pool, "last_acquisition", None) or {}))
         return choice if choice <= held else self.best_at_or_below(held)
+
+    def satellite_need_s(self, horizon):
+        """Seconds of a satellite the run in progress can use at most, else None (no cycle time yet).
+
+        The exchanges a change can still pay over (horizon) at the cycle of
+        the count held, which a growth only shortens, plus the transition
+        onto the satellite and the reserve a stop keeps before an end. The
+        pool asks it as the floor of the satellite's time limit (--time-min),
+        so the backfill scheduler may start the satellite on nodes it holds
+        for a later job; a satellite that ends before the run anyway is left
+        at a boundary of its own (satellite_deadline).
+        """
+        if not self.cycle_s or horizon is None:
+            return None
+        return horizon * self.cycle_s + (self.transition_cost_s or 0.0) + self.reserve_s()
 
     def plan_fixed_count(self, stop_at, wanted):
         """(count to launch after a scheduled boundary, count still needing slots or None).
@@ -2545,13 +2570,15 @@ class Manager:
         checkpoints, at least the watchdog's floor."""
         return max(WATCHDOG_MIN_S, RESERVE_FACTOR * self.checkpoint_estimate())
 
-    def deadline_cycle(self, statuses, cycle_s):
+    def deadline_cycle(self, statuses, cycle_s, end=None):
         """The last coupling cycle a stop may lie at for its checkpoint to end within the reserve.
 
         Extrapolated from the latest status (its cycle at its wall time) at
-        cycle_s; None without a job end, a cycle time or a coupled status.
+        cycle_s; None without an end (the job's, unless one is given), a
+        cycle time or a coupled status.
         """
-        end = self.job_end.end() if self.job_end else None
+        if end is None:
+            end = self.job_end.end() if self.job_end else None
         coupled = [st for st in statuses.values() if st and st.get("cycle") is not None]
         if end is None or not cycle_s or cycle_s <= 0 or not coupled:
             return None
@@ -2567,26 +2594,26 @@ class Manager:
             return left
         return max(0, min(left, limit - cycle))
 
-    def final_stop_due(self, statuses, cycle_s):
-        """True when the final boundary before the job's end must be placed now.
+    def final_stop_due(self, statuses, cycle_s, end=None):
+        """True when the final boundary before the job's end (or the end given) must be placed now.
 
         Due when the run in progress would still be running at the deadline
         cycle and one more poll could push the earliest safe stop past it (a
         status lags up to one window, a poll adds POLL_S).
         """
-        limit, cycle = self.deadline_cycle(statuses, cycle_s), self.current_cycle(statuses)
+        limit, cycle = self.deadline_cycle(statuses, cycle_s, end), self.current_cycle(statuses)
         if limit is None or cycle is None or cycle + self.remaining_cycles(statuses) <= limit:
             return False
         earliest = cycle + 2 * self.window + 1
         return limit - earliest <= self.window + math.ceil(POLL_S / cycle_s) + 1
 
-    def place_final_stop(self, segment, deadline):
+    def place_final_stop(self, segment, deadline, end=None):
         """(stop or None, detail): write the stop of a boundary no relaunch follows.
 
-        With `deadline` (the job's end) the stop is the deadline cycle, or the
-        earliest safe cycle (plan_stop) when that lies past it; otherwise (a
-        signal) the earliest safe cycle. None when the run in progress ends
-        before the earliest safe cycle.
+        With `deadline` (the job's end, or `end`, a satellite's) the stop is
+        the deadline cycle, or the earliest safe cycle (plan_stop) when that
+        lies past it; otherwise (a signal) the earliest safe cycle. None when
+        the run in progress ends before the earliest safe cycle.
         """
         t_fresh = time.time()
         fresh = self.statuses(segment)
@@ -2600,13 +2627,59 @@ class Manager:
             return None, why
         stop, detail = earliest, f"earliest safe cycle from cycle {cycle}"
         if deadline:
-            limit = self.deadline_cycle(fresh, cycle_s)
+            limit = self.deadline_cycle(fresh, cycle_s, end)
             if limit is not None and limit >= earliest:
-                stop, detail = min(limit, cycle + left), f"deadline cycle, {self.reserve_s():.0f} s before the job's end"
+                stop, detail = (min(limit, cycle + left), f"deadline cycle, {self.reserve_s():.0f} s before the "
+                                f"{'job' if end is None else 'satellite'}'s end")
             elif limit is not None:
                 detail += f", {earliest - limit} cycles past the deadline cycle {limit}"
         write_control(self.run_dir, stop)
         return stop, detail
+
+    def satellite_deadline(self):
+        """(end, [jobs]) of the satellites whose time limit ends before the run's final deadline, else (None, []).
+
+        A satellite asks for the parent's time left with a floor
+        (satellite_need_s), and the backfill scheduler may start it with a
+        limit down to that floor. One that ends before the job's end less
+        the reserve, where the final boundary lies, is left at a boundary
+        whose checkpoint completes inside the reserve before its end, with
+        those ending within one reserve after it.
+        """
+        if not self.pool or not callable(getattr(self.pool, "ending", None)):
+            return None, []
+        job_end = self.job_end.end() if self.job_end else None
+        # the time limit asked is the job's time left in whole minutes, rounded down: a satellite
+        # given all of it ends up to a minute before the job
+        ending = self.pool.ending(float("inf") if job_end is None else job_end - self.reserve_s() - 60.0)
+        if not ending:
+            return None, []
+        end = ending[0][1]
+        return end, [job for job, when, _ in ending if when <= end + self.reserve_s()]
+
+    def expiry_due(self, statuses):
+        """True when the boundary before a satellite's end (satellite_deadline) must be placed now."""
+        end = self.satellite_deadline()[0]
+        return end is not None and self.final_stop_due(statuses, self.cycle_s, end=end)
+
+    def expiry_count(self, segment, statuses, jobs):
+        """The count the run continues at once the satellites `jobs` are gone, recorded as a forced release.
+
+        The best candidate the remaining slots place, never above the count
+        running. The controller takes it as a forced release (the count left
+        cannot be launched): neither verified nor reverted, and it may grow
+        again through a new satellite.
+        """
+        n = self.ranks[self.cpu]
+        gone = sum(slots for job, _, slots in self.pool.ending(float("inf")) if job in set(jobs))
+        limit = self.pool.held_slots() - gone - self.acc_ranks - self.ceiling_reserve
+        count = min(n, self.best_at_or_below(max(limit, 1), floor=1))
+        if count != n:
+            reason = (f"satellite {', '.join(jobs)} ends before the run: its slots go at this boundary, "
+                      f"releasing {n} -> {count}")
+            self.record_manager_change(segment, n, count, reason, self.fresh_decision(segment) or {},
+                                       self.horizon(statuses, self.cycle_s), kind="forced")
+        return count
 
     def no_room_for_relaunch(self):
         """Why no segment should follow a boundary before the job's end, or None.
@@ -2677,7 +2750,9 @@ class Manager:
         """(stop, kind) for a boundary the run is owed now, with its stop written; else None.
 
         'final' (no relaunch follows) after SIGTERM or SIGUSR1, or when the
-        job's end comes within reach (final_stop_due); 'safety' (at the count
+        job's end comes within reach (final_stop_due); 'expiry' when a
+        satellite's time limit does (satellite_deadline: the run continues
+        without it, self.expiring); 'safety' (at the count
         held unless the start snap or the probe rides on it; the normal
         verified path) once a closed-loop run has held its count
         for safety_interval() and the run's end is not within the exposure
@@ -2689,6 +2764,16 @@ class Manager:
         elif self.final_stop_due(statuses, self.cycle_s):
             reason = "job time limit"
             stop, detail = self.place_final_stop(segment, deadline=True)
+        elif self.expiry_due(statuses):
+            end, jobs = self.satellite_deadline()
+            stop, detail = self.place_final_stop(segment, deadline=True, end=end)
+            if stop is None:
+                return None
+            self.expiring = jobs
+            self.say(f"satellite boundary: satellite {', '.join(jobs)} ends at "
+                     f"{time.strftime('%H:%M:%S', time.localtime(end))}, before the run; stop at cycle {stop} "
+                     f"({detail}); the run continues without it")
+            return stop, "expiry"
         elif not fixed and self.safety_due(statuses):
             stop, detail = self.fresh_stop(segment, t_read)
             if stop is None:
@@ -3042,6 +3127,7 @@ class Manager:
             pending_grow = None       # scheduled count whose slots this segment acquires
             planned = None            # the decision that placed this segment's stop
             self.notices = set()
+            self.expiring = None
             if control.exists():
                 control.unlink()
             if fixed:
@@ -3156,6 +3242,7 @@ class Manager:
                                 next_ranks, is_null, safety, planned = dict(self.ranks), False, False, None
                                 pending_grow = None
                                 self.final_reason = None
+                                self.expiring = None
                         if stop_at is not None and self.signal_name and self.final_reason is None:
                             self.final_reason = f"{self.signal_name} received"
                             self.say(f"segment {segment}: the pending stop at cycle {stop_at} ends the run "
@@ -3171,6 +3258,8 @@ class Manager:
                             # the release direction (O1), rides on this relaunch
                             next_ranks[self.cpu] = (self.fold_start_snap(segment, statuses)
                                                     or self.fold_probe(segment, statuses) or next_ranks[self.cpu])
+                        if kind == "expiry":
+                            next_ranks[self.cpu] = self.expiry_count(segment, statuses, self.expiring)
                         continue
                     if fixed or windows < consult_at:
                         continue
@@ -3221,7 +3310,8 @@ class Manager:
                     if result["needs_slots"] > 0 or choice > self.held_ceiling():
                         # the simulation keeps running while the satellite job starts; the
                         # manager blocks here, so the stop below comes from a fresh cycle
-                        secured = self.secure_slots(choice, stop=exited.is_set)
+                        secured = self.secure_slots(choice, stop=exited.is_set,
+                                                    need_s=self.satellite_need_s(horizon))
                         if secured != choice:
                             reason += f"; the pool gave {secured} of {choice} ranks"
                             choice = secured
@@ -3268,7 +3358,7 @@ class Manager:
                                         launch_path, previous_exit_wall, final=True, launch_key=launch_key)
             hosts = status_hosts(statuses)
             rec = dict(segment=segment, ranks=dict(self.ranks), window=self.window, stop_at_cycle=stop_at,
-                       null_relaunch=is_null, safety_boundary=safety,
+                       null_relaunch=is_null, safety_boundary=safety, expired_satellites=self.expiring,
                        final_boundary=self.final_reason if stop_at is not None else None,
                        exit_code=code, wall_s=round(exit_wall - start, 3),
                        transition_cost_s=self.transition_cost_s, dir=str(self.seg_dir(segment)),
@@ -3337,6 +3427,8 @@ class Manager:
             self.resume_ranks = self.ranks[self.cpu]
             self.ranks = next_ranks
             if self.pool:
+                if self.expiring:
+                    self.pool.drop(self.expiring)      # their time limit ends before the next boundary
                 # the next launch's slots: both peers' ranks and the manager's slot on the first node
                 self.pool.release(keep=self.ranks[self.cpu] + self.acc_ranks + self.ceiling_reserve)
             self.last_boundary_wall = exit_wall

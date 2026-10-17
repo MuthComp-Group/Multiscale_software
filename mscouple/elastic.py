@@ -37,7 +37,8 @@ Both kinds ask for the base job's memory per CPU, and a node offers no more
 slots than its free memory holds at that rate (less the memory the site keeps
 for the system, MemSpecLimit). Satellites are not requeued. They may only
 start promptly: one not running within the grace period is cancelled, the
-pending reason is logged, and the run continues at the slots it holds. Its
+pending reason and the start Slurm expected for it (squeue %S) are logged,
+and the run continues at the slots it holds. Its
 nodes are not offered again (the best fit would ask for the same nodes
 after every backoff); one held back by a limit of the user, account or
 QOS (a pending reason such as QOSMaxCpuPerUserLimit) ends growth for the
@@ -63,7 +64,16 @@ onto new resources waits for them. A running satellite only holds its slots:
 its batch script asks squeue about the parent job once a minute and lets go
 after HOLD_MISSES empty answers in a row, so a scheduler timeout does not end
 it, while a crashed manager cannot leave it behind. Its time limit is the
-parent's time left (the manager's job end). The next segment's mpirun places
+parent's time left (the manager's job end), with a floor (--time-min) of the
+time the run can use it, which the manager passes: the run's time left at
+the count held. An idle node Slurm keeps for a higher-priority job takes a
+lower-priority one only by backfill and only if it ends before that job
+starts; in E3 (2026-10-17) two whole idle nodes stayed pending (Priority)
+for the satellites' 160 min, when the run needed about 40 more. The floor
+lets the backfill scheduler cut the limit to fit. A satellite announces its
+own end (SLURM_JOB_END_TIME) in its start file, else the floor after sbatch
+stands for it; the manager leaves one that ends before the run at a
+boundary of its own (drop). The next segment's mpirun places
 ranks on the satellites from a hostfile that lists the base nodes first, so
 the accelerator peer keeps the first slot of the first node. When the
 controller releases ranks, satellites that are no longer needed are cancelled
@@ -108,6 +118,7 @@ Outside SLURM, or without sbatch/sinfo, the pool is inactive and the run keeps
 the slots of its allocation. Standard library only.
 """
 
+import math
 import os
 import re
 import shlex
@@ -460,19 +471,23 @@ class SlurmPool:
             return hold
         prefix = shlex.quote(os.path.join(self.run_dir, "satellite."))
         return (f'f={prefix}"$SLURM_JOB_ID"; '
-                f'echo "$SLURM_JOB_NODELIST $SLURM_TASKS_PER_NODE $SLURM_JOB_CPUS_PER_NODE" > "$f.tmp" '
-                f'&& mv "$f.tmp" "$f.nodes"; ' + hold)
+                f'echo "$SLURM_JOB_NODELIST $SLURM_TASKS_PER_NODE $SLURM_JOB_CPUS_PER_NODE '
+                f'${{SLURM_JOB_END_TIME:-0}}" > "$f.tmp" && mv "$f.tmp" "$f.nodes"; ' + hold)
 
     def wait_for_starts(self, jobs, started, wait_s=None, stop=None):
-        """{job: (state, nodes, tasks per node or '', CPUs per node or '', pending reason, start s or None)}.
+        """{job: (state, nodes, tasks per node or '', CPUs per node or '', pending reason, start s or None,
+        Slurm's expected start or '', end or None)}.
 
         Waits until the end of the grace period, or of wait_s when that is
         longer, or until stop() returns True. The start files are polled once
         a second, the run directory listed first (on a network filesystem the
         listing revalidates a cached lookup of a name that did not exist yet);
         one squeue then reports the jobs without one, which gives no tasks per
-        node. The start time is the seconds from `started` to the file, None
-        when squeue reported it.
+        node, and for a pending one the start Slurm expects for it (squeue %S,
+        'N/A' when it has none). The start time is the seconds from `started`
+        to the file, None when squeue reported it; the end is the satellite's
+        own time limit as an epoch (its SLURM_JOB_END_TIME, in the file), None
+        when unknown.
         """
         limit = max(self.grace_s, wait_s or 0.0)
         stopped = stop or (lambda: False)
@@ -492,8 +507,9 @@ class SlurmPool:
                 except OSError:
                     text = []
                 if text:
+                    end = float(text[3]) if len(text) > 3 and text[3].isdigit() and int(text[3]) > 0 else None
                     found[job] = ("RUNNING", text[0], text[1] if len(text) > 1 else "",
-                                  text[2] if len(text) > 2 else "", "", self.clock() - started)
+                                  text[2] if len(text) > 2 else "", "", self.clock() - started, "", end)
             if len(found) < len(jobs):
                 self.sleep(1.0)
         missing = [job for job in jobs if job not in found]
@@ -501,15 +517,16 @@ class SlurmPool:
             while not stopped() and self.clock() - started < limit:
                 self.sleep(min(1.0, limit - (self.clock() - started)))
             # '|' between the fields: a pending job's node list is empty, and a reason may hold spaces
-            out = self.runner(["squeue", "-h", "-j", ",".join(missing), "-o", "%i|%T|%N|%r"])
+            out = self.runner(["squeue", "-h", "-j", ",".join(missing), "-o", "%i|%T|%N|%r|%S"])
             seen = {}
             for line in out.splitlines():
-                parts = [part.strip() for part in line.split("|", 3)]
+                parts = [part.strip() for part in line.split("|", 4)]
                 if parts[0]:
-                    seen[parts[0]] = tuple((parts + ["", "", ""])[1:4])
+                    seen[parts[0]] = tuple((parts + ["", "", "", ""])[1:5])
             for job in missing:
-                state, nodes, reason = seen.get(job, ("", "", ""))
-                found[job] = (state, nodes if state == "RUNNING" else "", "", "", reason, None)
+                state, nodes, reason, expected = seen.get(job, ("", "", "", ""))
+                found[job] = (state, nodes if state == "RUNNING" else "", "", "", reason, None,
+                              expected if state == "PENDING" else "", None)
         return found
 
     def allocated_hosts(self, job, chosen):
@@ -612,15 +629,31 @@ class SlurmPool:
             return list(zip(names, task_counts))
         return None
 
-    def acquire(self, slots, wait_s=None, stop=None):
+    def time_floor(self, need_s, left):
+        """--time-min in whole minutes for a satellite the run needs need_s seconds of, else None.
+
+        The time limit asked stays the parent's time left; the floor lets the
+        backfill scheduler start the satellite with a shorter one, down to
+        need_s, on nodes it holds for a higher-priority job that starts
+        sooner. Only when the time left is known in minutes (the manager's
+        job end) and the floor lies below it.
+        """
+        if need_s is None or not left or not str(left).isdigit():
+            return None
+        floor = max(1, int(math.ceil(need_s / 60.0)))
+        return floor if floor < int(left) else None
+
+    def acquire(self, slots, wait_s=None, stop=None, need_s=None):
         """Try to add at least `slots` slots now, whole idle nodes first, then spare cores; returns the slots gained.
 
         A satellite may take the grace period to start, or wait_s when that is
         longer (a scheduled count's time until its boundary); stop() returning
         True ends the wait early (the segment's mpirun exited), after which
-        one squeue still decides. last_acquisition then holds the wait
-        allowed, each satellite's start in seconds after sbatch, and the ssh
-        check's time and the remote locked-memory limit, or its error.
+        one squeue still decides. need_s: the seconds of the satellite the run
+        needs at most (time_floor). last_acquisition then holds the wait
+        allowed, the time limit and floor asked, each satellite's start in
+        seconds after sbatch, a pending one's reason and expected start, and
+        the ssh check's time and the remote locked-memory limit, or its error.
         """
         self.last_acquisition = {}
         if not self.active or slots <= 0:
@@ -647,8 +680,14 @@ class SlurmPool:
         if self.account:
             common.append(f"--account={self.account}")
         left = self.remaining_time()
+        floor = self.time_floor(need_s, left)
         if left:
             common.append(f"--time={left}")
+            self.last_acquisition["time_limit"] = left
+        if floor:
+            common.append(f"--time-min={floor}")
+            self.last_acquisition["time_min"] = floor
+        limits = f"--time={left}" + (f" --time-min={floor}" if floor else "") if left else "no --time"
         started = self.clock()
         self.last_acquire = started
         submitted = []
@@ -670,7 +709,7 @@ class SlurmPool:
         states = self.wait_for_starts([job for job, _, _, _ in submitted], started, wait_s, stop)
         gained, failed = 0, False
         for job, kind, chosen, text in submitted:
-            state, nodes, tasks, cpus, reason, start_s = states[job]
+            state, nodes, tasks, cpus, reason, start_s, expected, end = states[job]
             hosts = self.hosts_of(chosen, nodes, tasks, cpus) if state == "RUNNING" and nodes else None
             if state == "RUNNING" and nodes and hosts is None and kind == "whole" and cpus == "" and tasks == "":
                 # seen by squeue, not by its file: a whole-node satellite holds every slot it asked for
@@ -684,6 +723,12 @@ class SlurmPool:
                 failed = True
                 why = (f"{state or 'unknown'}{', ' + reason if reason else ''}" if state != "RUNNING"
                        else "running, but neither its start file nor scontrol gave its CPUs per node")
+                if state == "PENDING":
+                    # when Slurm planned to start it, against the time limit asked: a start
+                    # after the run's end, or none, means the nodes are promised elsewhere
+                    why += f"; Slurm's expected start {expected or 'unknown'}, asked {limits}"
+                    self.last_acquisition.setdefault("pending", {})[job] = dict(
+                        nodes=[o["name"] for o in chosen], reason=reason, expected_start=expected)
                 if state == "PENDING" and re.search(r"Limit\b", reason or ""):
                     # a limit of the user, account or QOS, which the slots held count against:
                     # no later acquisition can start either
@@ -728,7 +773,10 @@ class SlurmPool:
                 self.last_acquisition["memlock"] = memlock
                 self.say(f"grow: ssh to {host} works ({ssh_s:.1f} s); locked-memory limit there: {memlock}"
                          + (" KB" if memlock.isdigit() else ""))
-            self.satellites.append(dict(job=job, kind=kind, hosts=hosts))
+            if end is None and floor:
+                # Slurm may have cut the limit to the floor: its end is at least the floor after sbatch
+                end = started + 60.0 * floor
+            self.satellites.append(dict(job=job, kind=kind, hosts=hosts, end=end))
             gained += sum(n for _, n in hosts)
             what = "whole idle nodes" if kind == "whole" else "spare cores of partly used nodes"
             when = (f"started {start_s:.1f} s after sbatch" if start_s is not None
@@ -741,6 +789,24 @@ class SlurmPool:
         return gained
 
     # -- shrinking -----------------------------------------------------------------
+
+    def drop(self, jobs):
+        """Cancel the satellites named (their time limit ends before the run); returns the slots given up."""
+        freed = 0
+        for s in [s for s in self.satellites if s["job"] in set(jobs)]:
+            self.cancel(s["job"])
+            self.satellites.remove(s)
+            size = sum(n for _, n in s["hosts"])
+            freed += size
+            self.say(f"shrink: cancelled satellite {s['job']} before its time limit, {size} slots returned "
+                     f"to the cluster")
+        return freed
+
+    def ending(self, before):
+        """[(job, end, slots)] of the satellites whose time limit ends before `before` (an epoch), soonest first."""
+        out = [(s["job"], s["end"], sum(n for _, n in s["hosts"])) for s in self.satellites
+               if s.get("end") is not None and s["end"] < before]
+        return sorted(out, key=lambda item: item[1])
 
     def release(self, keep):
         """Cancel satellites, newest first, while the slots held stay >= keep."""

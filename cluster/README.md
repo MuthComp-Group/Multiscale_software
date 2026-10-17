@@ -17,7 +17,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at three md counts derived from the slots, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
 | `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
-| `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then 60 md ranks on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. |
+| `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then the count `-np auto` starts at (62) on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 
 Palmetto 2 rules behind these steps:
@@ -377,8 +377,11 @@ and lets mscouple decide everything: `-np auto`, growth on, no developer
 option. The scripts are used as written except their run length, 50,000
 exchanges (MD `run 500000`, DPD `run 50000`): `e3.sh` copies them into the
 result directory with only those two lines changed (`inputs.diff`) and the
-data file linked. Then the same inputs run at 60 md ranks on the node for
-the whole run, the baseline the growth is measured against.
+data file linked. Then the same inputs run on the node for the whole run at
+the count `-np auto` starts at (the derived start, 62 = 31x2x1 on a 64-core
+node; `E3_STATIC` sets another), the baseline the growth is measured
+against. The first E3 job (17472144) ran the baseline at 60 = 5x4x3, which
+splits the box's non-periodic z: md ran 11% slower there than at 62.
 
 Before submitting, on the login node, the pre-flight the 2026-10-16 review
 of E3 asked for (about 15 minutes: Slurm queries and `sbatch --test-only`
@@ -397,7 +400,8 @@ node); the limits with their current use (`scontrol show assoc_mgr`), the
 association, account and QOS limits and the partition (growth to 442 md
 ranks needs about 380 satellite CPUs beyond the base 64, 7-8 running jobs
 and about 70,000 CPU-minutes, since each satellite asks for the job's time
-left, about 160 minutes); the backfill timing (bf_interval + bf_max_time =
+left, about 160 minutes, with a floor of the run's time left that Slurm
+may cut it to); the backfill timing (bf_interval + bf_max_time =
 300 s gives the 320 s satellite wait and the 340 s acquisition bound E3 was
 sized with), MessageTimeout and KillWait; reservations; the nodes the pool
 would offer now, read with mscouple's own rule, with their CPU type and any
@@ -421,7 +425,7 @@ that ran it:
 sbatch --export=ALL,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
 ```
 
-The baseline takes about 47 minutes. The auto run starts at the derived 62
+The baseline takes about 43 minutes. The auto run starts at the derived 62
 md ranks (31x2x1) and grows one node at a time while the next node's
 predicted saving over the rest of the run repays its transition and
 acquisition. Driven by the real manager with E1's calibration it reaches

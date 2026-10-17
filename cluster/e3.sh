@@ -10,8 +10,12 @@
 #           one node at a time while the next node's predicted saving over the
 #           rest of the run repays its transition and acquisition (P1.1), and
 #           stopping where it no longer does or md stops getting faster.
-#   static  60 md ranks on the job's node for the whole run (--no-grow, one
-#           segment): the one-node baseline the growth is measured against.
+#   static  the count -np auto starts at (the derived start, 62 on a 64-core
+#           node) on the job's node for the whole run (--no-grow, one
+#           segment): the user's line without growth, the one-node baseline
+#           the growth is measured against. E3's first job (17472144) ran it
+#           at 60 = 5x4x3, whose split of the non-periodic z left md ranks
+#           unequal: 11% slower than 62 = 31x2x1.
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
@@ -21,7 +25,7 @@
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
 # "auto static"), E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
-# run, default 60, the largest grid candidate on one 64-core node) and
+# run, default the derived start the auto run launches at) and
 # E3_INPUTS (the directory of in.md, in.dpd and their data, default
 # example_couette). A run an earlier job with the same E3_DIR finished is kept
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
@@ -33,8 +37,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 runs="${E3_RUNS:-auto static}"
 exchanges="${E3_EXCHANGES:-50000}"
-static_ranks="${E3_STATIC:-60}"
-for value in "${exchanges}" "${static_ranks}"; do
+static_ranks="${E3_STATIC:-}"
+for value in "${exchanges}" ${static_ranks:+"${static_ranks}"}; do
     [[ "${value}" =~ ^[0-9]+$ ]] || { echo "e3.sh: '${value}' is not a whole number (E3_* settings)" >&2; exit 1; }
 done
 stamp="${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}"
@@ -45,6 +49,9 @@ source_dir="$(cd "${E3_INPUTS:-${repo_root}/example_couette}" && pwd)"
 job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc_nogrow.json alloc_grow.json
            settings.json report.txt satellite_nodes.txt satellites.txt inputs.diff)
 lib_keep_earlier "${job_files[@]}"
+# the md ceiling and derived start of this job; the start is the static run's default count
+lib_ceiling
+static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
@@ -90,7 +97,6 @@ lib_provenance mscouple/*.py mscouple/src/* "${source_dir#"${repo_root}/"}"/in.*
     cluster/job_e3.slurm
 lib_load_sampler
 trap lib_stop_sampler EXIT
-lib_ceiling
 e3_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
 
 bound=$(( exchanges * 75 / 1000 + 600 ))

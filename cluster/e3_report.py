@@ -5,7 +5,8 @@
 
 DIR is an E3 directory (cluster/results/e3_<job id>) with the runs `auto`
 (the user's own -np auto line, growth on, the controller choosing every
-count) and `static` (60 md ranks on the job's node for the whole run). The
+count) and `static` (md ranks on the job's node for the whole run, by
+default the count -np auto starts at). The
 inputs: the scripts' run lines as scaled (inputs.diff). Per run: its state
 with the reason it ended, the end of its output when it failed, and per
 segment the md ranks, the nodes each peer ran on, the steady telemetry
@@ -20,8 +21,10 @@ segment's last hold line, which says why the count held, the run's last
 stationary hold record (pick, gain predicted against required, the lower
 bound on the saving and the drift quantile) and the manager's last
 decision; each growth attempt (slots wanted and gained, the wait allowed,
-each satellite's start after sbatch, the ssh check); the manager's growth,
-shrink, schedule and failure lines; the satellites' nodes and Slurm's
+the time limit and floor asked, each satellite's start after sbatch, a
+pending one's reason and the start Slurm expected for it, the ssh check);
+the manager's growth, shrink, schedule, satellite-boundary and failure
+lines; the satellites' nodes and Slurm's
 account of them (from DIR, or from the earlier job whose auto run a
 resubmission kept). Then the comparison: wall time of each run, auto's
 speedup over static (only when both finished with rc 0), the largest md
@@ -321,6 +324,11 @@ def main(argv):
                 print(f"  grow: wanted {r.get('wanted')} md ranks, gained {r.get('gained_slots')} slots "
                       f"({'granted' if r.get('gained_slots') else 'none granted'} after {sr.fmt(took, 1)} s"
                       + (f", wait allowed {r['wait_s']} s" if r.get("wait_s") is not None else "") + ")"
+                      + (f", asked --time={r['time_limit']}" if r.get("time_limit") else "")
+                      + (f" --time-min={r['time_min']}" if r.get("time_min") else "")
+                      + "".join(f", {job} pending ({p.get('reason') or '?'}, Slurm's expected start "
+                                f"{p.get('expected_start') or 'unknown'})"
+                                for job, p in (r.get("pending") or {}).items())
                       + (f", start after sbatch {r['starts']} s" if r.get("starts") else "")
                       + (f", ssh check {r['ssh_s']} s" if r.get("ssh_s") is not None else "")
                       + (f", ssh error: {r['ssh_error']}" if r.get("ssh_error") else ""))

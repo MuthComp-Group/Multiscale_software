@@ -302,7 +302,7 @@ class SlurmPacingTests(unittest.TestCase):
             subprocess.run(["sh", "-c", script], check=True, timeout=30,
                            env=dict(os.environ, SLURM_JOB_ID="321", SLURM_JOB_NODELIST="c[01-02]",
                                     SLURM_TASKS_PER_NODE="20,15", SLURM_JOB_CPUS_PER_NODE="40,30"))
-            self.assertEqual(pathlib.Path(run_dir, "satellite.321.nodes").read_text(), "c[01-02] 20,15 40,30\n")
+            self.assertEqual(pathlib.Path(run_dir, "satellite.321.nodes").read_text(), "c[01-02] 20,15 40,30 0\n")
             self.assertFalse(pathlib.Path(run_dir, "satellite.321.tmp").exists())
 
     def test_acquisitions_are_a_minute_apart(self):
@@ -544,7 +544,7 @@ class StubPool:
     def reachable_slots(self):
         return self.held + self.idle
 
-    def acquire(self, slots, wait_s=None, stop=None):
+    def acquire(self, slots, wait_s=None, stop=None, need_s=None):
         self.held += self.gain
         self.satellites.append(dict(job="s", hosts=[("c01", self.gain)]))
         return self.gain

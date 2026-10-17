@@ -325,7 +325,7 @@ class StubPool:
     def reachable_slots(self):
         return self.held + self.idle
 
-    def acquire(self, slots, wait_s=None, stop=None):
+    def acquire(self, slots, wait_s=None, stop=None, need_s=None):
         self.acquired_at.append(time.time())
         time.sleep(self.delay_s)
         if self.gain:

@@ -24,7 +24,11 @@ Palmetto's Open MPI has no ssh launcher, so a launch over satellites cannot
 start with it (Status 2026-10-15). On 2026-10-15/16, after the move to
 Open MPI 5.0.1, E1's grow run grew onto a second node and back as
 scheduled, and E3, the final goal at 50,000 exchanges, was set up, reviewed
-before submission and fixed (Status 2026-10-16). Gate B was
+before submission and fixed (Status 2026-10-16). E3 ran on 2026-10-17:
+the run grew from 62 to 126 md ranks on three nodes and finished 1.34x
+faster than 60 ranks static on one node (about 1.2x against 62), short of
+the 2.7-3.0x expected, because no whole idle node would start (Status
+2026-10-17). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -56,6 +60,106 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-17
+
+**E3 (job 17472144, code c25ceb2b, clean checkout, Open MPI 5.0.1).**
+node0373 (64-core Xeon 8358, one A100 80GB PCIe), `example_couette` at
+50,000 exchanges (only the run lines scaled, `inputs.diff`): first the
+user's `-np auto` line with growth on, then 60 md ranks static on the same
+node; results in `cluster/results/e3_17472144/`. Both runs rc 0, no failed
+or retried segment, no dangerous builds, no lost atoms, no error lines; the
+warnings are the known Kokkos host-sort and exchange fallbacks and
+read_restart's processor-count notice.
+- **Auto 2,150 s against 2,877 s static at 60 (1.34x), 49.7 CPU-hours
+  against 51.2.** The run started at the derived 62 (31x2x1), null-relaunched
+  at cycle 262 (3.6 s), held 62 to cycle 29,144 at a 51.3 ms cycle, then ran
+  126 md ranks on three nodes (62 on node0373, 62 on node0455, 2 on
+  node0514) to the end at 30.2 ms (E1: 29.6 ms at 126 on two nodes). The
+  transition onto three nodes took 9.4 s. md's solver time was the same on
+  all three hosts (30.0 ms), the base node's Xeon 8358 and the satellites'
+  EPYC 9654 alike. The GPU peer was busy 30% of the cycle at 126 (active
+  8.9 ms, MUI 2.6 ms); at 62 the controller put the balance point at 311-329
+  ranks.
+- **The expectation (374 ranks, 2.7-3.0x) assumed startable whole idle
+  nodes; there were none.** The pool scan before the run found no whole idle
+  node and 238 nodes with spare cores. The controller asked for 126 at its
+  first consult after the null relaunch (cycle 1,042, gain 1,161 s against
+  366 s required). Best fit asked for node0463 (192-core EPYC 9654, idle by
+  then), which stayed PENDING (Priority) for the whole 320 s wait; after the
+  300 s backoff, whole idle node0425 (where E1's satellite started in 10 s)
+  did the same. Both were cancelled and passed over, as the pre-flight
+  review priced (about 620 s each). The third request, 21 min after the
+  first, took spare cores of two EPYC 9654 nodes running other jobs (node0455
+  62, node0514 2); Slurm started it 171 s after sbatch, and the ssh check
+  took 1.1 s. The two failed requests kept the run at 62 for 1,270 s. Had
+  the third request come first, the run would have ended in about 1,630 s
+  (1.77x), and with about 44,000 exchanges left at 126, the step to 190
+  (predicted 6.6 ms faster) would also have passed the gate.
+- **Why the idle nodes did not start is not recorded.** A satellite asks
+  for the parent's time left as `--time` (about 160 and 150 min here), while
+  the run needed about 42 and 31 more minutes at 62 ranks. Slurm starts a
+  lower-priority job on an idle node it holds for a higher-priority pending
+  job only by backfill, and only when the job ends before that job's planned
+  start; a request near the run's remaining time might have started. The
+  manager logs the pending reason but not Slurm's planned start (`squeue
+  --start`), so this is a hypothesis.
+- **Growth stopped at 126 under P1.1's rule.** After the move 20,476
+  exchanges were left. The step to 190 was predicted to save 134 s against
+  188 s required: the measured acquisition, 172.4 s, plus the transition.
+  If the acquisition counted as the saving it defers (Status 2026-10-16:
+  172 s x 0.22, about 38 s, plus about 10 s of transition), the step would
+  have been taken, for a predicted net of about 85 s (4% of the run). This
+  is a prediction; 190 = 19x5x2 is unmeasured.
+- **The static baseline at 60 is about 11% slower than 62 on the same
+  node, so 1.34x overstates what growth bought.** 60 = 5x4x3 ran at 57.4 ms
+  (E1: 53.8-55.7 ms); 62 = 31x2x1 ran at 51.3-52.7 ms. With `boundary p p f`
+  and the solid wall below z = 10, a z split leaves the ranks unequal: at 60,
+  Nlocal 719-950 and Pair max/avg 1.28 (1.089/0.848 s); at 126 = 7x6x3, Pair
+  max/avg 1.36 (0.852/0.627 s), with Comm, where the wait shows, at 29% of
+  the loop. 62 does not split z. Against a static run at 62 (about 2,580 s
+  from seg01's cycle) auto is about 1.2x faster. The manager's grid ranking
+  (ghost/owned 9.34 for 60, 11.41 for 62) orders the two the other way: it
+  does not see the imbalance of a split across a non-periodic, inhomogeneous
+  dimension. LAMMPS chooses the grid (the script pins no `processors`); how
+  fast 126 would run without a z split is unmeasured.
+E3's plan also compares a static k-node job; not run. One run on a busy
+cluster: whether growth finds startable nodes depends on the queue at the
+time.
+
+**Changes after E3 (2026-10-17, owner: the three proposals in order; not
+yet run on the cluster).**
+1. A satellite that does not start is logged with the start Slurm expected
+   for it (squeue `%S`, read in the same call as the state and reason) and
+   the time limit asked, and both go into the grow record (`pending`,
+   `time_limit`, `time_min`); `e3_report.py` prints them.
+2. A satellite asks `--time` = the job's time left as before, plus
+   `--time-min` = the run's time left at the count held (the exchanges a
+   change can pay over times the current cycle) plus the transition and
+   the checkpoint reserve, derived, no option. Growth only shortens the
+   run, so the floor covers it. The backfill scheduler may then start the
+   satellite with a limit cut down to the floor on nodes it holds for a
+   later job. Each satellite writes its own end (`SLURM_JOB_END_TIME`) to
+   its start file; without it, the floor after sbatch stands in. One whose
+   end comes before the run's final deadline (the job's end less the
+   reserve and a minute of rounding) is left at a boundary of its own,
+   placed like the final boundary so its checkpoint completes inside the
+   reserve before the satellite's end. The run continues at the best
+   candidate the remaining slots place, recorded in the controller's
+   history as a forced release (not verified or reverted; the run may
+   grow again through a new satellite). The segment record names the
+   satellites left (`expired_satellites`). Checked on the fakes (433
+   existing tests pass, two stubs adapted for the new argument and the
+   start file's fourth field) and by an ad-hoc fake-cluster run: 7 -> 40
+   over a satellite that ends 1.5 s later, the boundary placed before its
+   end, then 7 on the job's node.
+3. E3's static run defaults to the derived start, the count `-np auto`
+   launches at (62 on a 64-core node), instead of 60; `E3_STATIC` still
+   sets another count. A desktop smoke of `e3.sh` at 200 exchanges passed.
+The pre-flight adds two `--test-only` forms of the whole-node satellite
+(`--time=160 --time-min=45` as the pool now sends it, and `--time=45`),
+which show whether Palmetto accepts `--time-min` and whether a shorter
+limit moves the expected start.
 
 ## Status 2026-10-16
 
@@ -2257,7 +2361,7 @@ These replace the former Step 5 table.
 | E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): on one 64-core A100 node with its scripts as written (10,000 exchanges): a fixed schedule 60 -> 32 -> 60 without growth, then 60 -> 126 -> 60 growing through satellites (whole idle nodes first, then spare cores, owner 2026-10-14; the static 2-node reservation dropped), `cluster/job_e1.slurm`; later, 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
-| E3 | Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job, acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static.** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job, acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
 | E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
 | E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
 | E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |

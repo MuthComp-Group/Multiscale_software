@@ -41,7 +41,7 @@ from mscouple import manager as mgr   # noqa: E402  the rule the manager reads m
 RUNS = ("fixed", "grow")
 # the manager's lines on growth, the schedule and failures: the tag right after the timestamp
 MANAGER_LINE = re.compile(r"^\[manager [\d:]+\] (grow|shrink|blacklist|elastic|schedule|segment \d+ failed|"
-                          r"segment \d+: (mpirun|no progress)|SIG\w+ received|final boundary)")
+                          r"segment \d+: (mpirun|no progress)|SIG\w+ received|final boundary|satellite boundary)")
 NODE_FIELDS = re.compile(r"\b(NodeName|CPUTot|RealMemory|ThreadsPerCore)=(\S+)")
 # a driver's normal last line, which names no failure although it says "exited"
 DRIVER_NOTE = re.compile(r"^\[driver \S+ [\d:]+\] (exited at checkpoint|script finished)$")
