@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-14. Supersedes the
+Status: plan and implementation status, 2026-10-17. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -28,7 +28,10 @@ before submission and fixed (Status 2026-10-16). E3 ran on 2026-10-17:
 the run grew from 62 to 126 md ranks on three nodes and finished 1.34x
 faster than 60 ranks static on one node (about 1.2x against 62), short of
 the 2.7-3.0x expected, because no whole idle node would start (Status
-2026-10-17). Gate B was
+2026-10-17). The owner then had the gain gate charge a satellite's wait only
+the saving it defers, and spare cores asked for alongside whole idle nodes;
+a review of these changes and of the time floor found three major defects,
+fixed the same day (Status 2026-10-17). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -83,9 +86,10 @@ read_restart's processor-count notice.
   ranks.
 - **The expectation (374 ranks, 2.7-3.0x) assumed startable whole idle
   nodes; there were none.** The pool scan before the run found no whole idle
-  node and 238 nodes with spare cores. The controller asked for 126 at its
-  first consult after the null relaunch (cycle 1,042, gain 1,161 s against
-  366 s required). Best fit asked for node0463 (192-core EPYC 9654, idle by
+  node and 238 nodes with spare cores. The controller asked for 126 at
+  cycle 1,062, the 39th consult after the null relaunch, once 31 lazy-gate
+  holds (windows 9-39) had accrued the 26.2 s transition (gain 1,161 s
+  against 366 s required). Best fit asked for node0463 (192-core EPYC 9654, idle by
   then), which stayed PENDING (Priority) for the whole 320 s wait; after the
   300 s backoff, whole idle node0425 (where E1's satellite started in 10 s)
   did the same. Both were cancelled and passed over, as the pre-flight
@@ -95,7 +99,7 @@ read_restart's processor-count notice.
   took 1.1 s. The two failed requests kept the run at 62 for 1,270 s. Had
   the third request come first, the run would have ended in about 1,630 s
   (1.77x), and with about 44,000 exchanges left at 126, the step to 190
-  (predicted 6.6 ms faster) would also have passed the gate.
+  (lower bound 6.6 ms faster) would also have passed the gate.
 - **Why the idle nodes did not start is not recorded.** A satellite asks
   for the parent's time left as `--time` (about 160 and 150 min here), while
   the run needed about 42 and 31 more minutes at 62 ranks. Slurm starts a
@@ -108,9 +112,10 @@ read_restart's processor-count notice.
   exchanges were left. The step to 190 was predicted to save 134 s against
   188 s required: the measured acquisition, 172.4 s, plus the transition.
   If the acquisition counted as the saving it defers (Status 2026-10-16:
-  172 s x 0.22, about 38 s, plus about 10 s of transition), the step would
-  have been taken, for a predicted net of about 85 s (4% of the run). This
-  is a prediction; 190 = 19x5x2 is unmeasured.
+  about 16 s of transition plus 172 s x 0.22 = 38 s deferred, 54 s
+  required against 134 s predicted), the step would have been taken, for a
+  predicted net of about 80 s (4% of the run). This is a prediction;
+  190 = 19x5x2 is unmeasured.
 - **The static baseline at 60 is about 11% slower than 62 on the same
   node, so 1.34x overstates what growth bought.** 60 = 5x4x3 ran at 57.4 ms
   (E1: 53.8-55.7 ms); 62 = 31x2x1 ran at 51.3-52.7 ms. With `boundary p p f`
@@ -160,6 +165,175 @@ The pre-flight adds two `--test-only` forms of the whole-node satellite
 (`--time=160 --time-min=45` as the pool now sends it, and `--time=45`),
 which show whether Palmetto accepts `--time-min` and whether a shorter
 limit moves the expected start.
+
+**Owner decisions of 2026-10-17, after the first three changes.** The
+satellite wait costs no wall time itself: the run goes on at the count
+held, so a wait of A seconds costs the saving it defers, A x the relative
+saving (E3: the 1,270 s of failed whole-node requests and backoffs cost
+about 520 s, the 172 s acquisition that granted about 70 s). Two changes
+follow, implemented the same day, not yet run on the cluster:
+4. The growth gate (P1.1) charges an acquisition the saving it defers at
+   the lower bound, acquisition x LCB / cycle (`deferred_s` in the decision
+   record), instead of the acquisition itself: required gain = transition +
+   deferred. In E3 the step 126 -> 190 (134 s predicted against 188 s
+   required) would have been taken: 16 + 172 x 0.22 = 54 s required. An
+   acquisition that grants nothing costs nothing. The lazy gate still waits
+   for the transition alone. Two controller tests that pinned the old sum
+   were adapted to the new one.
+5. When whole idle nodes cover the slots alone, spare cores for all of them
+   are asked for in the same acquisition as an alternative; the wait ends
+   when one of the two has started, the run keeps it (the whole nodes when
+   both have, so the 2026-10-14 preference stands), and the other is
+   cancelled without its nodes being passed over (it was not given its
+   whole wait), unless a limit held it back. A limit ends growth only when
+   it holds back every option asked for, or a part of the option kept. In
+   E3 the spare cores started 171 s after they were asked for, 21 min
+   after the first whole-node request; asked for with it, they would have
+   saved about 520 s. One elastic test that pinned "no spare-core
+   satellite" now checks that the alternative is cancelled and the whole
+   node kept. Ad-hoc fake-Slurm scenarios (whole pending with spare
+   started, both started with and without start files, whole started with
+   spare pending, neither, a limit on one or both, spare too small for an
+   alternative) behaved as described. The spare-core log text "spare spare
+   cores" is fixed.
+
+**Review of the 2026-10-17 changes (one workflow: four lenses, each with an
+adversarial verifier; 21 findings upheld, 3 major), fixed the same day,
+not yet run on the cluster.** The job pending at the time runs commit
+8ec587f6 (items 1-3); none of the major defects can act in it (a single
+run, its satellites' floor covers it, its time limit far beyond the runs).
+- Major (item 4 made it reachable): a satellite wait blocks the manager's
+  poll loop for up to 320 s, so near the job's end the final boundary, a
+  satellite's expiry boundary or a signal could fall due inside it and the
+  final checkpoint miss the job's end; the cheaper gate grows with as
+  little as A + c/rel of run left (243 s at E3's values, 848 s before). The
+  wait now ends at growth_deadline: the earlier of the job's and a
+  satellite's end, less the reserve, the stop lead (three windows and two
+  cycles), a poll and a first ssh check; no acquisition starts past it, and
+  a signal ends the wait too. Fake-cluster check: a satellite asked for
+  2.5 s before the job's end was given up at 1.8 s, and the final
+  checkpoint landed 0.24 s before the end.
+- Major (item 5): on a near-tie the whole-node satellite was kept on
+  squeue's RUNNING while its node could still be in its prolog; the first
+  ssh check then ran at once, and a denial turns growth off for the run;
+  its end was unknown. A satellite Slurm reports started (RUNNING or
+  CONFIGURING) without its start file, in an option preferred to the first
+  one complete, is given up to SSH_CHECK_S (20 s) more for its file before
+  the choice; squeue also reports `%e`, the end of a satellite seen
+  running. Fake check: both allocated at 10 s, the spare cores' file at
+  11 s, the whole node's at 15 s: the whole node is kept at 15 s with its
+  end.
+- Major (item 2, an older rounding): `--time` was the job's time left
+  rounded down, so a satellite given all of it could end up to a minute
+  before the job, after the final stop's deadline, and satellite_deadline
+  left out every satellite ending in the job's last minute plus the
+  reserve. `--time` is now rounded up (the parent's limit is whole
+  minutes, so it never exceeds it), and satellite_deadline takes every
+  satellite ending before the job; a boundary after which no relaunch fits
+  is the final one. Fake check: a satellite ending 0.5 s before the job got
+  its own boundary, and the run went on without it to its final stop.
+- After a grant the manager rechecks, from the decision record, that the
+  saving over the exchanges left now (at its lower bound) still repays the
+  transition, since a wait may outlast the acquisition the gate charged;
+  else it holds and returns the new slots at once.
+- A relaunch (a decided boundary or a retry) is not put onto a satellite
+  that ends before the segment could reach a stop (leave_expiring: the
+  transition, two windows and two cycles and the reserve); it is dropped and
+  the count lowered as at an expiry boundary, recorded as a forced release.
+- Nodes are passed over only after a satellite's whole wait, or when a
+  limit held it back; not when the other option ended the wait or stop()
+  cut it short. The log gives the time waited.
+- A scheduled count's wait (wait_s, the developer's fixed schedule) ends
+  early only when the plan has started; a started alternative is the
+  fallback at its end, so the whole-node preference holds there.
+- The alternative now also accompanies a plan whose whole nodes cover only
+  part of the slots (spare cores for all of them on nodes the plan does not
+  name), and an option all of whose satellites started is preferred to a
+  partial grant of another.
+- A site that refuses `--time-min` gets each satellite again without it,
+  and no later satellite of the run asks for one.
+- Reports and pre-flight: the manager's own changes (a forced release at a
+  satellite's end, a start snap, a probe) are printed as carried out, the
+  grow lines show the time limits, the alternative and the satellites
+  cancelled for it (e1_report.acquisition_text, shared), and the pre-flight
+  shows each growth step's alternative and tests its first spare node.
+- Text: the counterfactual numbers above (54 s required, about 80 s net),
+  the README's section 8 and the E3 harness headers, the decision log, the
+  evidence register (the cluster runs) and the P0.4 row.
+A second review of these fixes (three lenses, each with a verifier; 17
+findings upheld, 2 major) was fixed the same day:
+- Major: leave_expiring lowered the count after the loop had copied it, so
+  a later safety or scheduled boundary relaunched the old count onto the
+  slots that remained (Open MPI refuses, the count is banned, the boundary's
+  one relaunch spent). It now runs first in the loop body, and also at the
+  boundary before the trim (so a newer satellite that still places the count
+  is kept while the older one ending soon goes).
+- Major: its forced record copied the previous segment's operating point
+  under a count that never ran, which the controller took as a measurement
+  at that count. It records none now.
+- A partial grant is decided again by the controller among the counts the
+  slots then place (no acquisition left to charge); when it holds, the slots
+  stay held so a later consult can add the rest of the pick rather than ask
+  for all of it again.
+- A wait that another option or stop() ended early sets no backoff; only a
+  whole wait without a start does.
+- A refused sbatch carrying --time-min drops the floor for the rest of that
+  acquisition only (a transient error no longer removes it for the run);
+  the floor is recorded per satellite.
+- An option that lost a part to sbatch can only be a partial grant, never
+  the complete option that ends the wait or beats a full alternative.
+- Pass-over uses the time the satellites were last seen (not the end of the
+  late-file wait), and the late-file wait stops once a preferred option has
+  announced itself.
+- acquisition_bound_s includes the late-file wait (SSH_CHECK_S): 120 s on
+  Slurm's defaults (the controller's mirror ACQUISITION_BOUND_S 120), 360 s
+  on Palmetto 2 before the first ssh check.
+- Texts: a scheduled count's announcement, no squeue reason for a started
+  satellite, the plan named by the parts submitted, a started satellite
+  whose slots could not be read named as such; the E3 report pairs a
+  decided boundary with the controller's record rather than a forced one,
+  and lists leave_expiring's log line; the pre-flight skips growth steps the
+  held slots already cover; the limit rule's second clause in the README
+  and the decision log; the consult count of E3's first growth request.
+A third review, of the second round's fixes (three lenses, each with a
+verifier; 15 findings, none major after verification), was fixed the same
+day:
+- The consult after a partial grant prices its counts as a launch onto the
+  new satellite (the held ceiling as before the grant, the hosts held now,
+  the satellite path, nothing left to acquire) instead of the current path;
+  when it holds, the new slots go back and the pool rests 300 s, so no
+  unused satellite lingers and a later pick of the whole count asks again.
+  Its guard is (n, granted], as stated.
+- An expiry boundary (and growth_deadline) only concerns satellites the
+  running segment was launched over; an unused one that ends is dropped
+  before the next launch.
+- A count lowered by a satellite's end (an expiry boundary or
+  leave_expiring) is marked forced: a start-up failure of that segment
+  retries the same count and bans nothing. When the boundary's
+  leave_expiring lowers the count, the next window is re-derived and the
+  verified entry in run.json names the count launched.
+- The wait for satellites also ends once every satellite submitted has
+  announced itself (an option that lost a part to sbatch no longer blocks
+  the whole grace period); a complete option still seen by squeue alone
+  yields to a later one that has announced every satellite; the late-file
+  wait ignores options that lost a part; an acquisition whose satellite
+  started but could not be read backs off.
+- Texts: the announcement and the cancel lines follow the actual outcome
+  (an option that lost a part, an option kept), the E3 report prints a
+  verification the manager carried into the next segment as such (not a
+  start snap), the P1.1 row and the constants paragraph give the 120 s
+  bound and the deferred-saving gate, the README's backoff sentence and
+  the README's and pre-flight's note that ssh into spare-core CPU nodes
+  already worked in E3.
+Not changed: the pushed commit's subject (AGENTS.md asks for a scoped,
+imperative subject; the next commit follows it). Tests: the 433 existing
+tests pass. Adapted minimally over the day: for items 1-3 the start-file
+test (its fourth field) and two stub pools' acquire signature; then two
+controller tests (the deferred sum) and two elastic tests (the alternative
+cancelled when the whole node is kept; 61 minutes for 60.5 left); after
+the second review the acquisition-bound test (the late-file wait) and the
+partial-grant test's fake controller (it now caps its pick at the counts
+offered, as the real one does).
 
 ## Status 2026-10-16
 
@@ -1776,6 +1950,8 @@ cores, one GPU):
 
 | Date | Decision | Consequence |
 | --- | --- | --- |
+| 2026-10-17 | Owner, after E3's first job: the satellite wait costs only the saving it defers. The P1.1 gain gate charges an acquisition acquisition x LCB / cycle instead of the acquisition itself (the acquisition term of the 2026-09-25 rule); whole idle nodes and spare cores for the same slots are asked for at once, the first to start kept and the whole nodes when both have (the sequence of the 2026-10-14 rule; its preference stands); a limit ends growth only when it holds back every option asked for, or a part of the option kept, and nodes are passed over only after a satellite's whole wait (the 2026-10-16 rules). A review of these changes and of the time floor (8 agents, 21 findings upheld, 3 major) was fixed the same day. | Status 2026-10-17 items 4-5 and its review; `controller.py` gain gate, `elastic.py` `acquire`, `alternative`; `manager.py` `growth_deadline`, `leave_expiring`. |
+| 2026-10-17 | Owner, after E3's first job, the three proposals in order: a satellite that does not start is logged with Slurm's expected start; satellites ask `--time-min`, the run's time left at the count held, and a satellite that ends before the run is left at a boundary of its own; E3's static baseline is the count `-np auto` starts at (62). | Commit 8ec587f6; Status 2026-10-17 items 1-3. |
 | 2026-10-16 | E3 pre-flight review fixes: a failed replacement between home and the failed count bans its count alone; Open MPI's "(ignored)" notices blame no host; any pre-coupled failure over satellites is a strike; a satellite pending on a limit ends growth, one that does not start otherwise has its nodes passed over; the E3 report shows launched decisions, holds and CPU-hours. | Status 2026-10-16; owner-relevant: the strike and passed-over rules; open for the owner: CPU type and preemption in the choice of offers. |
 | 2026-10-16 | Owner: E3 runs `example_couette` at 50,000 exchanges, its scripts copied with only their run lines scaled; the goal is the wall-time optimum the controller reaches by growing one node at a time, not a fixed count. | `cluster/job_e3.slurm`, `e3.sh`, `e3_report.py` (Status 2026-10-16). |
 | 2026-10-15 | Owner: no more unit tests for this project; existing ones are adapted minimally when a change breaks them. The build job asks for no GPU (compiling needs none); the check job test-runs the GPU build. Palmetto's stack moves to Open MPI 5.0.1, whose PRRTE has an ssh launcher. Whole idle nodes are taken by best fit. | Status 2026-10-15; the tests added while fixing E1 were removed. |
@@ -1951,7 +2127,12 @@ On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` 
 | Final review of v5: finders for the code, its tests, the documents and the numbers, two refutation lenses per finding, a completeness critic (83 agents); 38 of 39 findings upheld (8 medium, 30 low), one more from the critic (medium) | session workflow `wf_30f2e028-6d8` (its result in `review-state-2026-09-25/review3-2026-10-09/result.json`, outside the repository) | review workflow, 2026-10-09 | Checked; fixes in the code (Status 2026-10-09). |
 | Check of v6: finders for the v6 code and tests and for the documents and their numbers, two refutation lenses per finding (32 agents); 15 findings upheld, none refuted (5 medium, 10 low) | session workflow `wf_4bddeb14-51a` (its result in `review-state-2026-09-25/review4-2026-10-09/result.json`, outside the repository) | review workflow, 2026-10-09 | Checked; fixes in the code (Status 2026-10-09). |
 | v6 simulator, 2026-10-09: the fixed-charge matrix (`run_det.sh`) on the v6 code before (`snap-v6/`) and after (`snap-v6b/`) the check of v6: main 190, drift none and strong 380, no safety boundaries 190, constant gap 50, elastic stress 30, pinned start 36 each; against v5 every run equal in final count, decision boundaries, boundaries, wall time and consults; `decisions.jsonl` smaller in the 210 matrix runs that name a probe and larger in none (142.0 -> 121.7 MB before the check, 123.7 MB after it, which writes a hold naming a probe after any record that named none) | `review-state-2026-09-25/sim-2026-10-08/` (`out/v6d_*`, `out/v6bd_*`, `compare_v6b.py`; md5 in `out/snap_v6_md5.txt` and `out/snap_v6b_md5.txt`; the repository's code is identical to `snap-v6b/`, its README edited after the runs) | simulator, 2026-10-09 | Simulation, not a run. No failures are simulated, so `forget_segment` and the retry paths rest on their unit tests. |
-| Satellite acquisition, launch and release | `mscouple/tests/test_elastic.py` | unit tests against a fake SLURM | Unit tests only; never run on a cluster. |
+| Satellite acquisition, launch and release | `mscouple/tests/test_elastic.py`; `cluster/results/e1_17400913`, `cluster/results/e3_17472144` | unit tests against a fake SLURM; E1's grow run (whole-node satellite) and E3 (spare-core satellite over two nodes) on Palmetto 2 | Backed for the 2026-10-16 code; the 2026-10-17 changes (time floor, expiry boundary, alternatives, deferred-saving gate) are not yet run on a cluster. |
+| Gate A cluster checks: 59/59 on a whole 64-core node and on 16 cores of a 56-core node | `cluster/results/palmetto/` | `cluster/job_check.slurm`, jobs 17118097 and 17119969, 2026-10-12 | Backed (Status 2026-10-12; Open MPI 4.1.6). |
+| Sizing: the package example's balance levels off at about 19 (56-core) and 27 (64-core) md ranks | `cluster/results/size_17180458`, `cluster/results/size_17166672` | `cluster/job_size.slurm`, 2026-10-13 | Backed (Status 2026-10-14). |
+| E0: balance 25.3 md ranks, cycle flat from 28 to 62 | `cluster/results/e0_17228466` | `cluster/job_e0.slurm`, array 17228466, 2026-10-14 | Backed (Status 2026-10-14). |
+| E1: 60 -> 126 -> 60 over a whole-node satellite, 1.88x at 126 | `cluster/results/e1_17400913` | `cluster/job_e1.slurm`, job 17400913, Open MPI 5.0.1, 2026-10-16 | Backed (Status 2026-10-16). |
+| E3: 62 -> 126 over spare cores of two nodes, 1.34x against 60 static; whole-node satellites pending; z-split imbalance at 60 and 126 | `cluster/results/e3_17472144` | `cluster/job_e3.slurm`, job 17472144, code c25ceb2b, 2026-10-17 | Backed (Status 2026-10-17). |
 | Regime map in simulation (Plan, "Where malleability pays") | `review-state-2026-09-25/` (outside the repository) for the pre-Gate-B column; `scratchpad/gateB/sim-r3/` for the Gate B column; `scratchpad/gateB-repair/sim-r3/` for the post-repair values under the table | emulator driving the real controller (the Gate B simulator also drives the real manager methods) | Simulation, not a run; a regression harness, not validation. The two harnesses differ in fidelity (the Gate B one adds the cycle gap, drift, control-file lag and safety boundaries). |
 | Long physical Couette reference (no reallocation) | `results/couette_long` | `run.sh`, 2026-07-31 | Backed; physics only. |
 | Figures and HTML page | `results/figures` (5 SVGs and `report.html`) | `figures.py`, `report_page.py`, repaired in Gate B (runs found from `segments.jsonl`; applied changes counted from segment records and controller proposals from `decisions.jsonl` after the null relaunch, per run; each acceptance criterion with its own verdict; a figure without data is skipped); regenerated 2026-09-26 00:37 | Stale since the Gate B repair: drawn from the round-3 `gateB_*` runs, now archived (`gateB_round3/`), and not regenerated from the repaired runs now in `results/`. `figures.py` (changed 2026-09-26 06:16) sums each record's `consults` field, but holds skipped at a run's end are never written, so its consult counts stay low (P0.3). The recorded acceptance verdicts rest on the deleted 8-seed ensemble and cannot be re-evaluated, which the page states. The pre-Gate-B `figures` directory was archived 2026-09-25. |
@@ -2313,8 +2494,8 @@ between-segment variance; that check is part of E0.
 | P0.1b | Collective stop through the coupling (contract G4, replacing the earlier `MPI_Sendrecv` plan): the driver hands the manager's stop S to its fix between chunks; every cycle each fix pushes its stop request (0 when none) under a `mui_ms` tag at one fixed point and, after that cycle's barrier, rank 0 fetches the peer's value and broadcasts it inside the peer; the stop is agreed when both requested S at a cycle <= S - 1; the driver clips a chunk to end at S and stops there only if agreed, else continues and reports `stop.state` "declined", and the manager issues a fresh stop. The manifest records `stop_agreed`. | `driver.py`; `mscouple/src/fix_mui_multiscale.cpp`; `manager.py` (`stop_declined`, `reissue_stop`) | M14 | B | A control write that lands between the two peers' checks does not hang. **Done on the desktop, verified 2026-09-26, and on one Palmetto 2 node, 2026-10-12.** Verified (code): rank 0 of each fix pushes `mui_ms_stop` at the fixed shared origin on every exchange and, after the barrier, fetches the peer's value and broadcasts it with `MPI_Bcast`. The stop is agreed when both requests equal S at an exchange c ≤ S, the same as a hand-over at a chunk boundary at or before S-1. The driver-internal `fix_modify ID stop C` refuses to change an agreed stop that is still ahead, and every new fix starts at 0. The manifest carries `stop_request`, `stop_peer` and `stop_agreed`. The driver clips chunks to S and stops only if the stop was agreed; otherwise it reports "declined" and withdraws its request. A build without the keyword gives a clear error. The driver treats a vanishing control file as no stop and tracks `unfix` of the coupling fix. Evidence: `LammpsStopTests` (the real fix on the CPU build: in atom mode at the fix level, the S versus S+1 edge and a one-sided request; in mean mode through the driver, a late control ends with neither peer stopped and no hang, and one handed over at S-1 stops both at S). Every boundary of the retained runs was agreed in both manifests (282 and 537, 302, 10 and 30), including the stop inside seg01's first resumed chunk. Kokkos in mean mode: the verifier's run (262 and 576) and the round-3 `kk_mean_fixed` run. A declined stop: md declined 342 and withdrew it, the manager re-issued 384, and both fixes agreed. The simulator re-issued 119 declined stops in 1010 runs and dropped none. Palmetto 2 (Status 2026-10-12): `LammpsStopTests` 3 of 3 on the cluster's CPU build, and both manifests agreed every boundary of the 8 check runs (fixed 10 and 30 in both jobs; auto 222 and 7224, and 242 and 5244; resume 242 and 1140, and 262, 473, 904 and 1164). Open: an accelerator peer with more than one rank; multi-node runs; the per-exchange cost of the extra sample, fetch and broadcast against pre-change binaries (it is counted in the push and fetch phase timers). |
 | P0.5 | Time limits and failures without editing the job script: job end from squeue `%e`/`%L` with a final checkpoint ahead of it (SIGUSR1/SIGTERM when sent); horizon = min(remaining run, time to job end - reserve); watchdog (no progress for max(30 s, 20 windows)); one retry on base nodes with host blacklist; safety checkpoints every 30-60 min while holding; keep the last two verified restart pairs; continuation from a verified pair under a derived, stable run-directory name. | `manager.py`; `launch.py:main` | M12, review row 14 | B | Time-limit and kill-and-continue tests with `FakeLammps`; a real two-segment desktop run. **Done on the desktop, verified 2026-09-26; on Palmetto 2, 2026-10-12, the job end, SIGUSR1 and a continuation.** Verified. Job end from squeue `%L`/`%e` (`allocation.JobEnd`, polled at most once a minute; `SLURM_JOB_END_TIME` before the first answer). Horizon = min(exchanges left, deadline cycle - current cycle); the deadline is the job end less a reserve of max(30 s, 3 x the slowest measured checkpoint). A final boundary lands ahead of it (run.json "checkpointed", exit 0). SIGTERM or SIGUSR1 to the manager places a final stop. A watchdog at max(30 s, 20 windows) that knows whether the peers are inside a coupled run, at the stop, or outside one; resumed segments get `--uncoupled-chunk`, so uncoupled runs report progress. The startup limit is keyed by launch path and node count. One retry from the last verified pair. When the first segment at a new count fails, the retry runs at the previous count, and the failed count is banned when it failed before its first coupled window or failed twice. Hosts named in a crash are blacklisted; none after a hang. Since E1's review: a blamed host, a hang over satellites, or an unproven launch path (a launch over satellites failing before its first coupled window naming no host while none has reached one) bans nothing, and growth is turned off for such a path and at the second stalled or named-host failure of a launch over satellites before its first coupled window. A segment whose peers both checkpointed at the stop is kept despite a non-zero exit at teardown. Safety boundaries while holding, every max(30 min, measured transition cost / 1%) (the prior capped at 60 min), deferred while a verification is pending and skipped near the end. The restarts of the last two verified boundaries are kept. Continuation under `mscouple-<peer>-<peer>-<identity>[-N]`, where the identity hashes the scripts, their options, the input files they name and the `getenv` values they read, with an `flock` on `manager.lock`. Evidence: unit tests with fake peers, a fake SLURM and a fake job end. Integration round 3 with real LAMMPS on the desktop (scratch): a killed dpd driver; a stopped dpd driver ("no progress for 30.0 s", terminated, retried); one of 7 md ranks killed; a failure right after 7 -> 3 retried at 7 (`failed_counts` {3: 1}); SIGTERM to the manager (final boundary at cycle 441), then SIGKILL of everything, then completion from seg01 without repeating the passed null relaunch (222 + 219 + 2559 = 3000 exchanges); a finished run not reused; retention over four boundaries. The retained runs have two and three segments. Palmetto 2 (Status 2026-10-12): the job end came from squeue `%L` (7197 s and 3597 s left at the start). In a real job, a SIGUSR1 to the manager alone ended the first launch at a checkpoint (run.json "checkpointed", exit 0). The same command then continued the run from the last pair (segment 1 at cycle 1140, segment 3 at cycle 1164) to 3000 exchanges. Both auto runs placed a safety boundary (developer `--safety-interval 120`). Open: a job end reached at the time limit, a retry and preemption on the cluster. PBS time limits are not read. `driver.py` does not ignore SIGUSR1, so a job-wide SIGUSR1 kills the drivers; only a signal to the `mscouple` process is promised. In a fixed schedule the job end is honoured only after the last scheduled boundary. seg00's setup and uncoupled equilibration are not timed, and a long non-`run` command after the coupled phase of a later segment can exceed the watchdog allowance. On a filesystem without `flock` the run proceeds unlocked. The repository's example job script names its run directory after the job, so it never continues a run. Safety boundaries cost 0.6-0.9% of wall time in heavy simulated runs (P0.2). |
 | P0.1c | Asynchronous acquisition with DMR@Jobs semantics: submit and record a pending growth; a pending growth freezes proposals and does not count toward `held_ceiling`; cancel if the pick drops or the grace period expires; place the boundary only after squeue reports RUNNING and ssh is verified. | `manager.py:Manager.secure_slots`; `elastic.py:SlurmPool.acquire` | C1 (proper fix), D7 | C | Tests for double acquisition, a pick that drops while pending, a partial grant. |
-| P0.4 | Satellite path: `--prefix` from `which mpirun`; no tree spawn, or a pre-flight launch on new hosts; one launch path once growth is possible; slots = sockets x cores / cpus_per_task; whole idle nodes without GPU GRES first, then spare cores of partly used nodes whose GPUs are all in use (owner decision 2026-10-14); the base job's memory per CPU and `--hint=nomultithread` on satellite `sbatch` lines only (Palmetto refuses `--mem=0`); CPU partition of the base node type from `scontrol`/`sinfo`; `sbatch --test-only` first; hold on a manager heartbeat plus repeated `scontrol show job`. | `elastic.py:SlurmPool.launch`, `idle_nodes`, `acquire`, `satellite_script`; `tests/test_elastic.py` | M5, M6, M11 | C | A fake-SLURM case for each item (SMT, GRES, planned and powered-down nodes, partitions); on the cluster, fixed-schedule growth 60 -> 126 through one satellite (needs P0.8) before any closed-loop elastic run. **Partly done on the desktop 2026-10-14:** node scan (`scontrol -o show node`), whole nodes first then spare cores in one acquisition, every satellite naming its nodes, GPU, state, fabric and restricted-core rules, physical-core slots, base memory per CPU, `--hint=nomultithread`, `--no-requeue`, a backfill-aware grace period, `--prefix` and no tree spawn, each with a fake-SLURM test (21 tests, 433 in all pass). **E1 first attempt 2026-10-14:** sbatch refused the whole-node satellite's `--mem=0`; fixed with the review's findings the same evening (Status 2026-10-14, E1: memory per CPU, every base fabric, sbatch's and ssh's messages, squeue's pending reason, bf_max_time in the grace period, the scheduled count's longer wait, `scontrol show job -d` for a late start file, a startup watchdog and a path rule for the first launch over satellites; no new tests, the 433 existing ones pass). Open: `sbatch --test-only`, the satellite heartbeat, the CPU partition of the base node type, and the cluster run (E1 rerun). |
-| P1.1 | Objective, decided 2026-09-25: wall time in every mode. Static and elastic both minimize predicted wall time; elastic grows while predicted wall time falls, that is, while the LCB of the saving over the horizon exceeds acquisition plus transition cost; candidates in whole-node steps beyond the held node (never `min(choice, held)` on a partial node); release only when predicted wall time falls (past rollover, needs P1.3), by whole satellites, replacing `release_step=1`; the balance point caps useful ranks; tolerance 0 (P0.2). Record satellite start, end and node-seconds in `segments.jsonl` (reported, not optimized). The `resource` objective is removed from the code (neither the product nor the harness uses it). Mode is derived, not chosen: growth is considered only when the pool is active (a SLURM job whose node list matches its task counts, with `sinfo` answering, as P0.9 prints; the first satellite's ssh check disables growth if it fails, and since E1's review so does an unproven or twice-failing launch path over satellites) and an idle node's predicted wall-time saving over the horizon exceeds acquisition plus transition cost; otherwise the run behaves as a static reservation. The P0.8 developer option forces static behaviour for E0, the E2 arms and the baselines. | `controller.py:main`; `manager.py:consult_controller`, `secure_slots`; `elastic.py:SlurmPool.release` | M1, m5, D11 | decided; controller side in B; the rest before C | Simulator h2 wall time and node-hours; E3. **Controller side implemented in Gate B, verified 2026-09-26 on the desktop and in simulation; the rest open.** Verified: wall time is the only objective. The `resource` objective and `--objective`, `--allowed-slowdown` and `--release-step` are gone from product and harness. Tolerance is 0 and held slots are free. The trust region is 2x inside the held slots and one node above them. Every change needs LCB > 0, H·LCB above the transition cost, and a lazy regret at least that cost. A release stands only if measured no slower, and a failed release bans at and below the released count. Simulator round 3, elastic h (30 runs, drift none, mild and strong): 62 -> 126 -> 190, one node per step, with the cycle falling at each growth, then holding past balance; +0.56% (light) and +2.36% (heavy) against the best static run. Repair, confirmed by the repair verifier (D7): a boundary onto a node count not yet reached is priced "measured" (that node count and launch path), "extrapolated" (an affine bound from the nearest measured node count on the same path, also for more of the held nodes than the segment runs on) or "bound" (the largest measured cost + UNMEASURED_PATH_S 10 s + 0.1 s per rank, the review's heavy transition); a satellite acquisition is the slowest granted one ("measured") or ACQUISITION_BOUND_S ("bound": 40 s at the repair, 100 s since E1's review, the 80 s grace with Slurm's defaults plus the 20 s ssh check; mirroring `elastic.acquisition_bound_s()`, tied by a unit test); a growth beyond the held slots must repay transition plus acquisition, while the lazy gate waits for the transition alone. The manager passes `new_nodes`, `launch_path` and `acquisition_s`, times each `pool.acquire`, writes `acquisition_s` only for grants (`blocked_s` otherwise), reloads it on a continuation and falls back for a controller without the keywords. After the repair elastic h is +0.84% (light) and +2.73% (heavy), growth measured faster and no crash in all 40 elastic runs, first growth later (light 22 -> 58 s, heavy 52 -> 97 s); the slow-satellite worst seed went from +34-36% to +11-12% (the floor-fit fix and the start-snap rule, P0.2, P0.3). Open: satellite end and node-seconds are not recorded in `segments.jsonl` (each satellite's start latency after sbatch is, in the grow event, since E1's review); release by whole satellites is not verified; D7's declared bounds are conservative against the simulator's truth (21.4 s extrapolated against 15.4 s measured for 62 -> 121; 24.7 s + 40 s for a satellite against about 3.5 s + 2-8 s), cost 0.03-0.56 points in the in-reservation rows and are to be calibrated on E1; a satellite that starts later than the grace (20 s in that simulator; 80 s with Slurm's defaults since E1's review) is cancelled and retried about every 330 s without a grant (the slow-satellite seed 4 spends 1440 s at 62 ranks); E3. |
+| P0.4 | Satellite path: `--prefix` from `which mpirun`; no tree spawn, or a pre-flight launch on new hosts; one launch path once growth is possible; slots = sockets x cores / cpus_per_task; whole idle nodes without GPU GRES first, then spare cores of partly used nodes whose GPUs are all in use (owner decision 2026-10-14; since 2026-10-17 spare cores for all the slots are asked for alongside a plan with whole idle nodes, and the first to start is kept, the whole nodes when both have started); the base job's memory per CPU and `--hint=nomultithread` on satellite `sbatch` lines only (Palmetto refuses `--mem=0`); CPU partition of the base node type from `scontrol`/`sinfo`; `sbatch --test-only` first; hold on a manager heartbeat plus repeated `scontrol show job`. | `elastic.py:SlurmPool.launch`, `idle_nodes`, `acquire`, `satellite_script`; `tests/test_elastic.py` | M5, M6, M11 | C | A fake-SLURM case for each item (SMT, GRES, planned and powered-down nodes, partitions); on the cluster, fixed-schedule growth 60 -> 126 through one satellite (needs P0.8) before any closed-loop elastic run. **Partly done on the desktop 2026-10-14:** node scan (`scontrol -o show node`), whole nodes first then spare cores in one acquisition, every satellite naming its nodes, GPU, state, fabric and restricted-core rules, physical-core slots, base memory per CPU, `--hint=nomultithread`, `--no-requeue`, a backfill-aware grace period, `--prefix` and no tree spawn, each with a fake-SLURM test (21 tests, 433 in all pass). **E1 first attempt 2026-10-14:** sbatch refused the whole-node satellite's `--mem=0`; fixed with the review's findings the same evening (Status 2026-10-14, E1: memory per CPU, every base fabric, sbatch's and ssh's messages, squeue's pending reason, bf_max_time in the grace period, the scheduled count's longer wait, `scontrol show job -d` for a late start file, a startup watchdog and a path rule for the first launch over satellites; no new tests, the 433 existing ones pass). Open: `sbatch --test-only`, the satellite heartbeat and the CPU partition of the base node type; the cluster runs passed (E1 grow 2026-10-16, E3 2026-10-17). |
+| P1.1 | Objective, decided 2026-09-25: wall time in every mode. Static and elastic both minimize predicted wall time; elastic grows while predicted wall time falls, that is, while the LCB of the saving over the horizon exceeds the transition cost plus the saving the acquisition defers (owner, 2026-10-17: the run goes on while a satellite starts, so the wait costs acquisition x LCB / cycle, not the acquisition itself; before, acquisition plus transition cost); candidates in whole-node steps beyond the held node (never `min(choice, held)` on a partial node); release only when predicted wall time falls (past rollover, needs P1.3), by whole satellites, replacing `release_step=1`; the balance point caps useful ranks; tolerance 0 (P0.2). Record satellite start, end and node-seconds in `segments.jsonl` (reported, not optimized). The `resource` objective is removed from the code (neither the product nor the harness uses it). Mode is derived, not chosen: growth is considered only when the pool is active (a SLURM job whose node list matches its task counts, with `sinfo` answering, as P0.9 prints; the first satellite's ssh check disables growth if it fails, and since E1's review so does an unproven or twice-failing launch path over satellites) and an idle node's predicted wall-time saving over the horizon exceeds the transition cost plus the saving the acquisition defers; otherwise the run behaves as a static reservation. The P0.8 developer option forces static behaviour for E0, the E2 arms and the baselines. | `controller.py:main`; `manager.py:consult_controller`, `secure_slots`; `elastic.py:SlurmPool.release` | M1, m5, D11 | decided; controller side in B; the rest before C | Simulator h2 wall time and node-hours; E3. **Controller side implemented in Gate B, verified 2026-09-26 on the desktop and in simulation; the rest open.** Verified: wall time is the only objective. The `resource` objective and `--objective`, `--allowed-slowdown` and `--release-step` are gone from product and harness. Tolerance is 0 and held slots are free. The trust region is 2x inside the held slots and one node above them. Every change needs LCB > 0, H·LCB above the transition cost, and a lazy regret at least that cost. A release stands only if measured no slower, and a failed release bans at and below the released count. Simulator round 3, elastic h (30 runs, drift none, mild and strong): 62 -> 126 -> 190, one node per step, with the cycle falling at each growth, then holding past balance; +0.56% (light) and +2.36% (heavy) against the best static run. Repair, confirmed by the repair verifier (D7): a boundary onto a node count not yet reached is priced "measured" (that node count and launch path), "extrapolated" (an affine bound from the nearest measured node count on the same path, also for more of the held nodes than the segment runs on) or "bound" (the largest measured cost + UNMEASURED_PATH_S 10 s + 0.1 s per rank, the review's heavy transition); a satellite acquisition is the slowest granted one ("measured") or ACQUISITION_BOUND_S ("bound": 40 s at the repair, 100 s since E1's review, the 80 s grace with Slurm's defaults plus the 20 s ssh check, and 120 s since 2026-10-17 with the 20 s wait for a late start file; mirroring `elastic.acquisition_bound_s()`, tied by a unit test); a growth beyond the held slots must repay transition plus acquisition (since 2026-10-17: its transition plus the saving the acquisition defers), while the lazy gate waits for the transition alone. The manager passes `new_nodes`, `launch_path` and `acquisition_s`, times each `pool.acquire`, writes `acquisition_s` only for grants (`blocked_s` otherwise), reloads it on a continuation and falls back for a controller without the keywords. After the repair elastic h is +0.84% (light) and +2.73% (heavy), growth measured faster and no crash in all 40 elastic runs, first growth later (light 22 -> 58 s, heavy 52 -> 97 s); the slow-satellite worst seed went from +34-36% to +11-12% (the floor-fit fix and the start-snap rule, P0.2, P0.3). Open: satellite end and node-seconds are not recorded in `segments.jsonl` (each satellite's start latency after sbatch is, in the grow event, since E1's review); release by whole satellites is not verified; D7's declared bounds are conservative against the simulator's truth (21.4 s extrapolated against 15.4 s measured for 62 -> 121; 24.7 s + 40 s for a satellite against about 3.5 s + 2-8 s), cost 0.03-0.56 points in the in-reservation rows and are to be calibrated on E1; a satellite that starts later than the grace (20 s in that simulator; 80 s with Slurm's defaults since E1's review) is cancelled and retried about every 330 s without a grant (the slow-satellite seed 4 spends 1440 s at 62 ranks); E3. |
 | P1.2 | Fixed peer's cost dependence: mean mode commits and fetches on rank 0 only, then `MPI_Bcast` of the mean (keeps the MPI-wide mean semantics); atom mode announces each rank's subdomain ∩ region as its span; count `recv_ms` as active service; fit G(n) = g0 + g1·n with P0.2's conditioning and use `_balance_ranks`' quadratic root. | `mscouple/src/fix_mui_multiscale.cpp`; `monitor.py:active_service_ms`; `controller.py:main` | M9, D2 | after E0 | `mui_work` and `recv_ms` at 7, 63, 126, 252 ranks; an ablation in which the fitted g1 changes a decision, otherwise drop the wording. |
 | P1.3 | Rollover term: once three counts exist, fit T = a/n + b + c·h(n), h the per-rank ghost count of the chosen grid; pick the minimum of max(T_cpu, G(n)) at tolerance 0. | `controller.py` | C2 item 5, m1 | after E0 | E0 telemetry predicts the measured optimum within the noise. **Implemented in Gate B, verified 2026-09-26 (unit tests, simulator); E0 open.** The manager passes the box, ghost cutoff and pinned factors; h is `grid.cube_ghost_ratio` (the smooth ghost/owned ratio of a cube of the per-rank volume: the exact grid's ratio jumps between neighbouring candidates, 9.4 at 88 against 12.9 at 100 on the review box, and a c fitted on three counts turned those jumps into reverted releases in the simulator). c's significance uses the drift-aware between-segment variance, which removed the spurious rollovers of the monotone drift scenarios (median share of stationary consults on the rollover model 0). In simulator round 3, b1 light ends at 160-182 around the optimum 171 (+0.77% against the best static run); on b2, whose true curve is flat within 1.4% over 242-442, it explores 242 -> 442 and then releases or reverts. |
 | P1.4 | Replace hand-set constants: improvement thresholds = k·SE of autocorrelation-corrected scatter including the between-segment term, at a declared false-revert rate; cost factor = lazy capacity provisioning adopted from Lin et al.; minimum windows from the stationarity test. | `controller.py:main` (`--cost-factor`, `--min-improvement`, `--scatter-k`, `--min-windows`) | N2, N4 | after E0 | Ablation, derived gate against 3x/2%, in the simulator and in E2. **Implemented in Gate B (Step 3, Constants), verified 2026-09-26; the ablation against 3x/2% open.** The lazy gate accumulates each eligible count's regret at its predicted saving between consults, keeps it through consults where the count is not eligible but still predicted faster, drops it once the count is no longer predicted faster, and carries it across regime changes and same-count relaunches. The review-round version reset it at every CUSUM alarm and segment; the first repair round still reset it on any single ineligible consult and accrued at the lower bound, which under strong drift held h at 126 and a2 at 242 for whole 2 h runs (+14.7% and +18.4%); after the second repair round h heavy strong-drift is +2.32% and a2 +4.43%. Round 3 found a stall of another kind: kept per count, the regret is split across a flat optimum (b1, P0.2). The repair keeps one regret per move (verified 2026-09-26; b1 heavy seed 3 +7.25 -> +2.93%). Bounds that rest on the between-segment variance take the Student-t quantile at its Welch degrees of freedom (`drift_quantile`), a derived value, not a tuning one. Open (verifier): MIN_RELATIVE_SPREAD = 0.13 is justified in part by keeping the retained desktop fits (2/3, 3/4, 4/7) and accepting 63/126, which reads as calibration, not as a bound from the declared rate; in simulator round 3 the lazy wait costs 0.4-0.9 points in the heavy monotone cases, and after the repair 0.5-1.4 points, because the costs it waits for are priced higher (D7, P1.1). **2026-10-08:** the lazy gate now applies beyond the slots held and to a move back to a count already measured; a change inside the slots held to a count not measured yet does not wait (owner decision (b) as implemented). The heavy monotone rows' controller loss falls from 1.46-1.65 to 0.85-0.95 points (a2 heavy 3.72 -> 2.30); without the gate for measured counts too, c2 light moved between 136 and 140 up to seven times, so the gate stays as the hysteresis between measured alternatives. |
@@ -2531,8 +2712,9 @@ and conditioned, floored at the smallest G measured; the cycle as Clark's
 E[max] of the two, model against model, with (since the repair) a
 per-cycle imbalance scatter inverted from the measured cycle excess near
 balance, capped by counts that contradict it. A change needs LCB > 0,
-H·LCB > transition cost (plus the acquisition time for a growth beyond
-the held slots; a boundary onto new nodes is priced measured,
+H·LCB > transition cost (plus, for a growth beyond the held slots, the
+saving the acquisition defers, acquisition x LCB / cycle, since 2026-10-17;
+the acquisition time itself before; a boundary onto new nodes is priced measured,
 extrapolated or at a declared bound), and a lazy-capacity-provisioning
 regret (the time the move would have saved at the best eligible count's
 predicted saving, kept while some count is still predicted faster on the
@@ -2674,7 +2856,8 @@ EXCESS_RESOLUTION 1e-6 (the rounding of two values stored to
 RECORD_DIGITS digits), UNMEASURED_PATH_S 10 s and UNMEASURED_PATH_PER_RANK_S
 0.1 s (the review's heavy transition, for a launch path never measured),
 ACQUISITION_BOUND_S (40 s at the repair; 100 s since E1's review: GRACE_S
-plus Slurm's default bf_interval and bf_max_time plus SSH_TIMEOUT_S + 5 s; a
+plus Slurm's default bf_interval and bf_max_time plus SSH_TIMEOUT_S + 5 s;
+120 s since 2026-10-17, with the 20 s wait for a late start file; a
 mirror of `elastic.acquisition_bound_s()`, tied by a unit test) and the driver's
 SCRIPT_SCAN_MAX_FILES 64 (include cycles).
 The final verifier found no new user-facing parameter: `launch.py` still
@@ -2850,7 +3033,7 @@ before the block, so a successful acquisition very likely aborts the run
 the minimum fix and P0.1c makes acquisition asynchronous, after which the
 acquisition latency is off the critical path. `job_mscouple.slurm` reserves
 one GPU node. Unit-tested against a fake SLURM (`mscouple/tests/test_elastic.py`);
-never run on a cluster.
+never run on a cluster (since run on Palmetto 2: E1 2026-10-16, E3 2026-10-17).
 
 ## Hardware venue
 

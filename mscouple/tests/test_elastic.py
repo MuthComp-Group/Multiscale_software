@@ -178,10 +178,10 @@ class ElasticTests(unittest.TestCase):
         pool, _ = make_pool(FakeSlurm())
         grace = elastic.GRACE_S + 2 * elastic.BF_INTERVAL_S              # backfill with Slurm's defaults
         self.assertEqual(pool.grace_s, grace)
-        self.assertEqual(pool.acquisition_bound_s(), grace + elastic.SSH_TIMEOUT_S + 5.0)
+        self.assertEqual(pool.acquisition_bound_s(), grace + 2 * elastic.SSH_CHECK_S)   # late file, ssh check
         self.assertEqual(elastic.acquisition_bound_s(), pool.acquisition_bound_s())
         self.assertEqual(pool.acquire(10), 64)
-        self.assertEqual(pool.acquisition_bound_s(), grace)
+        self.assertEqual(pool.acquisition_bound_s(), grace + elastic.SSH_CHECK_S)
 
     def test_pending_satellite_is_cancelled_and_backs_off(self):
         fake = FakeSlurm(starts=False)
@@ -341,8 +341,8 @@ class SpareCoreTests(unittest.TestCase):
         args = fake.jobs["200"][2]
         for flag in ("--nodes=1", "--nodelist=c01", "--ntasks=64"):
             self.assertIn(flag, args)
-        self.assertEqual(len(fake.jobs), 1)                                    # no spare-core satellite
-        self.assertEqual(pool.satellites[0]["kind"], "whole")
+        self.assertEqual(fake.cancelled, ["201"])                              # the spare-core alternative
+        self.assertEqual([s["kind"] for s in pool.satellites], ["whole"])
 
     def test_whole_nodes_then_spare_cores_cover_the_need_in_one_acquisition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -406,7 +406,7 @@ class SpareCoreTests(unittest.TestCase):
         pool, _ = make_pool(fake)
         pool.job_end = mock.Mock(end=mock.Mock(return_value=time.time() + 3600 + 30))
         pool.acquire(10)
-        self.assertIn("--time=60", fake.jobs["200"][2])
+        self.assertIn("--time=61", fake.jobs["200"][2])                     # whole minutes rounded up
         self.assertFalse([a for a in fake.calls if a[0] == "squeue" and a[-1] == "%L"])
 
     def test_restricted_cores_of_gpu_nodes_are_not_offered(self):

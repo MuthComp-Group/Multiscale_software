@@ -888,7 +888,8 @@ class ClosedLoopGrowthTests(unittest.TestCase):
                 return {}                             # before the null relaunch
             consults.append((call["segment_index"], call["reachable_ceiling"]))
             if call["current_ranks"] < pick:
-                return dict(choice=pick, action="grow", reason="grow")
+                # the pick, or the largest count offered when the candidates stop below it
+                return dict(choice=min(pick, max(call["candidates"] or [pick])), action="grow", reason="grow")
             return dict(reason="balanced")
         fake = FakeController(policy)
         m = make_manager(tmp, cluster, slots=SLURM_NODE, pool=pool, peers=peers(7, 1), window=self.WINDOW,

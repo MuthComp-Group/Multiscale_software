@@ -19,8 +19,9 @@
 #
 # E3_PREFLIGHT_SSH=1 adds the one check that runs something: a 1-core,
 # 5-minute job on the spare-core node the pool would use first, an ssh into
-# it while it runs (pam_slurm_adopt on that node class, where no satellite has
-# run yet), then its cancellation.
+# it while it runs (pam_slurm_adopt there; E3's first job confirmed it on
+# spare cores of CPU-only nodes, a GPU node's spare cores are untried), then
+# its cancellation.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,7 +52,7 @@ check() {   # check TITLE HINT CMD...: one Slurm call, its output and exit code
 }
 
 echo "E3 pre-flight $(date '+%F %T') on $(hostname -s), repository ${repo_root}"
-printf '\n=== code\n# expect cluster-gate-a at the commit with the E3 review fixes; no modified tracked file\n'
+printf '\n=== code\n# expect cluster-gate-a at the latest pushed commit; no modified tracked file\n'
 git log -1 --oneline || true
 git status --short | head || true
 
@@ -152,6 +153,9 @@ print("# growth steps as the manager asks them (md ranks; slots asked = ranks - 
 first = {}
 for pick in (126, 190, 242, 286, 374, 442, 506, 638):
     need = pick - (pool.held_slots() - 2)
+    if need <= 0:
+        print(f"  {pick}: covered by the {pool.held_slots()} slots held")
+        continue
     plans = pool.plan(need)
     if not plans:
         print(f"  {pick}: no offer left")
@@ -166,8 +170,15 @@ for pick in (126, 190, 242, 286, 374, 442, 506, 638):
             first.setdefault(kind, (o["name"], o["slots"], o["threads"]))
             took.append(f"{o['name']} {n} ({kind}, {chip(by_name[o['name']])}{owners(by_name[o['name']])})")
         pool.satellites.append(dict(job=f"sim{pick}{kind}", kind=kind, hosts=hosts))
+    # beside a plan with whole idle nodes the pool also asks for spare cores for all the slots on other
+    # nodes and keeps the first to start (the whole nodes when both do): shown, not added to the slots held
+    alt = pool.alternative(need, plans)
+    if alt:
+        first.setdefault("spare", (alt[2][0]["name"], alt[2][0]["slots"], alt[2][0]["threads"]))
     hosts = 1 + len(pool.satellite_hosts())
-    print(f"  {pick}: +{need} slots -> {', '.join(took)}; {hosts} hosts, {pool.held_slots()} slots held")
+    print(f"  {pick}: +{need} slots -> {', '.join(took)}; {hosts} hosts, {pool.held_slots()} slots held"
+          + (f"; alternative {', '.join(o['name'] for o in alt[2])} (spare, "
+             f"{', '.join(sorted({chip(by_name[o['name']]) for o in alt[2]}))})" if alt else ""))
 with open(first_path, "w") as f:
     for kind in ("whole", "spare"):
         if kind in first:
@@ -183,7 +194,7 @@ satellite_test() {   # satellite_test KIND [TIME...]: sbatch --test-only shaped 
         printf '\n=== %s satellite\n# no %s offer now\n' "${kind}" "${kind}"
         return 0
     fi
-    hint="'to start at' about now: a satellite there starts within the 320 s wait; a later time: that node is promised elsewhere within ~160 min (the pool now passes it over after one try); an error: the request is refused"
+    hint="'to start at' about now: a satellite there starts within the 320 s wait; a later time: that node is promised elsewhere within the time asked (the pool passes it over after one full wait, and asks for spare cores alongside it); an error: the request is refused"
     [[ "${kind}" == spare ]] && hint="${hint}; spare cores of a GPU node: whether Palmetto admits CPU-only jobs there, never tried"
     [[ "${times[*]}" == --time=160 ]] || hint="the same with ${times[*]}: an error names an option Palmetto refuses; an earlier 'to start at' than with --time=160 alone means a shorter limit lets backfill start it sooner"
     check "${kind} satellite on ${name} (${times[*]})" "${hint}" \

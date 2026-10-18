@@ -301,7 +301,7 @@ class ControllerTests(unittest.TestCase):
         self.cost_paths_log()
         # nothing held beyond the current count: the pick 4 lands on a second node, whose
         # boundary was measured (20 s over ssh); the satellite acquisition is not yet
-        # measured, so its bound (elastic.GRACE_S) is added to the gain required
+        # measured, so the saving its bound defers is added to the gain required
         choice, decision = run_controller(self.run_dir, seg, 2, next_index=3,
                                           extra=("--held-ranks", "2"))
         self.assertEqual((decision["cost_source"], decision["transition_cost_s"]), ("measured", 20.0))
@@ -309,7 +309,8 @@ class ControllerTests(unittest.TestCase):
                          ([2, "hostfile-ssh"], 1, 2))
         self.assertEqual((decision["acquisition_s"], decision["acquisition_source"]),
                          (controller.ACQUISITION_BOUND_S, "bound"))
-        self.assertAlmostEqual(decision["required_gain_s"], 20.0 + controller.ACQUISITION_BOUND_S)
+        self.assertAlmostEqual(decision["required_gain_s"], 20.0 + controller.ACQUISITION_BOUND_S
+                               * decision["lcb_saving_ms"] / decision["t_current_ms"], places=4)
         self.assertEqual(choice, 2)
         self.assertIn("does not exceed", decision["reason"])
         # 3 is held: the best count whose gain repays its cheaper transition
@@ -1745,7 +1746,8 @@ class RepairRoundThreeTests(unittest.TestCase):
                                0.7 + controller.UNMEASURED_PATH_S + controller.UNMEASURED_PATH_PER_RANK_S * 126)
         self.assertEqual((record["acquisition_s"], record["acquisition_source"]),
                          (controller.ACQUISITION_BOUND_S, "bound"))
-        self.assertAlmostEqual(record["required_gain_s"], record["transition_cost_s"] + record["acquisition_s"])
+        self.assertAlmostEqual(record["required_gain_s"], record["transition_cost_s"] + record["acquisition_s"]
+                               * record["lcb_saving_ms"] / record["t_current_ms"], places=3)
         # the lazy gate waits for the transition bound (800 exchanges x 12 ms so far), not the acquisition
         self.assertIn(f"of the {record['transition_cost_s']:.2f} s transition", result["reason"])
         # once a boundary onto two nodes and a satellite acquisition are measured, they are used

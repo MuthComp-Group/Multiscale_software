@@ -41,7 +41,7 @@ from mscouple import manager as mgr   # noqa: E402  the rule the manager reads m
 RUNS = ("fixed", "grow")
 # the manager's lines on growth, the schedule and failures: the tag right after the timestamp
 MANAGER_LINE = re.compile(r"^\[manager [\d:]+\] (grow|shrink|blacklist|elastic|schedule|segment \d+ failed|"
-                          r"segment \d+: (mpirun|no progress)|SIG\w+ received|final boundary|satellite boundary)")
+                          r"segment \d+: (mpirun|no progress|satellite)|SIG\w+ received|final boundary|satellite boundary)")
 NODE_FIELDS = re.compile(r"\b(NodeName|CPUTot|RealMemory|ThreadsPerCore)=(\S+)")
 # a driver's normal last line, which names no failure although it says "exited"
 DRIVER_NOTE = re.compile(r"^\[driver \S+ [\d:]+\] (exited at checkpoint|script finished)$")
@@ -115,6 +115,25 @@ def readings(rows):
     if 0 in by and mui and by[0]["stats"]["gpu_mui"]:
         out.append(f"GPU MUI work seg00 / seg02: {by[0]['stats']['gpu_mui'] / mui:.3f}")
     return out
+
+
+def acquisition_text(r):
+    """The pool's account of one acquisition in a grow record: the limits asked, the alternative and the
+    satellites cancelled for it, the pending ones with Slurm's expected start, the starts and the ssh check."""
+    cancelled = r.get("cancelled") or {}
+    return ((f", asked --time={r['time_limit']}" if r.get("time_limit") else "")
+            + (f" --time-min={r['time_min']}" if r.get("time_min") else "")
+            + (f" (--time-min refused: {r['time_min_refused']})" if r.get("time_min_refused") else "")
+            + (f", alternative {r['alternative']}" if r.get("alternative") else "")
+            + "".join(f", {job} {'cancelled when the other option was kept' if job in cancelled else 'pending'} "
+                      f"({p.get('reason') or '?'}, Slurm's expected start {p.get('expected_start') or 'unknown'})"
+                      for job, p in (r.get("pending") or {}).items())
+            + "".join(f", {job} cancelled ({why})" for job, why in cancelled.items()
+                      if job not in (r.get("pending") or {}))
+            + (f", start after sbatch {r['starts']} s" if r.get("starts") else "")
+            + (f", ssh check {r['ssh_s']} s" if r.get("ssh_s") is not None else "")
+            + (f", locked memory there {r['memlock']}" if r.get("memlock") else "")
+            + (f", ssh error: {r['ssh_error']}" if r.get("ssh_error") else ""))
 
 
 def satellite_nodes(path):
@@ -202,11 +221,7 @@ def main(argv):
                   f"({'granted' if r.get('gained_slots') else 'none granted'} after {sr.fmt(took, 1)} s"
                   + (f", wait allowed {r['wait_s']} s" if r.get("wait_s") is not None else "") + "), "
                   f"held ranks {r.get('held_ranks')}, satellites {r.get('satellites')} "
-                  f"kinds {r.get('satellite_kinds')}"
-                  + (f", start after sbatch {r['starts']} s" if r.get("starts") else "")
-                  + (f", ssh check {r['ssh_s']} s" if r.get("ssh_s") is not None else "")
-                  + (f", locked memory there {r['memlock']}" if r.get("memlock") else "")
-                  + (f", ssh error: {r['ssh_error']}" if r.get("ssh_error") else ""))
+                  f"kinds {r.get('satellite_kinds')}" + acquisition_text(r))
         for line in sr.text(run / "manager.log").splitlines():
             if MANAGER_LINE.match(line):
                 print("  log: " + line.strip())

@@ -338,7 +338,10 @@ runs `example_couette` with its own scripts (10,000 exchanges) twice:
 - **grow:** 60 -> 126 -> 60 md ranks. As the run starts, mscouple submits
   satellite jobs for the 64 slots 126 ranks need: whole idle nodes without
   GPUs first, then spare cores of partly used nodes whose GPUs are all in
-  use, all on the same network fabric as your job. It holds them until the
+  use, all on the same network fabric as your job (since 2026-10-17 spare
+  cores for the same slots are asked for alongside the whole nodes; for a
+  scheduled count like this one the whole nodes are kept if they start
+  before the boundary). It holds them until the
   first boundary, and cancels them at the second. This tests the whole
   growth path on Palmetto: the node scan, the satellites' start, ssh into
   their nodes (`pam_slurm_adopt`) and `mpirun` over ssh. A satellite may
@@ -386,8 +389,9 @@ splits the box's non-periodic z: md ran 11% slower there than at 62.
 Before submitting, on the login node, the pre-flight the 2026-10-16 review
 of E3 asked for (about 15 minutes: Slurm queries and `sbatch --test-only`
 only, one Slurm call a minute; `E3_PREFLIGHT_SSH=1` adds a 1-core,
-5-minute job on the first spare-core node and an ssh into it, the one node
-class no satellite has used):
+5-minute job on the first spare-core node and an ssh into it; E3's first
+job already ran a satellite on spare cores of CPU-only nodes and its ssh
+check passed, so only spare cores of another user's GPU node are untried):
 
 ```bash
 bash cluster/e3_preflight.sh     # writes cluster/results/e3_preflight_<date>.txt
@@ -427,17 +431,26 @@ sbatch --export=ALL,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
 
 The baseline takes about 43 minutes. The auto run starts at the derived 62
 md ranks (31x2x1) and grows one node at a time while the next node's
-predicted saving over the rest of the run repays its transition and
-acquisition. Driven by the real manager with E1's calibration it reaches
-374 md ranks in about 16 minutes with quiet telemetry (2.7-3.0x the
-baseline), and stops at 242 (about 18-19 minutes, 2.4-2.5x) when md drifts
-slower early in the run as it did in E1; 442 is not reached at 50,000
-exchanges. One acquisition of 150 s stops growth at 190; a satellite that
-does not start costs about 10 minutes at the count held, and its nodes are
-not offered again. Beyond the whole idle nodes, growth takes spare cores
-of other users' GPU nodes, up to two nodes per step and often of another
-CPU type, and md then runs at the slowest host's pace. A satellite pending
-on a user, account or QOS limit stops growth where it is. If the run holds,
+predicted saving over the rest of the run repays its transition plus the
+saving the satellite's wait defers (the run goes on while a satellite
+starts, so the wait costs only that saving; since 2026-10-17). Driven by
+the real manager with E1's calibration and every satellite starting
+promptly, the run of 2026-10-16's emulation (the older gate, which charged
+the whole wait) reached 374 md ranks in about 16 minutes with quiet
+telemetry (2.5-2.8x the baseline at 62) and stopped at 242 (about 18-19
+minutes, 2.3-2.4x) when md drifted early as in E1. The first E3 job
+(17472144) grew only to 126: no whole idle node would start, and the
+spare cores came 21 minutes after the first request (1.34x against 60
+static, about 1.2x against 62). Whole idle nodes and spare cores for the
+same slots are now asked for at once, and the first to start is kept (the
+whole nodes when both do); a satellite that does not start in its whole
+320 s wait has its nodes passed over, and an acquisition whose whole
+wait passes without a start (or whose every sbatch is refused) is followed
+by a 300 s backoff. Beyond the whole idle nodes,
+growth takes spare cores of other users' GPU nodes, up to two nodes per
+step and often of another CPU type, and md then runs at the slowest host's
+pace. A user, account or QOS limit stops growth only when it holds back
+every option asked for, or a part of the option kept. If the run holds,
 the report's hold lines say why (the predicted gain against the gain
 required); a hold whose record shows a quantile of 3 or more is the
 drift-aware lower bound on the saving, not md flattening. `squeue -u

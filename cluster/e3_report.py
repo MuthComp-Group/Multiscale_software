@@ -202,8 +202,9 @@ def print_decisions(run, rows):
                       + (f"; seg{index + 1:02d} ran {ran} (the start snap or probe it carried)"
                          if ran is not None and ran != nxt_ranks else ""))
             else:
-                # the record the boundary carries out: the segment's last proposal of another count
-                record = (changes.get(index) or [None])[-1]
+                # the record the boundary carries out: the segment's last proposal of another count, not a
+                # forced release the manager added for a satellite's end (printed as a manager change)
+                record = ([r for r in changes.get(index) or [] if not r.get("forced")] or [None])[-1]
                 if record is not None:
                     used.add(id(record))
                 measured = (f"then measured {sr.fmt(nxt['stats']['op']['cycle'])} ms at {ran} in seg{index + 1:02d}"
@@ -217,6 +218,21 @@ def print_decisions(run, rows):
         if seg["hold"]:
             window, cycle, reason = seg["hold"]
             print(f"  seg{index:02d} last hold, window {window}, cycle {cycle}: {reason[:300]}")
+    # the manager's own changes (a satellite's end, the start snap, a probe) were carried out at the
+    # boundary they name, a satellite or safety boundary rather than a decided one; a verification it
+    # carried into the next segment (carry_verification) is no move of its own
+    for index in sorted(changes, key=lambda i: -1 if i is None else i):
+        for r in changes[index]:
+            if r.get("source") == "manager" and id(r) not in used:
+                used.add(id(r))
+                kind = ("forced release" if r.get("forced") else "probe" if r.get("probe")
+                        else "start snap" if r.get("start_snap") else None)
+                if kind is None:
+                    print(f"  seg{(r.get('segment') or 0):02d} verification of {r['current_ranks']} -> "
+                          f"{r['choice']} carried into the next segment: {(r.get('reason') or '')[:160]}")
+                    continue
+                print(f"  seg{(r.get('segment') or 0):02d} manager change at its boundary ({kind}): "
+                      f"{r['current_ranks']} -> {r['choice']}: {(r.get('reason') or '')[:200]}")
     unused = [r for index in sorted(changes, key=lambda i: -1 if i is None else i) for r in changes[index]
               if id(r) not in used]
     for r in unused[:12]:
@@ -324,14 +340,7 @@ def main(argv):
                 print(f"  grow: wanted {r.get('wanted')} md ranks, gained {r.get('gained_slots')} slots "
                       f"({'granted' if r.get('gained_slots') else 'none granted'} after {sr.fmt(took, 1)} s"
                       + (f", wait allowed {r['wait_s']} s" if r.get("wait_s") is not None else "") + ")"
-                      + (f", asked --time={r['time_limit']}" if r.get("time_limit") else "")
-                      + (f" --time-min={r['time_min']}" if r.get("time_min") else "")
-                      + "".join(f", {job} pending ({p.get('reason') or '?'}, Slurm's expected start "
-                                f"{p.get('expected_start') or 'unknown'})"
-                                for job, p in (r.get("pending") or {}).items())
-                      + (f", start after sbatch {r['starts']} s" if r.get("starts") else "")
-                      + (f", ssh check {r['ssh_s']} s" if r.get("ssh_s") is not None else "")
-                      + (f", ssh error: {r['ssh_error']}" if r.get("ssh_error") else ""))
+                      + e1.acquisition_text(r))
             for line in sr.text(run / "manager.log").splitlines():
                 if e1.MANAGER_LINE.match(line) and not line.split("] ", 1)[-1].startswith("grow: ssh to"):
                     print("  log: " + line.strip())

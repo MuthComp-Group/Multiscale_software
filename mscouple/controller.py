@@ -249,12 +249,18 @@ bound the measurement on the same launch path at the nearest node count
 implies for a cost affine in the ranks ("extrapolated", ``_extrapolated``), else the
 declared "bound" (the largest cost measured on any path plus
 UNMEASURED_PATH_S + UNMEASURED_PATH_PER_RANK_S per rank). A count beyond
-the slots held adds to its gain gate the satellite acquisition (the manager's estimate,
+the slots held also waits for a satellite acquisition (the manager's estimate,
 labelled "measured" when it is the largest ``acquisition_s`` of the
 manager's ``grow`` events that granted slots and "bound" otherwise, the
 pool's declared bound; without one, that largest measurement, else
-ACQUISITION_BOUND_S, the same declared bound), which defers the gain while the
-run goes on; the lazy gate waits for the transition alone.
+ACQUISITION_BOUND_S, the same declared bound). The run goes on at the count
+held meanwhile, so the wait costs no wall time itself: it defers the saving
+by the exchanges it lasts. The gain gate therefore charges the acquisition
+the saving it defers at its lower bound, acquisition x lcb / cycle
+(``deferred_s``; owner, 2026-10-17: the gain over the exchanges left after
+the wait must repay the transition), not the wait itself; an acquisition
+that grants nothing costs nothing. The lazy gate waits for the transition
+alone.
 
 Probe (design limit O1). A run that holds a count no measurement lies below
 predicts no release faster: the CPU service below the lowest count
@@ -745,15 +751,17 @@ UNMEASURED_PATH_PER_RANK_S = 0.1
 # A satellite acquisition blocks at most the pool's declared bound before the pool
 # cancels it: elastic.acquisition_bound_s(), the grace period (GRACE_S, 20 s, plus the
 # time a backfill cycle of the site takes to come round, bf_max_time + bf_interval,
-# 60 s with Slurm's defaults when unknown) plus the first satellite's ssh check,
-# SSH_TIMEOUT_S + 5 s (20 s); the manager passes the pool's own value (its site's
+# 60 s with Slurm's defaults when unknown), the wait for a late start file of a
+# satellite Slurm reports started and the first satellite's ssh check, SSH_TIMEOUT_S +
+# 5 s (20 s) each; the manager passes the pool's own value (its site's
 # backfill settings) until it records a measured acquisition
 # (``acquisition_s`` of its "grow" events in segments.jsonl), mirrored here for a
 # consult that is passed none (a unit test ties the two). The run keeps running
 # meanwhile, so the latency defers the gain rather than stopping the run: a growth
-# beyond the slots held must repay transition plus acquisition over the horizon, while
-# the lazy gate waits for the transition alone.
-ACQUISITION_BOUND_S = 100.0
+# beyond the slots held must repay its transition plus the saving the acquisition
+# defers (acquisition x the lower bound of the relative saving), while the lazy gate
+# waits for the transition alone.
+ACQUISITION_BOUND_S = 120.0
 
 
 def segment_records(run_dir):
@@ -2741,8 +2749,12 @@ class Controller:
             lcb = saving - quantile * se
             c, acq, _ = cost_for(m)
             gain_s = remaining * lcb * ratio / 1000.0
-            scored.append([m, model_m, saving, se, lcb, gain_s, 0.0, c, (lcb > 0.0, gain_s > c + acq, True), edge,
-                           acq])
+            # The run goes on at n while a satellite starts: the acquisition costs no wall time
+            # itself, it defers the saving by the exchanges it lasts (acq / cycle), so it charges
+            # the gate that much of the saving at its lower bound (owner, 2026-10-17)
+            deferred = acq * lcb / model.model_n if acq and lcb > 0.0 and model.model_n > 0 else 0.0
+            scored.append([m, model_m, saving, se, lcb, gain_s, 0.0, c, (lcb > 0.0, gain_s > c + deferred, True),
+                           edge, acq, deferred])
 
         def distance(item):
             # among equal predictions a measured count first, then the one nearest n
@@ -2762,9 +2774,9 @@ class Controller:
         else:
             point = fastest([s for s in scored if s[1] <= best_model + tie])
         # the fastest count whose saving is significant and repays its transition (and, beyond the
-        # slots held, the acquisition); among them the counts the lazy gate waits for: beyond the
-        # slots held, and inside them a count already measured (a move back to a known
-        # alternative); a count inside the slots held not measured yet is taken at once (owner
+        # slots held, the saving the acquisition defers); among them the counts the lazy gate waits
+        # for: beyond the slots held, and inside them a count already measured (a move back to a
+        # known alternative); a count inside the slots held not measured yet is taken at once (owner
         # decision of 2026-10-08)
         eligible = [s for s in scored if s[8][0] and s[8][1]]
 
@@ -2825,14 +2837,21 @@ class Controller:
                 record["lazy_side"] = self._regret_side
 
         def describe(s, key="pick"):
-            m, model_m, saving, se, lcb, gain_s, regret_s, c, _, edge, acq = s
+            m, model_m, saving, se, lcb, gain_s, regret_s, c, _, edge, acq, deferred = s
             out = {key: m, f"t_{key}_ms": model_m * ratio, "saving_ms": saving * ratio,
                    "se_saving_ms": se * ratio, "lcb_saving_ms": lcb * ratio,
                    "relative_saving": saving / model.model_n if model.model_n else 0.0,
-                   "predicted_gain_s": gain_s, "required_gain_s": c + acq, "regret_s": regret_s}
+                   "predicted_gain_s": gain_s, "required_gain_s": c + deferred, "regret_s": regret_s}
+            if acq:
+                out["deferred_s"] = deferred
             if edge is not None:
                 out["credited_at"] = edge
             return out
+
+        def charged(c, acq, deferred):
+            """The cost text of a gate: the transition, plus the saving an acquisition defers."""
+            return f"{c:.2f} s" + (f" plus the {deferred:.2f} s of saving its {acq:.0f} s acquisition defers"
+                                   if acq else "")
 
         if n > reachable:
             # the slots no longer place the count running: the fastest predicted
@@ -2904,7 +2923,7 @@ class Controller:
             reason = (f"{prefix}change {n} -> {m}: predicted saving {detail['relative_saving']:.1%} "
                       f"(lower bound {detail['lcb_saving_ms'] / op['cycle']:.1%}), gain "
                       f"{chosen[5]:.2f} s over {remaining} exchanges exceeds the transition cost "
-                      f"{chosen[7] + chosen[10]:.2f} s" + (" with the acquisition" if chosen[10] else ""))
+                      f"{charged(chosen[7], chosen[10], chosen[11])}")
             return finish(m, reason, **detail)
 
         if point is None:
@@ -2921,13 +2940,13 @@ class Controller:
             return finish(n, prefix + "pick equals the current allocation; holding", converged=True, pick=n)
         detail = describe(point)
         detail.update(cost_for(point[0])[2])
-        m, _, saving, se, lcb, gain_s, regret_s, c, gates, _, acq = point
-        c += acq
+        m, _, saving, se, lcb, gain_s, regret_s, c, gates, _, acq, deferred = point
         if not gates[0]:
             return finish(n, f"{prefix}predicted saving {detail['relative_saving']:.1%} at {m} ranks is within "
                              f"the noise (lower bound {lcb * ratio:.3f} ms); holding", converged=True, **detail)
         return finish(n, f"{prefix}predicted gain {gain_s:.2f} s over {remaining} exchanges at {m} ranks "
-                         f"does not exceed the transition cost {c:.2f} s; holding", converged=True, **detail)
+                         f"does not exceed the transition cost {charged(c, acq, deferred)}; holding",
+                      converged=True, **detail)
 
     def _shape(self, geometry):
         """h(n) of the rollover term: the ghost ratio of the CPU peer's box when the geometry is known.
