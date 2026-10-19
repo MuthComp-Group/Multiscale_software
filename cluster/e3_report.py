@@ -28,15 +28,20 @@ lines; the satellites' nodes and Slurm's
 account of them (from DIR, or from the earlier job whose auto run a
 resubmission kept). Then the comparison: wall time of each run, auto's
 speedup over static (only when both finished with rc 0), the largest md
-count and node count auto reached and where it ended, and CPU-hours (the
+count and node count auto reached and where it ended, CPU-hours (the
 job's CPUs for the run plus each satellite's CPUs for the time it was
-held) with their node equivalent. Health: exit codes, run states, failed or
+held) with their node equivalent, a static run at auto's final count from
+the start (the exchanges at the cycle auto's last segment measured, plus
+the static run's time outside its steady cycles; option A of 2026-10-18)
+with the nodes it needs, and the job's own queue wait (scontrol.txt). The
+wait of a static job on those nodes is cluster/queue_survey.sh's. Health: exit codes, run states, failed or
 retried segments, dangerous builds, error lines, a peer's atom count that
 changed during a run (in.dpd ignores lost atoms), and runs whose scripts or
 inputs differ (run.json identity). Values to read, nothing judged; standard
 library and the repository's mscouple package only.
 """
 
+import datetime
 import json
 import pathlib
 import re
@@ -108,6 +113,21 @@ def records_dir(d):
         return d
     earlier = [p for p in d.glob("earlier*") if (p / "satellites.txt").exists() and p.name[7:].isdigit()]
     return max(earlier, key=lambda p: int(p.name[7:])) if earlier else d
+
+
+def queue_wait(d):
+    """(seconds, submit, start) this job waited in the queue, from scontrol.txt; None when unknown."""
+    text = sr.text(d / "scontrol.txt")
+    submit = re.search(r"\bSubmitTime=(\S+)", text)
+    start = re.search(r"\bStartTime=(\S+)", text)
+    if not submit or not start:
+        return None
+    try:
+        t0 = datetime.datetime.fromisoformat(submit.group(1))
+        t1 = datetime.datetime.fromisoformat(start.group(1))
+    except ValueError:
+        return None
+    return (t1 - t0).total_seconds(), submit.group(1), start.group(1)
 
 
 def base_cpus(d):
@@ -289,7 +309,7 @@ def main(argv):
               f"{[f'{h} {n}' for h, n in pool.get('spare_nodes') or []][:8]}; reachable md ceiling "
               f"{offer.get('reachable_ceiling')}")
 
-    bad, walls, summary, ends, identity = [], {}, {}, {}, {}
+    bad, walls, summary, ends, identity, last_op = [], {}, {}, {}, {}, {}
     for name in RUNS:
         run = d / name
         if not run.is_dir():
@@ -311,6 +331,9 @@ def main(argv):
         print(f"{'seg':>3} {'md':>4} {'steady':>6} {'cycle':>8} {'md act':>8} {'GPU act':>8} {'GPU MUI':>8} "
               f"{'cost s':>7} {'wall s':>7}  md nodes (ranks) | dpd")
         rows = e1.segment_rows(run, reason if state.get("state") != "finished" else None)
+        measured = [row for row in rows if row["stats"] and row["ranks"] is not None]
+        if measured:
+            last_op[name] = (measured[-1]["ranks"], measured[-1]["stats"]["op"]["cycle"])
         seg_wall = segment_walls(run)
         for row in rows:
             stats = row["stats"]
@@ -400,10 +423,27 @@ def main(argv):
                  if cpus else ""))
     if auto_wall and static_wall and not unfinished("auto") and not unfinished("static"):
         print(f"  auto against static: {static_wall / auto_wall:.2f}x faster ({static_wall - auto_wall:.0f} s saved)")
+        exchanges = settings.get("exchanges")
+        if "auto" in last_op and "static" in last_op and exchanges:
+            final, final_cycle = last_op["auto"]
+            # the static run's time outside its steady cycles (start-up and end) stays
+            overhead = static_wall - exchanges * last_op["static"][1] / 1000.0
+            nodes_needed = -(-(final + 2) // cpus) if cpus else None
+            print(f"  a static run at {final} md ranks from the start: about "
+                  f"{exchanges * final_cycle / 1000.0 + overhead:.0f} s predicted ({exchanges} exchanges at auto's "
+                  f"{final_cycle:.1f} ms, plus the static run's {overhead:.0f} s outside its steady cycles)"
+                  + (f"; it needs {nodes_needed} nodes of {cpus} CPUs and one GPU, whose queue wait "
+                     f"cluster/queue_survey.sh measures" if nodes_needed else ""))
     elif auto_wall or static_wall:
         print(f"  auto against static: not compared (auto state {ends.get('auto', ('-', '-'))[0]}, rc "
               f"{ends.get('auto', ('-', '-'))[1]}; static state {ends.get('static', ('-', '-'))[0]}, rc "
               f"{ends.get('static', ('-', '-'))[1]})")
+    wait = queue_wait(d)
+    if wait:
+        hours, rest = divmod(int(wait[0]), 3600)
+        print(f"  this job waited {hours}:{rest // 60:02d}:{rest % 60:02d} in the queue for "
+              f"{f'{cpus} CPUs' if cpus else 'its node'} and one GPU (submitted {wait[1]}, started {wait[2]}); "
+              f"the auto run's satellite waits are inside its wall")
     print()
     print("Health: " + ("every run finished with rc 0, no failed or retried segment, no dangerous builds, "
                         "no error lines and no change of a peer's atom count" if not bad else

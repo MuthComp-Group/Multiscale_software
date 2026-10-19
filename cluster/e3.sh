@@ -16,7 +16,10 @@
 #           segment): the user's line without growth, the one-node baseline
 #           the growth is measured against. E3's first job (17472144) ran it
 #           at 60 = 5x4x3, whose split of the non-periodic z left md ranks
-#           unequal: 11% slower than 62 = 31x2x1.
+#           unequal: 11% slower than 62 = 31x2x1. One launch is fair here: its
+#           start-up transient (about 300 cycles, up to 6% slower) is the one
+#           auto's first segment shows, and E0's launch effect on the GPU
+#           rank's MUI work does not appear (E3's second and third jobs).
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
