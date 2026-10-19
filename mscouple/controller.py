@@ -165,7 +165,11 @@ quantile at the declared rate: Z, or, once the
 between-segment variance enters (it is pooled from few same-count pairs
 early in a run), the Student-t quantile at its Welch degrees of freedom
 (``drift_quantile``; 12.7 at one pair, 2.78 at four, Z as they grow or
-when no drift is measured). The rollover's c and g1 are tested at the
+when no drift is measured). The start-up segment (seg00, launched from the
+scripts' top) is not pooled once its null relaunch measured a step beyond
+the matched windows' noise: its launch then differs systematically, and
+the pair it forms with the null relaunch measures that step, not drift
+(``_between``). The rollover's c and g1 are tested at the
 same kind of quantile.
 
 where SE combines the operating points' noise, the fit's covariance, its
@@ -662,6 +666,11 @@ def drift_quantile(dof, drift_var, within_var):
         return Z
     effective = dof * ((drift_var + max(within_var, 0.0)) / drift_var) ** 2
     return t_quantile(1.0 - FALSE_DECISION_RATE, min(effective, 1e6))
+
+
+def _startup_segment(key):
+    """True for an observation key of the start-up segment (seg00) or of a regime closed in it."""
+    return pathlib.PurePath(str(key).split("#", 1)[0]).name == "seg00"
 
 
 def _phi(x):
@@ -1747,6 +1756,7 @@ class Controller:
         # a same-count boundary (the null relaunch first); the segment whose windows the
         # running segment's first stationary regime is still to be matched against
         self._relaunch = collections.deque(maxlen=MAX_CLOSED_REGIMES)
+        self._startup_step = None   # (change, within variance) of the start-up segment's null relaunch
         self._relaunch_due = None
         # the accelerator's service in matched windows on the two sides of the relaunch
         # pairs, (relative change, within variance), and of each count-changing boundary,
@@ -1820,6 +1830,8 @@ class Controller:
                 "cpu": float(record["cpu_active_ms"]),
                 "gpu": record.get("gpu_active_ms") or 0.0}
         pair = record.get("relaunch_pair")
+        if isinstance(pair, dict) and pair.get("change") is not None and _startup_segment(pair.get("previous_dir")):
+            self._startup_step = (float(pair["change"]), float(pair.get("within_var") or 0.0))
         if isinstance(pair, dict) and pair.get("change") is not None and not own:
             self._relaunch.append((float(pair["change"]), float(pair.get("within_var") or 0.0)))
             if pair.get("gpu_change") is not None:
@@ -2131,9 +2143,27 @@ class Controller:
     # -- noise and fits ---------------------------------------------------------
 
     def _between(self, current):
-        """Between-segment relative variance per quantity, pooled over same-count segments."""
+        """Between-segment relative variance per quantity, pooled over same-count segments.
+
+        The start-up segment (seg00, and the regimes a change closed in it) is
+        left out once its null relaunch measured a step beyond the matched
+        windows' noise (|change| > Z x their error; _startup_step). It builds
+        the system in-process from the scripts' top, and its launch can run
+        systematically slower than any relaunch at the same count (E0:
+        0.2-18%, with the GPU peer's MUI receive; the E3 jobs of 2026-10-17/18:
+        3.0-5.4% at 62 md-bound ranks, flat inside the segment). Its pair with
+        the null relaunch then measures that start-up step, not the drift
+        between operating points, and at one degree of freedom the t quantile
+        (12.7) would widen every lower bound for the rest of the run (E3's
+        third job held at 286 against a 16% saving at 374). Without such a
+        step the pair is a drift sample like any other.
+        """
+        step = self._startup_step
+        startup_out = step is not None and abs(step[0]) > Z * math.sqrt(max(step[1], 0.0))
         groups = collections.defaultdict(list)
-        for (_, ranks), op in current:
+        for (key, ranks), op in current:
+            if startup_out and _startup_segment(key):
+                continue
             groups[ranks].append(op)
         out = {"dof": 0}
         for key in ("cycle", "cpu", "gpu"):
@@ -2594,6 +2624,8 @@ class Controller:
                 self._relaunch.append((pair["change"], pair["within_var"]))
                 if pair.get("gpu_change") is not None:
                     self._relaunch_gpu.append((pair["gpu_change"], pair["gpu_within_var"]))
+                if _startup_segment(pair["previous_dir"]):
+                    self._startup_step = (pair["change"], pair["within_var"])
                 record["relaunch_pair"] = pair
         if self._change_due is not None:
             pair = self._accelerator_pair(seg, self._change_due, n)
