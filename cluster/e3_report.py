@@ -46,6 +46,7 @@ import json
 import pathlib
 import re
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import e1_report as e1      # noqa: E402  the segment table, failure lines, satellite records
@@ -127,7 +128,8 @@ def queue_wait(d):
         t1 = datetime.datetime.fromisoformat(start.group(1))
     except ValueError:
         return None
-    return (t1 - t0).total_seconds(), submit.group(1), start.group(1)
+    # local times, through a daylight-saving change
+    return time.mktime(t1.timetuple()) - time.mktime(t0.timetuple()), submit.group(1), start.group(1)
 
 
 def base_cpus(d):
@@ -309,7 +311,7 @@ def main(argv):
               f"{[f'{h} {n}' for h, n in pool.get('spare_nodes') or []][:8]}; reachable md ceiling "
               f"{offer.get('reachable_ceiling')}")
 
-    bad, walls, summary, ends, identity, last_op = [], {}, {}, {}, {}, {}
+    bad, walls, summary, ends, identity, last_op, unchecked = [], {}, {}, {}, {}, {}, {}
     for name in RUNS:
         run = d / name
         if not run.is_dir():
@@ -373,6 +375,7 @@ def main(argv):
                            nodes=max(node_counts) if node_counts else None,
                            grew=any(set(h for per in row["hosts"].values() for h in per) - base for row in rows))
         rs = e0.run_stats(run)
+        unchecked[name] = rs["unchecked"]
         failed = sum(1 for row in rows if row["error"])
         if (rc != "0" or state.get("state") != "finished" or rs["dangerous"] or rs["errors"]
                 or failed or rs["events"]):
@@ -445,9 +448,13 @@ def main(argv):
               f"{f'{cpus} CPUs' if cpus else 'its node'} and one GPU (submitted {wait[1]}, started {wait[2]}); "
               f"the auto run's satellite waits are inside its wall")
     print()
+    blind = "; ".join(f"{name} {', '.join(segs)}" for name, segs in unchecked.items() if segs)
     print("Health: " + ("every run finished with rc 0, no failed or retried segment, no dangerous builds, "
                         "no error lines and no change of a peer's atom count" if not bad else
-                        "check " + "; ".join(bad)))
+                        "check " + "; ".join(bad))
+          + (f". Dangerous builds come from LAMMPS's neighbor summary at the end of a segment's last run, "
+             f"which these did not print (a run stopped at a boundary prints none): {blind} unchecked"
+             if blind else ""))
     return 0
 
 

@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-18. Supersedes the
+Status: plan and implementation status, 2026-10-19. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -35,7 +35,11 @@ fixed the same day (Status 2026-10-17). E3's second job, on commit
 8ec587f6 (before the gate change), grew 62 -> 126 -> 190 and finished 2.05x
 faster than 62 static on one node, and its third job, with the new gate and
 the whole-plus-spare requests (171565ec), grew 62 -> 126 -> 190 -> 286 and
-finished 2.56x faster (Status 2026-10-18). Gate B was
+finished 2.56x faster (Status 2026-10-18). The fourth, with the start-up
+segment out of the drift pool (29be61d2), grew 62 -> 126 -> 190 -> 242 and
+finished 2.22x faster: one whole idle node in the pool, then spare cores one
+band at a time, each step behind its lazy gate; the drift change did not
+engage, its start-up step being within the noise (Status 2026-10-19). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -67,6 +71,150 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-19
+
+**E3, fourth job (17626096, commit 29be61d2: the start-up segment out of the
+drift pool; clean checkout).** node0291 (64-core Xeon 8358, one A100), same
+inputs and baseline; results in `cluster/results/e3_17626096/`. Both runs rc
+0, no failed or retried segment, no error lines, atom counts unchanged; no
+dangerous builds where LAMMPS printed its neighbor summary, which the auto
+run's seg00-seg03 do not (a segment stopped at a boundary prints none; the
+reports now say so). The job waited 4 h 06 min in the queue.
+- **Auto 1,156 s against 2,568 s static at 62: 2.22x faster** (59.9 against
+  45.6 CPU-hours). Segments: 62 to cycle 3,744 (50.5 ms), 126 to 9,908
+  (28.6 ms; node0425, a whole idle node), 190 to 18,088 (20.2 ms; 64 spare
+  cores of node0511, a 192-core EPYC 9654), 242 to the end (17.0 ms; 52 spare
+  cores of node0110, a 96-core EPYC 9475F). Transitions 4.0, 10.0, 17.8 and
+  15.8 s; acquisitions 132.9 s (the whole node and its spare-core
+  alternative started the same second), 116.3 s and 13.2 s.
+- **The drift change did not engage.** It leaves the start-up segment out
+  of the drift pool only when the null relaunch measures a step beyond the
+  matched windows' noise; here the step was -0.5% against a bound of 3.1%
+  (the null relaunch came at cycle 262, after most of the start-up
+  transient; jobs 2 and 3: -3.4% and -3.0% against 1.1% and 2.0%, which it
+  would have dropped). The controller before the change (171565ec) replays
+  all 51 of this job's decision records identically. So the quantile at 242
+  was low, 2.0-3.7 over all consults (8.7-12.5 in job 3 at 286), because
+  this start-up was clean, not because of the change. On job 3's telemetry
+  the current controller moves 286 -> 374 at seg04 window 140 (replay).
+- **Why it ended at 242.** An offline replay of the real controller on this
+  job's telemetry reproduced all 51 decision records field for field and
+  all 341 consult reasons in manager.log; the analysis below rests on it
+  and on the records, each number checked by a second, adversarial pass.
+  The pool before the run had one whole idle node (node0425) and spare
+  cores elsewhere, so each spare-core grant was exactly the slots asked
+  (held = pick), every step lay beyond the slots held, and each paid an
+  acquisition and the lazy gate. Growth goes one node band (64 slots) per
+  step (`grid.py` keeps one count per band above the held count;
+  `controller.py` offers only the first). The lazy gate waits about
+  transition / saving exchanges at the count, so the wait grows as the
+  steps' savings shrink: 1,060, 2,028 and 7,473 exchanges, of which 620,
+  1,599 and 7,003 came after the first eligible consult (the last 143 s of
+  wall at 190). 242 started at cycle 18,088; the step to 286 (+44 ranks, model
+  saving 1.75 ms) needed both its lazy regret (19.7 s, about 11,300
+  exchanges) and its gain gate (lower-bound saving over the exchanges left
+  above 19.7 s plus the deferred saving), which together need at least
+  about 32,350 exchanges at 242, and 31,912 were left. Job 3's pool had two
+  192-core idle nodes: its second satellite gave 192 slots, so 190 -> 286
+  lay inside the slots held, the lazy gate was waived and no acquisition
+  was needed. Both jobs reached 190's first eligible consult about 413 s
+  into the run; the whole 159 s difference comes after it.
+- **Where the 1,156 s went.** 847.8 s is 50,000 exchanges at 242's
+  16.96 ms; 224.5 s is the exchanges run at 62, 126 and 190 before 242
+  (valued against 242: acquisitions 137.8 s, lazy waits 62.5 s, start-up
+  and verification 21.6 s, stop placement 2.7 s); 47.7 s transitions;
+  27.5 s above the segments' medians; about 7 s start-up.
+- **A node-local 30-minute event.** Windows 101-107 of seg04 (cycles
+  24,048-24,460) ran 1.35-5.4x slower on all four hosts, 16.6 s in all.
+  Job 3's seg04 had a burst of the same shape at the same minute and second
+  past the hour, six hours apart; node0425 is the only node the two runs
+  share, and both times it was a whole node with every core running md.
+  Every base node shows its own event every 30 minutes at a fixed phase
+  (13-26 s long; 5-6.6 s lost per event in the static runs, about 1.6 s on
+  a node with three idle cores). Not mscouple's doing; what it is (a health
+  check, a monitoring agent) is not in the record, since the load sampler
+  covers only the base node. It changed no decision here. In job 3 the
+  burst fell into an unarmed CUSUM backoff, entered the regime and raised
+  the CUSUM's scale from about 0.5 ms to 23.1 ms (45-50x), so the detector
+  stayed blind for the rest of that segment.
+- **Counterfactuals** (the replay's closed loop: recorded telemetry for the
+  counts the run measured, the a/n + b model for the others; everything
+  after the first counterfactual move is a model estimate). Lazy gate off:
+  62 -> 126 -> 190 -> 242 -> 286 -> 338 in about 1,018-1,052 s
+  (2.44-2.52x), still short of 374: 338 -> 374 is predicted 0.71 ms (5%)
+  faster, 23.8 s over the exchanges left against at least 25.7 s required.
+  Every step at its first eligibility, path unchanged: 1,093 s (2.35x).
+  Without the event: 1,139 s (2.25x). A static run at 242 from the start
+  would take about 855-859 s on four nodes (3.0x), if they came without a
+  wait. Job 3 with the lazy gate off would have gone 190 -> 374 directly
+  (the gated 374 beats the free 286), about 880-980 s (2.6-2.9x; 374 never
+  measured).
+- **What reaching 374 within 50,000 exchanges needs.** Under the present
+  rules it depends on the pool: a whole idle node larger than one band, as
+  in job 3. Options for the owner, none implemented: (a) a growth step that
+  spans several node bands in one acquisition when the gain gate passes for
+  the larger count (the trust region caps a pick at twice the largest
+  measured count); (b) a lighter lazy gate for growth beyond the slots
+  held; the replay cannot show its cost, early moves on young telemetry
+  that fail verification (126 measured 12.6% slower than predicted); (c)
+  charging the acquisitions' measured central time instead of the slowest
+  (132.9 s): in the replay, the median (116 s) or mean (87 s) changes no
+  decision here; only a charge below about 70 s would have moved 242 -> 286,
+  near cycle 29,500, for roughly 10 s (model). The satellites' start times
+  do not follow their kind: whole and spare-core satellites asked together
+  started in the same second each time.
+- **Smaller findings.** `held_nodes_for` sizes held nodes at node_slots
+  each, so a move onto a large satellite already held is priced as a launch
+  onto more nodes than it uses (job 3: 190 -> 286 priced as a 5-node launch,
+  27.1 s; it stayed on 3 nodes and took 10.4 s); it overprices, and changed
+  no decision. A burst during a CUSUM backoff blinds the detector (above).
+  The node-load sampler does not run on satellites.
+- **The four jobs side by side** (each against a static run on its own
+  node; the cluster's state differed each time):
+
+  | Job | Code | Path | Auto | Static | Speedup | Queue wait |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 17472144 | c25ceb2b | 62 -> 126 (two whole nodes pending, then spare cores) | 2,150 s | 2,877 s at 60 | 1.34x (about 1.2x against 62) | 8 h 40 min |
+  | 17525601 | 8ec587f6 | 62 -> 126 -> 190 (spare cores, no whole idle node) | 1,264 s | 2,597 s at 62 | 2.05x | 7 h 16 min |
+  | 17600944 | 171565ec | 62 -> 126 -> 190 -> 286 (whole nodes, one of 192 cores) | 997 s | 2,550 s at 62 | 2.56x | 3 h 54 min |
+  | 17626096 | 29be61d2 | 62 -> 126 -> 190 -> 242 (one whole node, then spare cores) | 1,156 s | 2,568 s at 62 | 2.22x | 4 h 06 min |
+
+**Queue survey, first attempt (2026-10-19 13:07, login node).** It
+submitted nothing: Palmetto refuses a QOS the user names ("A user-specified
+QOS is not currently supported on Palmetto2"), and Slurm 26.05.4 refuses
+`--gpus` below the node count ("--gpus < -N"; a job that is not
+heterogeneous gets at least one GPU on every node). No single Slurm job
+holds one GPU across k nodes; a heterogeneous job does: the GPU node, and
+k - 1 CPU nodes started with it. `queue_survey.sh` now passes no QOS,
+submits the k > 1 probes as heterogeneous jobs (the CPU part on the A100
+node's InfiniBand, `interconnect_hdr`, since the site's own fabric
+constraint applies to each part separately), asks by default for 1 and the
+nodes a static run at the auto run's last count needs, and keeps the
+scheduler's settings; `queue_report.py` reads a heterogeneous probe's parts
+as one. Slurm starts a heterogeneous job only in a backfill cycle, all
+parts at once (by default at most one attempt per cycle, at its end,
+skipped when a state change cut the cycle short unless bf_continue is set;
+`scheduler.txt` keeps the site's settings), so its wait may run longer
+than a single job's would, a request Slurm cannot express. Palmetto 2 runs Slurm 26.05.4 (`scontrol show node` of the
+satellites); its documentation neither describes nor forbids
+heterogeneous jobs. A review of the rewrite (Slurm semantics against the
+26.05.4 source, the report on synthetic sacct records, the reports on
+every retained result; each finding reproduced by a second agent) found no
+blocker or major defect; its minor findings are fixed: a probe still
+pending is removed exactly 24 h after its submission (Slurm removes a job
+once it could no longer end by its deadline, so the deadline adds the
+probe's time limit); a probe sacct has not listed shows an unknown wait,
+not a bound; waits across a daylight-saving change count their real
+length; `--cancel` asks slurmctld (`scancel --state=PENDING`), not a saved
+state; each part's partition and every part's pending reason show; a
+repeated node count is probed once; and the reports' dangerous-build
+coverage now keys on the summary of a segment's last run (E0's seg00 had
+counted as checked through its uncoupled runs' summaries; its coupled run
+stopped at the boundary). Whether Palmetto's job_submit treats the CPU
+part, which reaches it without a batch script, as a batch job is not
+known until a probe runs; a reroute would show in the report's partition
+column.
 
 ## Status 2026-10-18
 
@@ -178,7 +326,9 @@ cycles), and repeats. The first two are done; repeats come later.
   14.0 ms, over 50,000 exchanges plus the baseline's 21 s outside its
   steady cycles), which needs 5 nodes of 64 CPUs. `cluster/queue_survey.sh`
   (login node, after an E3 job, refused while an E3 job or satellite is
-  queued) submits one probe per k = 1..6 nodes: `job_e3.slurm`'s request on
+  queued) submits one probe per k = 1..6 nodes (superseded 2026-10-19: no
+  QOS, by default 1 and the auto run's final k, k > 1 as heterogeneous
+  jobs; Status 2026-10-19): `job_e3.slurm`'s request on
   k nodes with one A100 in all, the E3 job's account and QOS, and the time
   the static run at k x 64 - 2 md ranks needs (the auto run's fitted md(n)
   = a/n + b with the GPU's time per exchange as a floor) plus 10 minutes. A
@@ -2321,6 +2471,7 @@ On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` 
 | E3: 62 -> 126 over spare cores of two nodes, 1.34x against 60 static; whole-node satellites pending; z-split imbalance at 60 and 126 | `cluster/results/e3_17472144` | `cluster/job_e3.slurm`, job 17472144, code c25ceb2b, 2026-10-17 | Backed (Status 2026-10-17). |
 | E3, second job: 62 -> 126 -> 190 over spare cores of four Xeon 8358 nodes, 2.05x against 62 static; the old gate held 190 for about 7,400 exchanges and refused 242 | `cluster/results/e3_17525601` | `cluster/job_e3.slurm`, job 17525601, code 8ec587f6, 2026-10-17 | Backed (Status 2026-10-18). |
 | E3, third job: 62 -> 126 -> 190 -> 286 over two whole idle nodes (the spare-core alternative cancelled at each tie), 2.56x against 62 static; 374 held by the drift-aware lower bound | `cluster/results/e3_17600944` | `cluster/job_e3.slurm`, job 17600944, code 171565ec, 2026-10-18 | Backed (Status 2026-10-18). |
+| E3, fourth job: 62 -> 126 -> 190 -> 242 (one whole idle node, then spare cores one band per step), 2.22x against 62 static; 286 infeasible at 242 under the lazy and gain gates (needs about 32,350 exchanges, 31,912 left); an offline replay of the real controller reproduces all 51 decision records (the pre-change controller too: the drift change did not engage); a node-local 30-minute event cost 16.6 s | `cluster/results/e3_17626096` | `cluster/job_e3.slurm`, job 17626096, code 29be61d2, 2026-10-19; the replay and its counterfactual engine are scratch tools outside the repository (`.claude_tmp/replay_tools/`, untracked) | Backed for the measured values; the counterfactual walls are model estimates (Status 2026-10-19). |
 | E3's single-launch static run shares the start-up transient of auto's first segment (~300 cycles, up to 6% slower) and shows no launch effect on the GPU peer's MUI work (2.56-2.65 ms in both); md drifts 2-3% over 50,000 cycles at 62 | `cluster/results/e3_17525601`, `cluster/results/e3_17600944` (`static/seg00`, `auto/seg00`, `auto/seg01` monitor windows) | jobs 17525601 and 17600944 | Backed (Status 2026-10-18). |
 | Regime map in simulation (Plan, "Where malleability pays") | `review-state-2026-09-25/` (outside the repository) for the pre-Gate-B column; `scratchpad/gateB/sim-r3/` for the Gate B column; `scratchpad/gateB-repair/sim-r3/` for the post-repair values under the table | emulator driving the real controller (the Gate B simulator also drives the real manager methods) | Simulation, not a run; a regression harness, not validation. The two harnesses differ in fidelity (the Gate B one adds the cycle gap, drift, control-file lag and safety boundaries). |
 | Long physical Couette reference (no reallocation) | `results/couette_long` | `run.sh`, 2026-07-31 | Backed; physics only. |
@@ -2731,7 +2882,7 @@ These replace the former Step 5 table.
 | E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): on one 64-core A100 node with its scripts as written (10,000 exchanges): a fixed schedule 60 -> 32 -> 60 without growth, then 60 -> 126 -> 60 growing through satellites (whole idle nodes first, then spare cores, owner 2026-10-14; the static 2-node reservation dropped), `cluster/job_e1.slurm`; later, 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
-| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x.** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes, not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
 | E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
 | E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
 | E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |

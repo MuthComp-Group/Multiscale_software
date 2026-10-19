@@ -6,12 +6,19 @@
 SURVEY is a survey directory (cluster/results/queue_<date>, its probes.tsv).
 Where sacct runs (the login node), one sacct call reads the probes into
 SURVEY/sacct.txt, unless that file already holds every probe in a final
-state; --cancel then cancels the probes still pending (one scancel), whose
-wait counts as at least the time until then. On a copy, sacct.txt is read
-as saved. Per probe: nodes, md ranks, the time limit asked, Slurm's state,
-the wait (its start less its submission; for a probe still pending, or
-cancelled or removed at its deadline before it started, at least the time
-until then) and the nodes it started on.
+state; --cancel then has Slurm cancel those still pending (one scancel
+--state=PENDING, which needs no sacct; quiet about probes that already
+ran), whose wait counts as at least the time until then. On a copy, sacct.txt is read as saved. A probe on k > 1
+nodes is a heterogeneous job, which sacct lists as one row per part (123+0,
+123+1); its parts start together, so they are read as one probe that
+started when every part had, with each part's partition and every part's
+pending reason. Per probe: nodes, md ranks, the time limit asked, Slurm's
+state, the wait (its start less its submission; for a probe still
+pending, or cancelled or removed at its deadline before it started, at
+least the time until then; unknown for a probe sacct has not listed) and
+the nodes it started on, or why it waits. Times are sacct's local times,
+taken as this machine's (US Eastern on Palmetto and the desktop), so a
+wait across a daylight-saving change counts its real length.
 
 With E3, the E3 directory the survey was planned from (cluster/results/
 e3_<J>): the time to solution, wait plus run, of each way to run E3's case:
@@ -32,8 +39,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
-FIELDS = ("JobID", "State", "Submit", "Start", "End", "NodeList", "Reason")
+FIELDS = ("JobID", "State", "Submit", "Start", "End", "NodeList", "Partition", "Reason")
 STAMP = "%Y-%m-%dT%H:%M:%S"
 
 
@@ -60,8 +68,9 @@ def probes(survey):
 
 
 def saved(survey):
-    """({job id: {field: value}}, the time sacct.txt was read) from SURVEY/sacct.txt."""
-    jobs, read, fields = {}, None, None
+    """({job id: {field: value}}, the time sacct.txt was read) from SURVEY/sacct.txt; the parts of a
+    heterogeneous job folded into one row under its id."""
+    jobs, parts, read, fields = {}, {}, None, None
     path = survey / "sacct.txt"
     if path.is_file():
         for line in path.read_text().splitlines():
@@ -71,8 +80,37 @@ def saved(survey):
                 fields = line[len("# fields "):].strip().split("|")
             elif line.strip() and fields:
                 row = dict(zip(fields, line.split("|")))
-                jobs[row.get("JobID", "")] = row
+                job, _, part = row.get("JobID", "").partition("+")
+                if part:
+                    parts.setdefault(job, []).append(row)
+                else:
+                    jobs[job] = row
+    for job, rows in parts.items():
+        jobs[job] = fold(job, rows)
     return jobs, read
+
+
+def fold(job, rows):
+    """One row for the parts of a heterogeneous job: pending while any part is; started, at the latest
+    part's start, once every part has a start; its nodes and partitions joined, and each distinct
+    reason a part waits for (a hold on the CPU part alone shows)."""
+    rows = sorted(rows, key=lambda r: int(r.get("JobID", "0+0").partition("+")[2] or 0))
+    states = [state(r) for r in rows]
+    submits = [t for t in (when(r.get("Submit")) for r in rows) if t]
+    starts = [when(r.get("Start")) for r in rows]
+    ends = [when(r.get("End")) for r in rows]
+    reasons = []
+    for r in rows:
+        if r.get("Reason") not in (None, "", "None") and r["Reason"] not in reasons:
+            reasons.append(r["Reason"])
+    return dict(JobID=job, State="PENDING" if "PENDING" in states else rows[0].get("State", ""),
+                Submit=min(submits).strftime(STAMP) if submits else "",
+                Start=max(starts).strftime(STAMP) if all(starts) else "None",
+                End=max(ends).strftime(STAMP) if all(ends) else "Unknown",
+                NodeList="+".join(r.get("NodeList", "") for r in rows),
+                Partition="+".join(r.get("Partition", "") for r in rows) if any(r.get("Partition") for r in rows)
+                else "",
+                Reason="+".join(reasons) if reasons else "None")
 
 
 def state(row):
@@ -96,18 +134,30 @@ def collect(survey, ids, since):
     return True
 
 
+def span(begin, end):
+    """Seconds from one local time to another, through a daylight-saving change."""
+    return time.mktime(end.timetuple()) - time.mktime(begin.timetuple())
+
+
 def wait_of(probe, row, read):
-    """(seconds, exact) the probe waited; exact False for a lower bound (not started yet, or never)."""
-    submit = when((row or {}).get("Submit")) or when(probe["submitted"])
-    start = when((row or {}).get("Start"))
+    """(seconds, exact) the probe waited; exact False for a lower bound (not started yet, or never);
+    (None, False) when sacct has not listed it."""
+    if not row:
+        return None, False
+    submit = when(row.get("Submit")) or when(probe["submitted"])
+    start = when(row.get("Start"))
     if start and state(row) != "PENDING":
-        return (start - submit).total_seconds(), True
-    until = (when(row.get("End")) if row and state(row) != "PENDING" else None) or read or datetime.datetime.now()
-    return (until - submit).total_seconds(), False
+        return span(submit, start), True
+    until = (when(row.get("End")) if state(row) != "PENDING" else None) or read or datetime.datetime.now()
+    return span(submit, until), False
 
 
 def e3_numbers(e3):
     """The E3 values the time to solution needs, or (None, why)."""
+    if not all((e3 / name).exists() for name in ("settings.json", "auto", "static")):
+        return None, f"{e3} is not an E3 directory (no settings.json, auto/ and static/)"
+    if sys.version_info < (3, 8):
+        return None, "the E3 comparison needs the venv's Python (3.8 or newer)"
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import e3_report as e3r     # the E3 report's walls and job wait, its segment table's cycles
     sr, e1 = e3r.sr, e3r.e1
@@ -149,11 +199,13 @@ def main(argv):
         if collect(survey, [p["job"] for p in rows], since):
             jobs, read = saved(survey)
         if "--cancel" in argv:
-            pending = [p["job"] for p in rows if state(jobs.get(p["job"])) == "PENDING"]
-            if pending:
-                subprocess.run(["scancel"] + pending)
-                print(f"cancelled the pending probes {' '.join(pending)}; their waits are lower bounds until "
-                      f"{datetime.datetime.now().strftime(STAMP)}, which the next read records")
+            # slurmctld's own state, not the saved one: a probe that started since is left alone
+            ids = [p["job"] for p in rows]
+            # --quiet: a probe that already ran is no error
+            subprocess.run(["scancel", "--quiet", "--state=PENDING"] + ids)
+            print(f"asked Slurm to cancel the probes still pending among {' '.join(ids)} at "
+                  f"{datetime.datetime.now().strftime(STAMP)}; their waits are lower bounds to then, which the "
+                  f"next read records")
     elif not final:
         print("sacct is not here: the saved sacct.txt" + (f" of {read.strftime(STAMP)}" if read else " (none yet)"))
 
@@ -164,9 +216,15 @@ def main(argv):
         row = jobs.get(p["job"])
         seconds, exact = wait_of(p, row, read)
         waits[p["k"]] = (seconds, exact)
-        detail = (row.get("NodeList") if exact else row.get("Reason")) if row else "not in sacct.txt"
-        print(f"{p['k']:>2} {p['ranks']:>4} {p['limit']:>4} m {state(row) or '?':>10} "
-              f"{('' if exact else '>= ') + hms(seconds):>12}  job {p['job']}: {detail or '-'}")
+        if row:
+            detail = (row.get("NodeList") if exact else row.get("Reason")) or "-"
+            if row.get("Partition"):
+                detail += f" (partition {row['Partition']})"
+        else:
+            detail = "not in sacct.txt (state unknown)"
+        shown = "-" if seconds is None else ("" if exact else ">= ") + hms(seconds)
+        print(f"{p['k']:>2} {p['ranks']:>4} {p['limit']:>4} m {state(row) or '?':>10} {shown:>12}  "
+              f"job {p['job']}: {detail}")
 
     if len(args) < 2:
         return 0
@@ -182,6 +240,8 @@ def main(argv):
         if k not in waits:
             return f"no {k}-node probe"
         seconds, exact = waits[k]
+        if seconds is None:
+            return f"the {k}-node probe's wait is unknown (no sacct record)"
         return f"{'' if exact else '>= '}{hms(seconds)} + {run_s:.0f} s = {'' if exact else '>= '}{hms(seconds + run_s)}"
 
     print(f"  auto, one node growing to {e3['final']} md ranks: {total(1, e3['walls']['auto'])}")

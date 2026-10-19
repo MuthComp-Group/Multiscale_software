@@ -18,7 +18,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
 | `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
 | `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then the count `-np auto` starts at (62) on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. |
-| `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, one probe job per node count (1-6) asking what that static job would and exiting when it starts; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
+| `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 
 Palmetto 2 rules behind these steps:
@@ -485,28 +485,40 @@ rsync -a '<user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_preflight
 The other half of the comparison is the queue (owner, 2026-10-18, option
 A: the wait is measured, the run time comes from E3's cycles). A static job
 that runs at the count auto reached needs its k nodes from the start, and
-waits for them. `queue_survey.sh` measures that wait with one probe job per
-k = 1..6 (`QUEUE_NODES`), each asking what the static job would:
-`job_e3.slurm`'s request on k nodes with one A100 in all, the E3 job's
-account and QOS, and the time the static run at k x 64 - 2 md ranks needs
-(the auto run's fitted model) plus 10 minutes; a probe exits as soon as it
-starts. k = 1 is also the request of an auto job. On the login node, after
-the E3 job and with no E3 job or satellite queued (the probes would compete
-with them, and the script refuses):
+waits for them. `queue_survey.sh` measures that wait with probe jobs that
+ask what the static jobs would and exit as soon as they start: by default
+one on one node (`job_e3.slurm`'s request with the E3 job's account, which
+is also the request of an auto job) and one on the k nodes a static run at
+the auto run's last count needs (`QUEUE_NODES` replaces them; keep 1 in
+it for the auto and one-node comparison). On Palmetto
+a static run with one A100 across k nodes can only be a heterogeneous job:
+the GPU node, and k - 1 CPU nodes started with it. Slurm 26.05 refuses
+`--gpus` below the node count, and Palmetto refuses a QOS the user names;
+the first survey (2026-10-19) was refused for both. The CPU part asks for
+the A100 node's InfiniBand (`QUEUE_FABRIC`, default `interconnect_hdr`,
+empty for none). Each probe asks for the time the static run at k x 64 - 2
+md ranks needs (the auto run's fitted model) plus 10 minutes. Slurm starts
+a heterogeneous job only in a backfill cycle, all its parts at once, so
+its wait may run longer than a single job's would; `scheduler.txt` keeps
+the scheduler's settings. On the login node, after the E3 job and with no
+E3 job or satellite queued (the probes would compete with them, and the
+script refuses):
 
 ```bash
-bash cluster/queue_survey.sh cluster/results/e3_<J>     # one sbatch a minute: about 6 minutes
+bash cluster/queue_survey.sh cluster/results/e3_<J>     # one Slurm call a minute: about 3 minutes
 "${MSC_VENV:-$HOME/venvs/mscouple}/bin/python" cluster/queue_report.py cluster/results/queue_<date> cluster/results/e3_<J>
 ```
 
 Run the report at any time (it calls sacct once) and again when every probe
 has started; it saves sacct's account in the survey directory and prints
-each probe's wait and the time to solution, wait plus run, of auto against
-the static run on each k. Slurm removes a probe still pending after 24
-hours (`QUEUE_HOURS`); the report's `--cancel` cancels those still pending
-sooner. Either way their waits are lower bounds. Each probe makes the
-scheduler gather its k nodes, as the static job would, and holds them for a
-moment. A survey is one sample of the queue; repeat it at other times of
+each probe's wait, with each part's partition and why it waits, and the
+time to solution, wait plus run, of auto against the static run on each k.
+Slurm removes a probe still pending 24 hours after its submission
+(`QUEUE_HOURS`); the report's `--cancel` has Slurm cancel those still
+pending sooner. Either way their waits are lower bounds. Each probe makes
+the scheduler gather its k nodes, as the static job would, and holds them
+for a moment; the two probes also compete with each other for the A100
+nodes. A survey is one sample of the queue; repeat it at other times of
 day. Copy the survey directory back as the E3 results; the report reads the
 saved account on the copy:
 

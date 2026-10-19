@@ -174,7 +174,7 @@ def main(argv):
               f"fabric {pool.get('fabric')}; memory per CPU {pool.get('mem_per_cpu')} MB; "
               f"start allowed {pool.get('grace_s')} s; whole idle nodes {pool.get('idle_nodes')}; "
               f"spare cores {pool.get('spare_nodes')}; reachable md ceiling {offer.get('reachable_ceiling')}")
-    bad = []
+    bad, unchecked = [], {}
     for name in RUNS:
         run = d / name
         if not run.is_dir():
@@ -226,6 +226,7 @@ def main(argv):
             if MANAGER_LINE.match(line):
                 print("  log: " + line.strip())
         rs = e0.run_stats(run)
+        unchecked[name] = rs["unchecked"]
         failed = sum(1 for row in rows if row["error"])
         if (rc != "0" or state.get("state") != "finished" or rs["dangerous"] or rs["errors"]
                 or failed or rs["events"]):
@@ -250,9 +251,13 @@ def main(argv):
         for line in accounts:
             print("  " + line)
     print()
+    blind = "; ".join(f"{name} {', '.join(segs)}" for name, segs in unchecked.items() if segs)
     print("Health: " + ("every run finished with rc 0, no failed or retried segment, no dangerous builds, "
                         "no error lines, and the grow run reached a satellite" if not bad
-                        else "check " + "; ".join(bad)))
+                        else "check " + "; ".join(bad))
+          + (f". Dangerous builds come from LAMMPS's neighbor summary at the end of a segment's last run, "
+             f"which these did not print (a run stopped at a boundary prints none): {blind} unchecked"
+             if blind else ""))
     return 0
 
 

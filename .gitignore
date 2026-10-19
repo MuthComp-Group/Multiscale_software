@@ -37,3 +37,4 @@ run-config.txt
 example_couette/*.out
 example_couette/spec_*.json
 *.orig
+reference/

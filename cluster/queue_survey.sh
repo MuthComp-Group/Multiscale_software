@@ -7,22 +7,32 @@
 #
 #   bash cluster/queue_survey.sh cluster/results/e3_<J>
 #
-# One probe job per node count k (QUEUE_NODES, default "1 2 3 4 5 6": six
-# 64-core nodes hold 374 md ranks): job_e3.slurm's request (its #SBATCH
-# lines: partition, excluded node types, tasks per node, CPUs per task,
-# memory per node, no requeue) with the E3 job's account and QOS (its
-# scontrol.txt), on k nodes with one A100 in all, asking the time the static
-# run at k x 64 - 2 md ranks needs plus e3.sh's 10 minutes, and running
-# nothing: it exits as soon as it starts. That run time is E3's exchanges at
-# the cycle the auto run's controller model gives the count (md(n) = a/n + b
-# fitted to the counts it measured, the GPU's time per exchange as a floor).
-# k = 1 is the request of an auto job, whose limit must hold the run should
-# it never grow, and of the one-node static run alike. Each k-node probe has
-# the scheduler gather k nodes, as the static job would, and holds them for
-# a moment. Slurm removes a probe still pending after QUEUE_HOURS (default
-# 24; --deadline), and queue_report.py counts its wait as at least that
-# long. One Slurm call a minute, as Palmetto asks of a script. QUEUE_SBATCH
-# adds sbatch options to every probe.
+# One probe job per node count k (QUEUE_NODES; by default 1 and the k a
+# static run at the count the auto run ended at needs, k x 64 >= count + 2),
+# each asking what that static job would and running nothing: it exits as
+# soon as it starts. k = 1 is job_e3.slurm's request (its #SBATCH lines:
+# partition, excluded node types, tasks per node, CPUs per task, memory per
+# node, no requeue, one A100) with the E3 job's account; it is the request of
+# an auto job, whose limit must hold the run should it never grow, and of
+# the one-node static run alike. k > 1 is a heterogeneous job: that same
+# GPU node, and k - 1 nodes of the same tasks and memory without a GPU on
+# the A100 node's InfiniBand (QUEUE_FABRIC, default interconnect_hdr; empty
+# for none), all started together. No single Slurm job holds one GPU across
+# k nodes (sbatch refuses --gpus below the node count: "--gpus < -N", the
+# first survey of 2026-10-19), and Palmetto refuses a QOS the user names, so
+# none is passed. Each probe asks the time the static run at k x 64 - 2 md
+# ranks needs plus e3.sh's 10 minutes: E3's exchanges at the cycle the auto
+# run's controller model gives the count (md(n) = a/n + b fitted to the
+# counts it measured, the GPU's time per exchange as a floor). Slurm starts a
+# heterogeneous job only in a backfill cycle, all its parts at once; the
+# scheduler's settings (scontrol show config) are kept in scheduler.txt. The
+# probes compete with one another for the A100 nodes, as two jobs of one
+# user would. Slurm removes a probe still pending QUEUE_HOURS (default 24)
+# after its submission (--deadline, which Slurm applies as soon as the job
+# could no longer end by it, is set that far plus the probe's time limit),
+# and queue_report.py counts its wait as at least that long. One Slurm call a minute, as Palmetto asks
+# of a script. QUEUE_SBATCH adds sbatch options to every probe (to its GPU
+# part).
 #
 # Then on the login node, at any time and once more when every probe has
 # started or been removed (python: the venv's, as below):
@@ -42,8 +52,9 @@ cd "${repo_root}"
 [[ -z "${SLURM_JOB_ID:-}" ]] || { echo "queue_survey.sh: run it on the login node, not in a job" >&2; exit 1; }
 python="${MSC_VENV:-${HOME}/venvs/mscouple}/bin/python"
 [[ -x "${python}" ]] || python=python3
-nodes="${QUEUE_NODES:-1 2 3 4 5 6}"
+nodes="${QUEUE_NODES:-}"
 hours="${QUEUE_HOURS:-24}"
+fabric="${QUEUE_FABRIC-interconnect_hdr}"
 for value in ${nodes} "${hours}"; do
     [[ "${value}" =~ ^[1-9][0-9]*$ ]] || { echo "queue_survey.sh: '${value}' is not a positive whole number (QUEUE_*)" >&2; exit 1; }
 done
@@ -55,10 +66,10 @@ gap() {   # at least 60 s between Slurm calls
     last="$(date +%s)"
 }
 
-# the E3 job's account, QOS and CPUs per node, and per k: md ranks, predicted run (s), time limit (min)
+# the E3 job's account and CPUs per node, and per k: md ranks, predicted run (s), time limit (min)
 plan="$("${python}" - "${e3_dir}" "${nodes}" <<'PY'
 import json, math, pathlib, re, sys
-d, nodes = pathlib.Path(sys.argv[1]), [int(k) for k in sys.argv[2].split()]
+d, nodes = pathlib.Path(sys.argv[1]), sorted({int(k) for k in sys.argv[2].split()})
 def need(path):
     if not path.is_file():
         sys.exit("queue_survey.sh: {} is missing".format(path))
@@ -74,28 +85,42 @@ for line in need(d / "auto" / "decisions.jsonl").splitlines():
 if fit is None:
     sys.exit("queue_survey.sh: the auto run's controller fitted no model (it measured one count): "
              "no run time for other counts")
-print(job.get("Account") or "-", job.get("QOS") or "-", per_node, exchanges, fit["a_ms"], fit["b_ms"], gpu)
+if not nodes:
+    # 1 and the nodes a static run at the auto run's last count needs (the GPU peer and the
+    # manager's slot besides its md ranks, as on the job's node)
+    final = [r["ranks"]["md"] for r in map(json.loads, filter(str.strip, need(d / "auto" / "segments.jsonl")
+             .splitlines())) if not r.get("event") and isinstance((r.get("ranks") or {}).get("md"), int)]
+    if not final:
+        sys.exit("queue_survey.sh: no segment of the auto run recorded its md ranks")
+    nodes = sorted({1, -(-(final[-1] + 2) // per_node)})
+print(job.get("Account") or "-", per_node, exchanges, fit["a_ms"], fit["b_ms"], gpu)
 for k in nodes:
     ranks = k * per_node - 2
     run_s = exchanges * max(fit["a_ms"] / ranks + fit["b_ms"], gpu) / 1000.0
     print(k, ranks, round(run_s), math.ceil((run_s + 600) / 60))
 PY
 )"
-read -r account qos per_node exchanges fit_a fit_b gpu_ms <<< "$(head -1 <<< "${plan}")"
+read -r account per_node exchanges fit_a fit_b gpu_ms <<< "$(head -1 <<< "${plan}")"
 
-# job_e3.slurm's request, less what each probe sets itself; one A100 in all
+# job_e3.slurm's request, less what each probe sets itself: the GPU node, and the options the
+# CPU part of a heterogeneous job states itself (--exclude and --mem would carry over from the
+# GPU part; stating them again changes nothing)
 request=()
+cpu_part=()
 gpu=""
 while read -r option; do
     case "${option}" in
         --job-name=*|--nodes=*|--time=*|--output=*|--account=*|--qos=*) ;;
         --gpus-per-node=*) gpu="${option#--gpus-per-node=}" ;;
+        --partition=*|--exclude=*|--ntasks-per-node=*|--cpus-per-task=*|--mem=*)
+            request+=("${option}")
+            cpu_part+=("${option}") ;;
         *) request+=("${option}") ;;
     esac
 done < <(sed -n 's/^#SBATCH \(--[^[:space:]]*\)[[:space:]]*$/\1/p' cluster/job_e3.slurm)
 [[ -n "${gpu}" ]] || { echo "queue_survey.sh: no --gpus-per-node line in cluster/job_e3.slurm" >&2; exit 1; }
 [[ "${account}" == - ]] || request+=(--account="${account}")
-[[ "${qos}" == - ]] || request+=(--qos="${qos}")
+[[ -z "${fabric}" ]] || cpu_part+=(--constraint="${fabric}")
 # shellcheck disable=SC2206
 extra=(${QUEUE_SBATCH:-})
 
@@ -114,14 +139,22 @@ mkdir -p "${out}"
 exec > >(tee "${out}/survey.txt") 2>&1
 echo "queue survey ${stamp} on $(hostname -s) for ${e3_dir}: ${exchanges} exchanges, ${per_node} CPUs per node," \
      "model md(n) = ${fit_a}/n + ${fit_b} ms, GPU ${gpu_ms} ms per exchange; probes removed after ${hours} h"
-echo "request: ${request[*]} ${extra[*]}"
+echo "GPU node: ${request[*]} --nodes=1 --gpus-per-node=${gpu} ${extra[*]}"
+echo "CPU nodes (k > 1): ${cpu_part[*]}"
 echo "mscouple jobs pending or running at the start: ${mine:-none}"
+gap
+# how the scheduler starts heterogeneous jobs (bf_hetjob_immediate, bf_hetjob_prio, bf_continue, ...)
+scontrol show config 2>&1 | grep -E '^(SLURM_VERSION|SchedulerType|SchedulerParameters|PriorityType|PriorityWeight[A-Za-z]*|PriorityFavorSmall|PriorityMaxAge) ' \
+    > "${out}/scheduler.txt" || true
 
 printf '# k\tmd_ranks\tpredicted_run_s\ttime_limit_min\tjob\tsubmitted\n' > "${out}/probes.tsv"
 while read -r k ranks run_s limit; do
-    if (( k == 1 )); then gpus=(--gpus-per-node="${gpu}"); else gpus=(--gpus="${gpu}"); fi
-    args=(sbatch --parsable --job-name="mscouple-queue-${stamp}" "${request[@]}" --nodes="${k}" "${gpus[@]}"
-          --time="${limit}" --deadline="now+${hours}hours" --output=/dev/null "${extra[@]}" --wrap=true)
+    args=(sbatch --parsable --job-name="mscouple-queue-${stamp}" "${request[@]}" --nodes=1 --gpus-per-node="${gpu}"
+          --time="${limit}" --deadline="now+$(( hours * 60 + limit ))minutes" --output=/dev/null "${extra[@]}")
+    if (( k > 1 )); then
+        args+=(: "${cpu_part[@]}" --nodes="$(( k - 1 ))")
+    fi
+    args+=(--wrap=true)
     gap
     echo "k=${k}: ${ranks} md ranks, static run about ${run_s} s, time limit ${limit} min"
     echo "  \$ ${args[*]}"

@@ -95,6 +95,9 @@ RUN = re.compile(r"^n(\d+)(_repeat)?$")
 SEED = re.compile(r"^seed(\d+)$")
 SEG = re.compile(r"^seg(\d\d)$")
 DANGEROUS = re.compile(r"^Dangerous builds\s*=\s*(\d+)", re.M)
+# the end of a run's loop, or a run command echoed after it: a neighbor summary before the last of
+# these belongs to an earlier run (a minimize, an uncoupled run) than the one the segment ended in
+RUN_MARK = re.compile(r"^(?:Loop time of |run\s)", re.M)
 ERROR_LINE = re.compile(r"^ERROR|Lost atoms|\b-?nan\b", re.M | re.I)
 PROCGRID = re.compile(r"^\s*(\d+) by (\d+) by (\d+) MPI processor grid", re.M)
 BOX = re.compile(r"^Created orthogonal box = \((\S+) (\S+) (\S+)\) to \((\S+) (\S+) (\S+)\)", re.M)
@@ -281,17 +284,23 @@ def run_stats(run):
     steady = [s for s in segs if s["stats"]]
     transitions = [r["cost_s"] for r in records if r.get("event") == "transition" and r.get("cost_s") is not None]
     events = [r["event"] for r in records if r.get("event") in ("retry", "watchdog", "teardown_failure")]
-    dangerous, errors = 0, 0
+    dangerous, errors, unchecked = 0, 0, []
     for seg in segs:
         for log in ("md.log", "dpd.log"):
             raw = sr.text(run / seg["name"] / log)
             dangerous += sum(int(x) for x in DANGEROUS.findall(raw))
             errors += len(ERROR_LINE.findall(raw))
+            # LAMMPS prints the neighbor summary at the end of a run (post yes): the run a segment
+            # ended in has none when it stopped at a boundary (post no), crashed, or checked nothing
+            summaries = [m.start() for m in DANGEROUS.finditer(raw)]
+            marks = [m.start() for m in RUN_MARK.finditer(raw)]
+            if raw and (not summaries or (marks and marks[-1] > summaries[-1])) and seg["name"] not in unchecked:
+                unchecked.append(seg["name"])
     state = sr.load_json(run / "run.json") or {}
     hosts = sorted({str(j.get("host", "?")).split(".")[0] for j in state.get("jobs", [])}) or ["?"]
     jobs = sorted({str(j.get("job")) for j in state.get("jobs", []) if j.get("job")})
     out = dict(segments=segs, steady=steady, transitions=transitions, dangerous=dangerous, errors=errors,
-               events=events, failed_segments=sum(1 for s in segs if s["error"]),
+               unchecked=unchecked, events=events, failed_segments=sum(1 for s in segs if s["error"]),
                windows_used=sorted({s["window"] for s in segs if s["window"] is not None}),
                state=state.get("state"), hosts=hosts, jobs=jobs, geometry=md_geometry(run),
                rc=sr.text(run.parent / f"{run.name}.rc").strip() or "?")
@@ -652,8 +661,17 @@ def main(argv):
            if r["rc"] != "0" or r["state"] != "finished" or r["dangerous"] or r["errors"]
            or r["failed_segments"] or r["events"]]
     print()
+    def before_last(r):
+        return r["unchecked"] == [x["name"] for x in r["segments"][:-1]]
+    usual = sum(1 for _, r, _ in every if r["unchecked"] and before_last(r))
+    blind = "; ".join(([f"{usual} of {len(every)} runs, their segments before the last"] if usual else [])
+                      + [f"{s}/n{n}{suffix} {', '.join(r['unchecked'])}" for (s, n), r, suffix in every
+                         if r["unchecked"] and not before_last(r)])
     print("Health: " + ("every run finished with rc 0, no failed or retried segment, no dangerous builds and "
-                        "no error lines" if not bad else "check " + ", ".join(bad)))
+                        "no error lines" if not bad else "check " + ", ".join(bad))
+          + (f". Dangerous builds come from LAMMPS's neighbor summary at the end of a segment's last run, "
+             f"which these did not print (a run stopped at a boundary prints none): {blind} unchecked"
+             if blind else ""))
     return 0
 
 
