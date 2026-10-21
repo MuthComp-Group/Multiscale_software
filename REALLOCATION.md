@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-20. Supersedes the
+Status: plan and implementation status, 2026-10-21. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -42,7 +42,14 @@ band at a time, each step behind its lazy gate; the drift change did not
 engage, its start-up step being within the noise (Status 2026-10-19). On
 2026-10-20 the owner let growth take several nodes in one boundary (lazy
 gate unchanged); replayed on the jobs' telemetry, the run would go 62 ->
-126 -> 242 -> 434, about 2.7x (Status 2026-10-20). Gate B was
+126 -> 242 -> 434, about 2.7x (Status 2026-10-20). E3's fifth job
+(2026-10-20, on job 4's code) grew 62 -> 126 -> 190 and finished 1.66x
+faster, and its sixth (2026-10-21, the first run of the multi-node step)
+took two whole nodes in one boundary, 62 -> 126 -> 242, and finished 1.88x
+faster; one node, node0611, slowed every segment it was in by 3-5 ms of
+communication per cycle, and the owner had a host whose segment shows such
+a comm excess blacklisted and replaced, which is implemented and replays
+as intended on both jobs (Status 2026-10-21). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -74,6 +81,101 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-21
+
+**E3's fifth and sixth jobs, one slow node, and the rule it leads to
+(owner, 2026-10-21): a host whose segment shows a comm excess is
+blacklisted and replaced. Implemented; all 433 unit tests pass; replayed
+on the five jobs; not yet run on the cluster (the owner asked for the
+rerun).**
+- **Fifth job (17788096, commit 493c2fac: job 4's controller and manager;
+  submitted before 871708ae).** node0373 (Xeon 8358, one A100), the same
+  inputs and baseline; results in `cluster/results/e3_17788096/`. Both runs
+  rc 0, no failed or retried segment, no error lines, atom counts unchanged;
+  the job waited 16 min in the queue. **Auto 1,555 s against 2,582 s static
+  at 62: 1.66x** (81.0 against 45.9 CPU-hours). 62 (50.0 ms) -> 126 at cycle
+  1,461 (35.9 ms; node0611, a whole idle node, started 18 s after sbatch)
+  -> 190 at cycle 4,583 (28.7 ms; node0423, 5 s), then held for 45,400
+  exchanges: 256 predicted 9.6% faster with a negative lower bound
+  (quantile 3.88 at two between-segment degrees of freedom; the between
+  scatter is 0.008 ms, so the bound is the extrapolation term).
+- **Sixth job (17804470, commit 871708ae: the first cluster run of the
+  multi-node step).** node0372; results in `cluster/results/e3_17804470/`;
+  both runs healthy as above; the job waited 1 h 20 min. **Auto 1,366 s
+  against 2,575 s: 1.88x** (87.8 against 45.8 CPU-hours). 62 -> 126 at
+  cycle 1,174 (29.3 ms; node0427) -> 242 at cycle 3,976 (24.8 ms): the
+  boundary took two whole idle nodes in one acquisition (node0611 64 and
+  nodegbf2 56 slots, started 13.2 s after sbatch; the 116-slot spare-core
+  alternative cancelled), which is what the commit was for. Held at 242 for
+  884 windows: measured 24.8 ms against 19.4 ms predicted, the three-count
+  fit took the miss as rollover (a/n + b + c h(n), c = 1.12, se 0.18) and
+  picked 209-238 within the noise; 434 was never a pick.
+- **Diagnosis: node0611 (AMD EPYC 7543 Milan, 512 GB) slows every segment
+  it is in, in the Comm timer.** At 126: 28.6-29.3 ms on two Icelake nodes
+  (jobs 4 and 6; Comm 7.2-7.3, Pair 19.2-19.4 ms) against 36.0 ms with
+  node0611 (job 5; Comm 12.2, Pair 19.2). At 190: 20.3 ms (job 4; Comm 5.6,
+  Pair 12.5) against 28.7 ms with it (job 5; Comm 9.8, Pair 13.2). At 242:
+  17.0 ms (job 4; Comm 6.0, Pair 9.0) against 24.8 ms with it and nodegbf2
+  (job 6; Comm 9.3, Pair 10.2). The per-rank Pair time is the same on every
+  node type, so it is not the node's compute; the per-host solver means are
+  uniform (the steps synchronize), so the host cannot be read from them;
+  the processor grids are the same (7x6x3, 19x5x2, 11x11x2); no MPI, UCX
+  or launch warning in any log, and the transport is not logged.
+  Hypothesis, not verified: the traffic to node0611 takes a slower path
+  (TCP over 25 GbE rather than HDR), or its HCA differs. Both jobs lower
+  the cycle at every step, but their counts lie 29-44% above the pooled
+  fit 2809/n + 5.6 ms (the manuscript's clean counts are within 10%);
+  neither job is in the manuscript, which reports four runs.
+- **The rule, as implemented.** Controller: each monitor window carries
+  the Pair and Comm timers (P0.10) into the regime, and `previous_regime`
+  keeps them. At the verification of a growth that stood (`_verify`),
+  `_comm_excess` compares the cycle at the new count with the cycle the
+  decision predicted (`t_pick_ms`, carried into the pending verification
+  with the saving's error) and the rest of the cycle (cycle minus Pair)
+  over the matched windows before and after the change: an excess is a
+  significant miss, a significant rise of the rest, and a rise of at least
+  half the miss (clean steps: the rest moves by at most 2.5% at the 1 -> 2
+  node step, 6% of that step's prior miss; jobs 5 and 6: 69-83%). The
+  count is then relaunched on other hosts (action `replace`, the choice
+  the count running) when the miss, at its lower bound over the exchanges
+  left, repays the transition and the acquisition's deferred saving (the
+  gain gate without the lazy wait: the verification's matched windows
+  were run at the slow cycle already); otherwise the measurement stands,
+  recorded (`comm_excess`, replacement "does not pay"). Once the manager
+  has replaced the hosts (`replace_hosts`), the segment's observations and
+  closed regimes leave the model at the next consult, no window of it is
+  paired across a boundary (a same-count pair with it would read as
+  drift), and the count is measured again on the replacement, verified
+  against the segment before the change as the change itself was; the
+  same excess there refutes the blame for the run (`comm_excess_again`:
+  the measurement stands, no further replacement), a clean one is recorded
+  (`replacement_clean`). Manager: on `replace`, `replacement_ready` blames
+  the satellites this boundary added (`launched_on` less the previous
+  segment's; the hosts held before were measured in the segment before),
+  marks their hosts in the pool (`Pool.mark`: never offered again),
+  acquires the same number of slots anew (whole idle nodes by best fit,
+  else spare cores) while the run goes on, and places the stop;
+  `finish_replacement` at the boundary cancels the blamed satellites
+  (`Pool.blacklist`, now worded for either cause) and relaunches the count
+  on the replacement. With no satellite added at the boundary, or fewer
+  slots granted than the blamed hosts held, the measurement stands
+  (`replacement_refused`; the hosts stay marked). Events `comm_excess`,
+  `grow` (replacement true, the slots replaced) and `replaced` in
+  segments.jsonl; `e3_report.py` prints them. One existing test adapted:
+  none (433 pass unchanged).
+- **Replayed (`e3_replay.py`, exact mode).** Jobs 2-4 decide at every
+  consult as 871708ae does (no line of difference), so the rule is silent
+  on clean runs. Job 5: at seg02 window 13 (cycle 1,941, 480 cycles into
+  the segment) `replace`: 62 -> 126 measured 35.43 ms against 25.02 ms
+  predicted, 7.78 of the 10.40 ms miss outside the pair compute. Job 6: at
+  seg03 window 9 (cycle 4,444, 470 cycles in) `replace`: 126 -> 242
+  measured 23.82 ms against 19.40 ms, 3.30 of 4.42 ms outside. The replay
+  cannot confirm a replacement (its manager acquires nothing), so after
+  the first `replace` it keeps deciding `replace` to the segment's end.
+  Not measured: a replacement end to end on the cluster (the acquisition,
+  the relaunch, the second verification); the rerun tests it if a slow
+  node is offered again, else the multi-node step on clean nodes.
 
 ## Status 2026-10-20
 
@@ -2948,7 +3050,7 @@ These replace the former Step 5 table.
 | E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): on one 64-core A100 node with its scripts as written (10,000 exchanges): a fixed schedule 60 -> 32 -> 60 without growth, then 60 -> 126 -> 60 growing through satellites (whole idle nodes first, then spare cores, owner 2026-10-14; the static 2-node reservation dropped), `cluster/job_e1.slurm`; later, 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
-| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes, not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again (Status 2026-10-21).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes, not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
 | E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
 | E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
 | E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |

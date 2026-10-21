@@ -1063,8 +1063,13 @@ class SlurmPool:
         """Hosts of the satellites held now, in hostfile order."""
         return [h for s in self.satellites for h, _ in s["hosts"]]
 
+    def mark(self, host):
+        """Never offer a host again, while its satellite keeps running (a comm excess blamed it; the
+        manager releases the satellite at the boundary that replaces it, blacklist)."""
+        self.blacklisted.add(host)
+
     def blacklist(self, host):
-        """Stop using a host a failed segment named; returns the slots given up.
+        """Stop using a host a failed segment named or a comm excess blamed; returns the slots given up.
 
         The satellite holding the host is cancelled, with every host it holds,
         and the host is never offered again. A host of the base job stays (0
@@ -1076,7 +1081,7 @@ class SlurmPool:
                 self.cancel(s["job"])
                 self.satellites.remove(s)
                 size = sum(n for _, n in s["hosts"])
-                self.say(f"blacklist: {host} failed; cancelled satellite {s['job']} "
+                self.say(f"blacklist: {host} is not used again; cancelled satellite {s['job']} "
                          f"({size} slots on {', '.join(h for h, _ in s['hosts'])})")
                 return size
         return 0

@@ -360,10 +360,25 @@ def main(argv):
         if name == "auto":
             print_decisions(run, rows)
             records = sr.jsonl(run / "segments.jsonl")
-            for r in (r for r in records if r.get("event") == "grow"):
+            for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced")):
+                if r.get("event") == "comm_excess":
+                    print(f"  comm excess: seg{r.get('segment', 0):02d} window {r.get('window')}, cycle {r.get('cycle')}: "
+                          f"{sr.fmt(r.get('t_measured_ms'))} ms measured against {sr.fmt(r.get('t_predicted_ms'))} ms "
+                          f"predicted; the rest of the cycle {sr.fmt(r.get('rest_before_ms'))} -> "
+                          f"{sr.fmt(r.get('rest_after_ms'))} ms (comm {sr.fmt(r.get('comm_before_ms'))} -> "
+                          f"{sr.fmt(r.get('comm_after_ms'))} ms); blamed {', '.join(r.get('hosts') or [])} "
+                          f"(satellite {', '.join(r.get('satellites') or [])})")
+                    continue
+                if r.get("event") == "replaced":
+                    print(f"  replaced: seg{r.get('segment', 0):02d} boundary released satellite "
+                          f"{', '.join(r.get('satellites') or [])} ({', '.join(r.get('hosts') or [])}); "
+                          f"{r.get('ranks')} md ranks relaunched on the replacement slots")
+                    continue
                 took = r.get("acquisition_s", r.get("blocked_s"))
                 print(f"  grow: wanted {r.get('wanted')} md ranks, gained {r.get('gained_slots')} slots "
-                      f"({'granted' if r.get('gained_slots') else 'none granted'} after {sr.fmt(took, 1)} s"
+                      + (f"(replacing {r.get('replaced_slots')} slots on {', '.join(r.get('replaced_hosts') or [])}) "
+                         if r.get("replacement") else "")
+                      + f"({'granted' if r.get('gained_slots') else 'none granted'} after {sr.fmt(took, 1)} s"
                       + (f", wait allowed {r['wait_s']} s" if r.get("wait_s") is not None else "") + ")"
                       + e1.acquisition_text(r))
             for line in sr.text(run / "manager.log").splitlines():

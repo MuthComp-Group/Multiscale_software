@@ -146,7 +146,14 @@ satellites that stalls or fails naming a host before its first coupled
 window, so a node class where every launch fails at start-up is not
 tried node after node; once a launch over satellites has worked, a second
 such failure that names a host keeps the satellites held and only stops
-adding more (retry_segment). A segment whose
+adding more (retry_segment). A growth that stood but missed its predicted
+cycle with most of the miss outside the pair compute (the controller's
+comm excess, action "replace") has the satellites its boundary added
+blamed: their hosts are marked in the pool, their slots acquired anew
+while the run goes on, and at the boundary the count is relaunched on the
+replacement with the blamed satellites cancelled (replacement_ready,
+finish_replacement); when the boundary added none, or no slots come, the
+measurement stands. A segment whose
 peers reached their stop (or the script's end) before mpirun failed or
 hung at teardown keeps its result. While the
 count holds, a safety boundary every 30 to 60 minutes (the measured
@@ -1228,6 +1235,9 @@ class Manager:
         self.expiring = None                  # satellites the stop being placed leaves behind (their limit)
         self.forced_launch = False            # the count launched was lowered by a satellite's end, not chosen
         self.launched_on = set()              # the satellites the running segment was launched over
+        self.previous_launched_on = set()     # those of the segment before it (the boundary's additions)
+        self.blamed = {}                      # satellite -> hosts a comm excess blamed (replacement_ready)
+        self.replacing = False                # the stop placed relaunches the count on replacement hosts
         self.signal_name = None               # SIGTERM or SIGUSR1, once received
         self.failure_state = None             # "invalid" for a failure a continuation would repeat
         self.retried = set()                  # boundaries (resume_from, -1 for the start) retried once
@@ -2155,6 +2165,96 @@ class Manager:
                         satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing,
                         **(getattr(self.pool, "last_acquisition", None) or {}))
         return choice if choice <= held else self.best_at_or_below(held)
+
+    def replacement_ready(self, segment, windows, cycle, result, horizon, stop=None):
+        """A comm excess the controller lays on this segment's new hosts: blame them, acquire their
+        replacement; True once the relaunch on the replacement can be placed.
+
+        The controller (Controller._comm_excess) found the growth into this
+        segment no slower than the count left but far off its prediction,
+        with most of the miss outside the pair compute, and asks for the
+        same count on other hosts (action "replace") while that repays the
+        transition. The hosts blamed are those of the satellites this
+        boundary added (the hosts held before were measured in the segment
+        before); each is marked in the pool at once (never offered again)
+        and its satellite released at the boundary (finish_replacement:
+        Pool.blacklist). Their slots are acquired anew first, as a growth's
+        are (whole idle nodes by best fit, else spare cores; the excluded
+        hosts are not offered), and the run goes on meanwhile. When the
+        boundary added no satellite, or the pool grants fewer slots than the
+        blamed hosts held, the measurement stands (Controller.replacement_refused)
+        and the hosts stay, marked. Recorded as a comm_excess event and a
+        grow event (replacement True) of segments.jsonl.
+        """
+        n = self.ranks[self.cpu]
+        excess = (result.get("record") or {}).get("comm_excess") or {}
+        refuse = getattr(self.controller(), "replacement_refused", None)
+        added = ([s for s in getattr(self.pool, "satellites", []) if s["job"] in self.launched_on - self.previous_launched_on]
+                 if self.pool else [])
+        hosts = [h for s in added for h, _ in s["hosts"]]
+        if not added:
+            self.say(f"window {windows}, cycle {cycle}: hold (the controller finds a comm excess, but this boundary "
+                     f"added no satellite, so no host is blamed; the measurement stands)")
+            if callable(refuse):
+                refuse(str(self.seg_dir(segment)))
+            return False
+        if not self.blamed:
+            self.blamed = {s["job"]: list(s["hosts"]) for s in added}
+            mark = getattr(self.pool, "mark", None)
+            for host in hosts:
+                if callable(mark):
+                    mark(host)
+            self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
+                        satellites=list(self.blamed), hosts=hosts,
+                        **{k: excess.get(k) for k in ("t_predicted_ms", "t_measured_ms", "miss_ms", "se_miss_ms",
+                                                      "rest_before_ms", "rest_after_ms", "rise_ms", "se_rise_ms",
+                                                      "comm_before_ms", "comm_after_ms", "windows")})
+            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; blamed: {', '.join(hosts)} (satellite "
+                     f"{', '.join(self.blamed)}), the hosts this boundary added; they are not offered again, and "
+                     f"their satellite is released at the boundary once their slots are acquired elsewhere")
+        slots = sum(size for hs in self.blamed.values() for _, size in hs)
+        due = self.growth_deadline()
+        if due is not None and time.time() >= due:
+            self.say(f"window {windows}, cycle {cycle}: hold (the replacement of {', '.join(hosts)} waits: the job's "
+                     f"end or a satellite's comes within reach before slots could be acquired)")
+            return False
+        held_before = self.pool.held_slots()
+        t_asked = time.time()
+        gained = self.pool.acquire(slots, stop=stop, need_s=self.satellite_need_s(horizon))
+        spent = time.time() - t_asked
+        if gained:
+            self.acquisition_s = max(self.acquisition_s or 0.0, spent)
+        timing = {"acquisition_s" if gained else "blocked_s": round(spent, 3)}
+        self.record(event="grow", wanted=n, gained_slots=gained, held_ranks=self.held_ceiling(), replacement=True,
+                    replaced_slots=slots, replaced_hosts=hosts,
+                    satellites=[s["job"] for s in self.pool.satellites],
+                    satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing,
+                    **(getattr(self.pool, "last_acquisition", None) or {}))
+        if gained < slots:
+            if gained:
+                self.pool.release(keep=held_before)
+            self.say(f"window {windows}, cycle {cycle}: hold (the pool gave {gained} of the {slots} slots a "
+                     f"replacement of {', '.join(hosts)} needs; the run goes on with them and the measurement stands)")
+            if callable(refuse):
+                refuse(str(self.seg_dir(segment)))
+            return False
+        return True
+
+    def finish_replacement(self, segment):
+        """At the boundary a replace decision placed: release the blamed satellites and tell the controller."""
+        hosts = [h for hs in self.blamed.values() for h, _ in hs]
+        for host in hosts:
+            self.pool.blacklist(host)     # cancels the satellite with every host it held
+        self.record(event="replaced", segment=segment, satellites=list(self.blamed), hosts=hosts,
+                    ranks=self.ranks[self.cpu])
+        replace = getattr(self.controller(), "replace_hosts", None)
+        if callable(replace):
+            replace(str(self.seg_dir(segment)))
+        self.say(f"segment {segment}: satellite {', '.join(self.blamed)} ({', '.join(hosts)}) released at this "
+                 f"boundary for the comm excess it showed; the next segment runs {self.ranks[self.cpu]} "
+                 f"{self.cpu} ranks on the replacement slots, and the controller sets this segment's "
+                 f"measurement aside")
+        self.blamed, self.replacing = {}, False
 
     def satellite_need_s(self, horizon):
         """Seconds of a satellite the run in progress can use at most, else None (no cycle time yet).
@@ -3279,6 +3379,7 @@ class Manager:
                 self.carry_verification(segment)
             launch_opts, env = (self.pool.launch(self.run_dir, segment, reserve=self.ceiling_reserve)
                                 if self.pool else ([], None))
+            self.previous_launched_on, self.blamed, self.replacing = self.launched_on, {}, False
             self.launched_on = {sat["job"] for sat in self.pool.satellites} if launch_opts and self.pool else set()
             launch_path = self.launch_path(launch_opts)
             launch_key = self.launch_key(launch_opts)
@@ -3373,6 +3474,7 @@ class Manager:
                                 # a final or safety boundary is placed again when still owed
                                 next_ranks, is_null, safety, planned = dict(self.ranks), False, False, None
                                 pending_grow = None
+                                self.replacing = False
                                 self.final_reason = None
                                 self.expiring = None
                         if stop_at is not None and self.signal_name and self.final_reason is None:
@@ -3411,12 +3513,20 @@ class Manager:
                     consult_at = windows + interval
                     later = f"; next consult in {interval} windows" if interval > 1 else ""
                     choice, reason = result["choice"], result["reason"]
+                    replacing = False
                     if null_pending:
                         if not result["stationary"]:
                             self.say(f"window {windows}, cycle {cycle}: telemetry not yet stationary; "
                                      f"the null relaunch waits ({reason})")
                             continue
                         choice, reason, is_null = n, "null relaunch at the same rank count (telemetry stationary)", True
+                    elif result["action"] == "replace":
+                        # the same count on other hosts: the boundary's satellites are blamed and
+                        # their replacement acquired first (replacement_ready)
+                        if not self.replacement_ready(segment, windows, cycle, result, horizon,
+                                                      stop=lambda: exited.is_set() or self.signal_name is not None):
+                            continue
+                        replacing = True
                     elif (choice != n and result["action"] != "revert"
                           and not (result.get("record") or {}).get("probe_return")):
                         # a revert returns to the count left, and a probe_return to the count a
@@ -3432,14 +3542,14 @@ class Manager:
                         reason = (f"{reason}; the derived start {n} is not a grid candidate ({why}), "
                                   f"moving to {choice}")
                         manager_change = True
-                    if choice == n and not is_null:
+                    if choice == n and not is_null and not replacing:
                         self.say(f"window {windows}, cycle {cycle}: hold ({reason}){later}")
                         continue
                     if horizon < 2 * self.window + 1:
                         self.say(f"window {windows}: {reason}; only {horizon} cycles remain, hold")
                         is_null = False
                         continue
-                    if result["needs_slots"] > 0 or choice > self.held_ceiling():
+                    if not replacing and (result["needs_slots"] > 0 or choice > self.held_ceiling()):
                         # The simulation keeps running while the satellite job starts; the manager
                         # blocks here, until the job's or a satellite's end or a signal needs the
                         # poll loop back (growth_deadline).
@@ -3503,6 +3613,7 @@ class Manager:
                         continue
                     stop_at = stop
                     next_ranks[self.cpu] = choice
+                    self.replacing = replacing
                     planned = dict(choice=result["choice"], predicted_ms=result.get("predicted_ms"))
                     write_control(self.run_dir, stop_at)
                     self.say(f"window {windows}, cycle {cycle}: {reason}; stop at cycle {stop_at} ({detail}), "
@@ -3604,6 +3715,8 @@ class Manager:
             self.ranks = next_ranks
             self.forced_launch = bool(self.expiring)  # an expiry boundary's count is the slots', not chosen
             if self.pool:
+                if self.replacing:
+                    self.finish_replacement(segment)   # the blamed satellites go; the count stays
                 if self.expiring:
                     self.pool.drop(self.expiring)      # their time limit ends before the next boundary
                 # those ending before the next segment could reach a stop go before the trim, so the

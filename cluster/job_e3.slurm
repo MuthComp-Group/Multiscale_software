@@ -9,8 +9,12 @@
 # several nodes in one boundary (since 2026-10-20); replayed on the
 # telemetry of E3's second to fourth jobs (cluster/e3_replay.py --closed,
 # 242 and 434 modelled) it goes 62 -> 126 -> 242 -> 434 in about 920-980 s.
-# The four jobs before ran one node per boundary: 126, 190, 286, 242. The
-# satellites are extra jobs the run submits and cancels itself. Needs the
+# The four jobs before ran one node per boundary: 126, 190, 286, 242; the
+# fifth and sixth (2026-10-20/21) were slowed by one node, node0611, and
+# since 2026-10-21 a host whose segment shows a comm excess (the cycle
+# misses its prediction, mostly outside the Pair timer) is blacklisted and
+# the count relaunched on other hosts (REALLOCATION.md, Status 2026-10-21).
+# The satellites are extra jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node
 # checks the site first (optional; its sbatch --test-only lines show whether

@@ -536,7 +536,8 @@ RECORD_STATE_KEYS = ("segment_dir", "current_ranks", "applied_ranks", "choice", 
                      "ban_above", "ban_below", "ban_counts", "refuted_above", "pending_verification",
                      "needs_slots")
 RECORD_EVENT_KEYS = ("relaunch_pair", "accelerator_pair", "closed_regimes", "regime_change", "verification",
-                     "ban_expiry", "rejected", "forced", "reverted_from", "start_snap")
+                     "ban_expiry", "rejected", "forced", "reverted_from", "start_snap", "comm_excess",
+                     "comm_excess_again", "replacement_clean", "tainted_dir")
 
 
 def _compact(value):
@@ -601,6 +602,12 @@ def _without_bursts(xs, med, sd):
         return list(xs)
     bound = CUSUM_H * sd
     return [x if abs(x - med) <= bound else med for x in xs]
+
+
+def _timer(record, key):
+    """A monitor window's Timer category in ms (fix mui/multiscale, P0.10), None when the build writes none."""
+    value = record.get(key)
+    return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
 def relative_se(xs):
@@ -1109,8 +1116,11 @@ class SegmentTelemetry:
     def _add(self, cpu, acc):
         self.windows += 1
         self.exchanges += cpu["cycles"]
+        # (cycle, cpu active, accelerator active, ranks, cycles, pair timer, comm timer): the two Timer
+        # categories attribute a prediction miss to the compute or the rest of the cycle (_comm_excess)
         window = (cpu["cycle_ms_mean"], monitor.active_service_ms(cpu),
-                  monitor.active_service_ms(acc), cpu["ranks"], cpu["cycles"])
+                  monitor.active_service_ms(acc), cpu["ranks"], cpu["cycles"],
+                  _timer(cpu, "timer_pair_ms_mean"), _timer(cpu, "timer_comm_ms_mean"))
         if self.first is None:
             self.first = window
             return
@@ -1803,6 +1813,14 @@ class Controller:
         # a retry is pending (forget_segment): the next boundary forms no pair at all, also
         # when the failed segment died before the controller read it
         self._unpaired = False
+        # a comm excess (verification of a growth: the cycle missed its prediction and most of
+        # the miss lies outside the pair compute, _comm_excess) awaiting the manager's replacement
+        # of the hosts the boundary added: the change verified, the segment, the prediction; the
+        # segments whose measurement that replacement set aside (replace_hosts); and whether a
+        # replacement showed the same excess on other hosts, which refutes the blame for the run
+        self._replace = None
+        self._tainted_dirs = set()
+        self._blame_refuted = False
         # the count a manager's probe left (Probe): a return target the pool keeps, candidate or
         # not, so a probe that measured slower can be undone under the ordinary rule
         self.probe_home = None
@@ -1888,11 +1906,16 @@ class Controller:
             self._lazy_seen = (int(seen[0]), int(seen[1])) if isinstance(seen, list) and len(seen) == 2 else None
         if record.get("probe") is True and record.get("current_ranks"):
             self.probe_home = int(record["current_ranks"])
+        if record.get("tainted_dir"):
+            self._tainted_dirs.add(str(record["tainted_dir"]))
+            self._failed_dirs.add(str(record["tainted_dir"]))
+        if record.get("comm_excess_again"):
+            self._blame_refuted = True
         self.pending = record.get("pending_verification")
         self.last = {key: record.get(key) for key in
                      ("segment", "segment_dir", "current_ranks", "applied_ranks", "choice",
                       "action", "t_current_ms", "relative_saving", "reverted_from", "forced",
-                      "start_snap", "probe", "revert_home")}
+                      "start_snap", "probe", "revert_home", "t_pick_ms", "se_saving_ms")}
         self.records += 1
 
     def _add_closed(self, segment_dir, ranks, op):
@@ -1927,6 +1950,38 @@ class Controller:
         """
         self._failed_dirs.add(str(pathlib.Path(segment_dir)))
         self._unpaired = True
+
+    def replace_hosts(self, segment_dir):
+        """The manager replaced the hosts a comm excess blamed at the boundary after `segment_dir`.
+
+        The segment's measurement is set aside: its operating point and
+        closed regimes leave the model once the next segment is consulted,
+        no window of it is matched across a boundary (a same-count pair with
+        it would read as drift), and the count is measured again on the
+        replacement hosts, verified against the segment before the change as
+        the change itself was (_note_transition). Written to the history as
+        a record, so a reload sets the segment aside too.
+        """
+        d = str(pathlib.Path(segment_dir))
+        self._tainted_dirs.add(d)
+        self._failed_dirs.add(d)
+        if self._replace is not None and self._replace.get("segment_dir") == d:
+            self._replace["confirmed"] = True
+        last = self.last or {}
+        self._write({"segment_dir": d, "current_ranks": last.get("current_ranks"),
+                     "choice": last.get("current_ranks"), "action": "replaced", "tainted_dir": d,
+                     "reason": "the hosts a comm excess blamed were replaced at the boundary; the segment's "
+                               "measurement is set aside and the count is measured again"})
+
+    def replacement_refused(self, segment_dir):
+        """The manager cannot replace the hosts a comm excess blamed (the boundary added none, or no slots
+        could be acquired): the measurement stands and the ordinary rule decides from it."""
+        if self._replace is not None and self._replace.get("segment_dir") == str(pathlib.Path(segment_dir)):
+            self._replace = None
+
+    def _drop_observations(self, segment_dir):
+        for key in [k for k in self.observations if k[0] == segment_dir or k[0].startswith(segment_dir + "#")]:
+            del self.observations[key]
 
     def _write(self, record):
         # the record returned and the one written agree; a hold that repeats the state of
@@ -2000,6 +2055,14 @@ class Controller:
             self._unpaired = False
             if self.telemetry is not None:
                 self.telemetry.drain()        # the windows written after its last consult
+                left = str(self.telemetry.directory)
+                if left in self._tainted_dirs:
+                    # measured on hosts a comm excess blamed, which the manager replaced at the
+                    # boundary (replace_hosts): not a measurement of the count
+                    self._drop_observations(left)
+                if self._replace is not None and self._replace.get("segment_dir") == left \
+                        and not self._replace.get("confirmed"):
+                    self._replace = None      # the manager did not replace the hosts: the measurement stands
                 if self.telemetry.regime and measured:
                     # only a segment that reached a stationary consult is matched across its
                     # boundary: one that crashed or was cut before adds nothing to the model,
@@ -2007,7 +2070,8 @@ class Controller:
                     # matched across no boundary
                     self.previous_regime = (str(self.telemetry.directory),
                                             [w[0] for w in self.telemetry.regime],
-                                            [w[2] for w in self.telemetry.regime], self._segment_ranks)
+                                            [w[2] for w in self.telemetry.regime], self._segment_ranks,
+                                            [(w[5], w[6]) for w in self.telemetry.regime])
                 ran = (str(self.telemetry.directory), self._segment_ranks, self._count_base,
                        self._count_base + self.telemetry.exchanges)
             # the exchanges already run at this count carry over when the count did
@@ -2068,6 +2132,23 @@ class Controller:
         if last is None or last.get("segment_dir") == str(segment_dir):
             return
         waiting, self.pending = self.pending, None
+        rep = self._replace
+        if rep is not None and rep.get("confirmed"):
+            self._replace = None
+            if applied == rep["to"]:
+                # the hosts a comm excess blamed were replaced at the boundary (replace_hosts): the
+                # count is measured again, verified against the segment before the change as the
+                # change itself was; a second excess there refutes the blame (_verify)
+                self.pending = {"from": int(rep["from"]), "to": int(applied),
+                                "wanted": int(rep.get("wanted") or applied),
+                                "previous_dir": rep.get("previous_dir"),
+                                "predicted_saving": rep.get("predicted_saving"), "before": rep.get("before"),
+                                "t_predicted_ms": rep.get("t_predicted_ms"),
+                                "se_predicted_ms": rep.get("se_predicted_ms"), "replacement": True}
+                older = self._older_regime
+                if older and older[0] == str(rep.get("previous_dir")):
+                    self.previous_regime = older
+            return
         if (waiting and last.get("action") == "hold" and not last.get("forced")
                 and applied == waiting.get("to")):
             self.pending = dict(waiting, carried=int(waiting.get("carried") or 0) + 1)
@@ -2100,6 +2181,7 @@ class Controller:
             self.pending = {"from": int(back), "to": int(applied), "wanted": int(wanted),
                             "previous_dir": last.get("segment_dir"),
                             "predicted_saving": last.get("relative_saving"),
+                            "t_predicted_ms": last.get("t_pick_ms"), "se_predicted_ms": last.get("se_saving_ms"),
                             "before": ({k: before.get(k) for k in ("cycle", "se_cycle", "windows")}
                                        if before else {"cycle": last.get("t_current_ms")})}
             if last.get("revert_home") is not None:
@@ -2688,9 +2770,27 @@ class Controller:
                     and self.refuted_above != refuted_before)
 
         if self.pending:
+            verified = dict(self.pending)
             outcome, verification = self._verify(seg, self._relaunch_variance(), reachable)
             if verification is not None:
                 record["verification"] = verification
+            if outcome is None and verification is not None and verified.get("replacement"):
+                if (verification.get("comm_excess") or {}).get("excess"):
+                    # the same excess on other hosts: the hosts were not the cause (the count,
+                    # the path or the fabric is), and no further blame is laid this run
+                    self._blame_refuted = True
+                    record["comm_excess_again"] = verification["comm_excess"]
+                else:
+                    record["replacement_clean"] = True
+            elif outcome is None and (verification or {}).get("comm_excess", {}).get("excess") \
+                    and not self._blame_refuted:
+                self._replace = {"segment_dir": str(segment_dir), "from": verified["from"], "to": verified["to"],
+                                 "wanted": verified.get("wanted"), "previous_dir": verified.get("previous_dir"),
+                                 "predicted_saving": verified.get("predicted_saving"),
+                                 "before": verified.get("before"),
+                                 "t_predicted_ms": verified.get("t_predicted_ms"),
+                                 "se_predicted_ms": verified.get("se_predicted_ms"),
+                                 "excess": verification["comm_excess"]}
             if outcome == "wait":
                 return finish(n, f"verifying {verification['from']} -> {verification['to']}: "
                                  f"{verification['change']:+.1%} (bound {verification['bound']:.1%}) over "
@@ -2980,6 +3080,44 @@ class Controller:
                                                  f"{failed[0] if failed[0] is not None else n} "
                                                  f"(saving {detail['relative_saving']:.1%} against {n}); moving there",
                           reverted_from=n, **detail)
+
+        if self._replace is not None and self._replace.get("segment_dir") == str(segment_dir):
+            # A comm excess (the verification above, or an earlier consult of this segment): the
+            # growth stood, but the cycle missed its prediction and most of the miss lies outside
+            # the pair compute, which the hosts the boundary added are blamed for. The count is
+            # relaunched on other hosts when the miss, at its lower bound over the exchanges left,
+            # repays the transition and the saving the acquisition defers (the gain gate; no lazy
+            # wait: the windows the verification matched were run at the slow cycle already). The
+            # manager blames and replaces the hosts (replacement_ready) or refuses
+            # (replacement_refused), after which the measurement stands.
+            rep = self._replace
+            ex = rep["excess"]
+            saving = float(ex["miss_ms"])
+            lcb = saving - quantile * float(ex["se_miss_ms"])
+            c = cost_for(n)[0]
+            acq, acq_source = acquisition_cost(records, acquisition_s)
+            deferred = acq * lcb / op["cycle"] if acq and lcb > 0.0 and op["cycle"] > 0.0 else 0.0
+            gain_s = remaining * lcb / 1000.0
+            detail = dict(comm_excess=ex, pick=n, t_pick_ms=float(ex["t_predicted_ms"]), saving_ms=saving,
+                          se_saving_ms=float(ex["se_miss_ms"]), lcb_saving_ms=lcb,
+                          relative_saving=saving / op["cycle"] if op["cycle"] else 0.0,
+                          predicted_gain_s=gain_s, required_gain_s=c + deferred, transition_cost_s=c,
+                          acquisition_s=acq, acquisition_source=acq_source)
+            if acq:
+                detail["deferred_s"] = deferred
+            if lcb > 0.0 and gain_s > c + deferred:
+                state["predicted_ms"] = float(ex["t_predicted_ms"])
+                return finish(n, f"{prefix}comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms "
+                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and {ex['rise_ms']:.2f} ms of "
+                                 f"the {ex['miss_ms']:.2f} ms miss lies outside the pair compute (the rest of the "
+                                 f"cycle {ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms); a relaunch "
+                                 f"at {n} on other hosts, predicted saving {detail['relative_saving']:.1%} (lower "
+                                 f"bound {lcb / op['cycle']:.1%}), gain {gain_s:.2f} s over {remaining} exchanges "
+                                 f"exceeds the transition cost {charged(c, acq, deferred)}",
+                              action="replace", **detail)
+            self._replace = None
+            record["comm_excess"] = dict(ex, replacement="does not pay", predicted_gain_s=gain_s,
+                                         required_gain_s=c + deferred)
 
         if chosen is not None:
             m = chosen[0]
@@ -3271,6 +3409,62 @@ class Controller:
             return 0.0
         return max(0.0, statistics.fmean(d * d - w for d, w in pairs))
 
+    def _comm_excess(self, p, seg, relaunch_var):
+        """Attribute a growth's prediction miss to the rest of the cycle, over the matched windows.
+
+        The growth stood (no slower than the count left), but the cycle at
+        the new count may still miss the cycle the decision predicted
+        (t_predicted_ms, the pick's modelled cycle, with the saving's error):
+        the rest of the cycle beyond the Pair timer (communication, neighbor
+        lists, fixes) is compared between the matched windows of the segment
+        before the change and the regime at the new count. Returns the
+        numbers, with "excess" True when the miss is significant, the rise
+        of the rest is significant, and the rise makes up at least half of
+        the miss: then the miss is not the compute's (per-rank Pair time is
+        the same on every node type measured) but the communication's, and
+        the hosts the boundary added are the suspect (E3 jobs 5 and 6,
+        2026-10-20/21: one node slowed 126 to 36 ms and 242 to 25 ms, the
+        Pair time unchanged, the rest of the cycle up 45-80%; clean steps
+        move it by at most a few percent). None without a prediction, Timer
+        categories, matched windows, or after a refuted blame.
+        """
+        try:
+            back, to = int(p.get("from") or 0), int(p.get("to") or 0)
+        except (TypeError, ValueError):
+            return None
+        t_pred = p.get("t_predicted_ms")
+        if to <= back or not t_pred or self._blame_refuted:
+            return None
+        prev = self.previous_regime
+        if not prev or prev[0] != str(p.get("previous_dir")) or len(prev) < 5:
+            return None
+        after = list(seg.regime)
+        k = len(after)
+        before_cycle, before_timers = prev[1][-k:], prev[4][-k:]
+        rest_before = [c - t[0] for c, t in zip(before_cycle, before_timers) if t[0] is not None]
+        rest_after = [w[0] - w[5] for w in after if w[5] is not None]
+        if len(rest_before) < 2 or len(rest_after) < 2:
+            return None
+        t_pred = float(t_pred)
+        med_a, se_a, _, _ = relative_se([w[0] for w in after])
+        med_rb, se_rb, _, _ = relative_se(rest_before)
+        med_ra, se_ra, _, _ = relative_se(rest_after)
+        miss = med_a - t_pred
+        se_pred = float(p.get("se_predicted_ms") or 0.0)
+        se_miss = math.sqrt((se_a * med_a) ** 2 + se_pred ** 2 + relaunch_var * med_a * med_a)
+        rise = med_ra - med_rb
+        se_rise = math.sqrt((se_ra * med_ra) ** 2 + (se_rb * med_rb) ** 2 + relaunch_var * med_ra * med_ra)
+        out = {"t_predicted_ms": t_pred, "t_measured_ms": med_a, "miss_ms": miss, "se_miss_ms": se_miss,
+               "rest_before_ms": med_rb, "rest_after_ms": med_ra, "rise_ms": rise, "se_rise_ms": se_rise,
+               "windows": [len(rest_before), len(rest_after)],
+               "excess": bool(miss > Z * se_miss and rise > Z * se_rise and rise >= 0.5 * miss)}
+        comm_before = [t[1] for t in before_timers if t[1] is not None]
+        comm_after = [w[6] for w in after if w[6] is not None]
+        if comm_before and comm_after:
+            out["comm_before_ms"] = statistics.median(comm_before)
+            out["comm_after_ms"] = statistics.median(comm_after)
+        return out
+
     def _verify(self, seg, relaunch_var, reachable):
         """Compare the count launched with the one left, over matched window counts.
 
@@ -3325,6 +3519,9 @@ class Controller:
                 self.pending = p
                 return "wait", verification
         if change <= 0.0:
+            excess = self._comm_excess(p, seg, relaunch_var)
+            if excess is not None:
+                verification["comm_excess"] = excess
             return None, verification
         # the region beyond the failed count is banned: a growth that slowed the run
         # significantly bans every count at or above it (and refutes the prior's ideal

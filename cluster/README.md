@@ -468,6 +468,26 @@ drift-aware lower bound on the saving, not md flattening. `squeue -u
 $USER` shows the satellites as `mscouple-<J>`; after the auto run, any of
 them still queued is cancelled before the baseline.
 
+E3's fifth job (17788096, job 4's code) and sixth (17804470, the first run
+of the multi-node step: 126 -> 242 took two whole nodes in one boundary)
+finished 1.66x and 1.88x faster: one node, node0611 (EPYC 7543), lifted
+every segment it was in by 3-5 ms of communication per cycle (126 ranks:
+36 ms with it, 29 ms without; 242: 25 ms against 17 ms in job 4), with the
+per-rank Pair time unchanged, and the controller read the miss as
+rollover and held. Since 2026-10-21 the verification of a growth
+attributes such a miss: when the cycle misses its predicted value and at
+least half of the miss lies outside the Pair timer, the satellites the
+boundary added are blamed, marked in the pool (never offered again),
+their slots acquired elsewhere while the run goes on, and at the boundary
+the same count is relaunched on the replacement with the blamed satellites
+cancelled; the segment's measurement is set aside and the count measured
+again. The report shows it as `comm excess:`, a `grow:` line marked
+replacing, and `replaced:`; a second excess on the replacement refutes the
+blame and the measurement stands. Replayed exactly on jobs 2-6 the rule is
+silent on the clean jobs and fires 9-13 windows into the slow segment of
+jobs 5 and 6 (REALLOCATION.md, Status 2026-10-21); the seventh job is its
+first run.
+
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each
 peer's active service, transition cost, wall time), every boundary the
