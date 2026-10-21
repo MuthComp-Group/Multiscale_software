@@ -485,8 +485,13 @@ again. The report shows it as `comm excess:`, a `grow:` line marked
 replacing, and `replaced:`; a second excess on the replacement refutes the
 blame and the measurement stands. Replayed exactly on jobs 2-6 the rule is
 silent on the clean jobs and fires 9-13 windows into the slow segment of
-jobs 5 and 6 (REALLOCATION.md, Status 2026-10-21); the seventh job is its
-first run.
+jobs 5 and 6. The seventh job (17836576) ran it with no slow node
+offered: the rule evaluated both steps and blamed nothing, the run grew
+62 -> 126 -> 242 over spare cores of five nodes (the 126 -> 242 step took
+three nodes in one acquisition) and finished 2.60x faster, the fastest E3
+run, and held at 242 with 434 at the edge of the gate: a three-count fit
+extrapolated 1.8x carries about 2 ms of error there against a 5 ms
+predicted saving (REALLOCATION.md, Status 2026-10-21).
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

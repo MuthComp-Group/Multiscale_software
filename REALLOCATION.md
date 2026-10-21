@@ -49,7 +49,11 @@ took two whole nodes in one boundary, 62 -> 126 -> 242, and finished 1.88x
 faster; one node, node0611, slowed every segment it was in by 3-5 ms of
 communication per cycle, and the owner had a host whose segment shows such
 a comm excess blacklisted and replaced, which is implemented and replays
-as intended on both jobs (Status 2026-10-21). Gate B was
+as intended on both jobs (Status 2026-10-21). E3's seventh job
+(2026-10-21), the first run of that rule, met no slow node, grew 62 -> 126
+-> 242 over spare cores of five nodes and finished 2.60x faster, the
+fastest E3 run; 434 stayed at the edge of the gate (Status 2026-10-21).
+Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -87,8 +91,9 @@ Desktop results hold for the desktop only.
 **E3's fifth and sixth jobs, one slow node, and the rule it leads to
 (owner, 2026-10-21): a host whose segment shows a comm excess is
 blacklisted and replaced. Implemented; all 433 unit tests pass; replayed
-on the five jobs; not yet run on the cluster (the owner asked for the
-rerun).**
+on the five jobs; run on the cluster as the seventh job (below): no slow
+node was offered, the rule stayed silent, and the run finished 2.60x
+faster, the fastest E3 run so far.**
 - **Fifth job (17788096, commit 493c2fac: job 4's controller and manager;
   submitted before 871708ae).** node0373 (Xeon 8358, one A100), the same
   inputs and baseline; results in `cluster/results/e3_17788096/`. Both runs
@@ -176,6 +181,58 @@ rerun).**
   Not measured: a replacement end to end on the cluster (the acquisition,
   the relaunch, the second verification); the rerun tests it if a slow
   node is offered again, else the multi-node step on clean nodes.
+- **Seventh job (17836576, commit dcb513fc: the rule above, the owner's
+  rerun).** node0287 (Xeon 8358, one A100), the same inputs and baseline;
+  results in `cluster/results/e3_17836576/`. Both runs rc 0, no failed or
+  retried segment, no error lines, atom counts unchanged; the job waited
+  1 h 55 min. **Auto 1,019 s against 2,646 s static at 62: 2.60x** (61.5
+  against 47.0 CPU-hours, 0.96 against 0.73 node-hours), the fastest E3 run
+  so far (job 3: 997 s, 2.56x). No whole idle node existed, so both steps
+  took spare cores: 62 (54.1 ms) -> 126 at cycle 1,250 (31.8 ms; 64 slots
+  on node0283 50 and node0468 14, a 192-core Genoa node, started 7 s after
+  sbatch) -> 242 at cycle 4,471 (17.5 ms; 116 slots on node0290 50,
+  node0404 50 and node0407 16 in one acquisition, 21 s): the multi-node
+  step over spare cores of three nodes, six hosts in all. node0611 was not
+  offered. The rule evaluated both verifications and declined: 62 -> 126
+  missed its prediction by 3.9 ms (30.95 against 27.05 ms, the zero-floor
+  prior's first step) with the rest of the cycle unchanged (12.46 -> 12.40
+  ms; Comm 6.18 -> 6.26), and 126 -> 242 came in 3.7 ms faster than
+  predicted (17.45 against 21.19) with the rest down 5.5 ms (Comm 6.82 ->
+  4.48); no host blamed, nothing replaced. A real-run check that the
+  attribution is silent on clean steps, the first step's prior miss
+  included, which lies entirely in the compute.
+- **Held at 242 for 963 windows: 434 at the edge of the gate.** 434 was
+  predicted 29% faster (12.7 against 17.8 ms) throughout. With one
+  between-segment degree of freedom (the null pair) the quantile was
+  5.5-11.3 and the lower bound -3.6 to -13.7 ms (windows 11-201); a regime
+  change up at window 212 (17.26 -> 17.9 ms, +3.6%: the spare cores share
+  their nodes with other users' jobs) closed a 200-window regime, gave the
+  pool its second degree of freedom (quantile 2.7-2.9) and the lower bound
+  +1.1-1.3 ms (gain 36-45 s against 32 s required), so the lazy regret
+  accrued, 15.4 -> 21.2 s of the 30.4 s transition by window 289; the
+  later consults put the bound back below zero (-0.8 to -0.9 ms at
+  windows 896-944) and the run ended at 242. The three-count fit (a 3175
+  +- 284, b 4.5 +- 2.3 ms, c -0.75 +- 0.17) extrapolated 1.8x beyond the
+  largest count carries about 2 ms of error at 434, 12% of the cycle,
+  against a 5.1 ms predicted saving: the identification limit of three
+  points under the measured drift, not the slow-node effect. The
+  closed-loop replay of jobs 2-4 (Status 2026-10-20), which modelled 242
+  and 434 without a rollover term or drift, predicted the 434 step; the
+  first real run with clean nodes did not take it.
+- The base node ran 3% slower than the other jobs' (static 52.7 against
+  50.6-51.5 ms at 62, the accelerator 10.7 against 9.6-9.8 ms; no foreign
+  load inside the job), so the within-job comparison stands while the
+  absolute cycles are 3% high; at 242 the Pair time was 10% above job 4's
+  (spare cores of nodes other users' jobs share) and the Comm time 25%
+  below it (4.5 against 6.0 ms).
+- Exact replay with the code it ran: 202 of 209 consults as the run
+  decided (107 exactly, 95 with other numbers); the seven others are
+  seg02 windows 60-66, where the replay's transition cost (23.5 s) lets
+  the lazy gate open seven windows before the run's measured 26.2 s did.
+  No `replace` in the replay. E3 stands at seven runs, 1.34-2.60x; the
+  manuscript reports four. The replacement path (the acquisition, the
+  relaunch, the second verification) is still unrun on the cluster: it
+  needs a slow node to be offered.
 
 ## Status 2026-10-20
 
@@ -3050,7 +3107,7 @@ These replace the former Step 5 table.
 | E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): on one 64-core A100 node with its scripts as written (10,000 exchanges): a fixed schedule 60 -> 32 -> 60 without growth, then 60 -> 126 -> 60 growing through satellites (whole idle nodes first, then spare cores, owner 2026-10-14; the static 2-node reservation dropped), `cluster/job_e1.slurm`; later, 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
-| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again (Status 2026-10-21).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes, not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again. Seventh run 2026-10-21, job 17836576 (dcb513fc, the comm-excess rule): 62 -> 126 -> 242 over spare cores of five nodes, 2.60x, the rule silent on clean nodes, 434 at the edge of the gate (Status 2026-10-21).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes, not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
 | E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
 | E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
 | E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |
