@@ -15,7 +15,8 @@ constant measured-over-model gap, lazy capacity provisioning, the
 between-segment noise and the accelerator slope; and the review's C-GB
 findings: short segments are not observations, flat CPU service never
 falls back to the prior, verifications wait through short segments, a
-release must not be slower, one node per boundary and the trust edge's
+release must not be slower, whole-node steps (several per boundary since
+2026-10-20) and the trust edge's
 credit, a forced release below the reachable ceiling, and the harness's
 segment length; and the Gate B repair round: lazy regret across
 relaunches, closed regimes in the between-segment term, the accelerator
@@ -953,11 +954,11 @@ class DecisionRuleTests(unittest.TestCase):
         self.assertEqual(result["action"], "release")
         self.assertLess(abs(result["choice"] - 99), 12)
 
-    def test_growth_beyond_the_slots_held_moves_one_node(self):
+    def test_growth_beyond_the_slots_held_spans_several_nodes(self):
         # 32-slot nodes, 126 held; 63 and 126 measured, so the trust region (2 x 126)
-        # admits two further nodes (158, 190, 222) and the model, far below the
-        # balance point, predicts the largest fastest: the one-node rule alone
-        # limits the step to 158
+        # admits three further nodes (158, 190, 222) and the model, far below the
+        # balance point, predicts the largest fastest: one boundary takes all three
+        # (owner, 2026-10-20; the one-node rule limited the step to 158 before)
         cpu = scaling(30000.0, 3.0)
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0, held=126, reachable=255,
@@ -965,10 +966,10 @@ class DecisionRuleTests(unittest.TestCase):
         candidates = list(range(1, 127)) + [158, 190, 222, 254]
         result = self.consult(ctl, self.segment("seg01", 126, cpu=cpu(126), gpu=13.0, seed=2), 126, 1,
                               held=126, reachable=255, candidates=candidates)
-        self.assertEqual((result["choice"], result["action"], result["needs_slots"]), (158, "grow", 32))
+        self.assertEqual((result["choice"], result["action"], result["needs_slots"]), (222, "grow", 96))
         self.assertEqual(result["record"]["held_ranks"], 126)
         self.assertEqual(result["record"]["floor_source"], "online")
-        # without the candidates, node_slots bounds the step the same way
+        # without the candidates node_slots prices the step but no longer bounds it: the trust region does
         other = pathlib.Path(self.tmp.name) / "no-candidates"
         other.mkdir()
         ctl = controller.Controller(other, "md", "dpd")
@@ -979,7 +980,7 @@ class DecisionRuleTests(unittest.TestCase):
                 (seg / f"{peer}_monitor.jsonl").write_text("\n".join(lines) + "\n")
             last = self.consult(ctl, seg, n, index, held=126, reachable=1023, node_slots=32,
                                 candidates=[63] if index == 0 else None)
-        self.assertEqual((last["choice"], last["action"]), (158, "grow"))
+        self.assertEqual((last["choice"], last["action"]), (252, "grow"))
         # and without either, only the trust region: 2 x 126
         ctl = controller.Controller(pathlib.Path(self.tmp.name) / "no-candidates", "md", "dpd")
         free = self.consult(ctl, other / "seg01", 126, 1, held=126, reachable=1023)

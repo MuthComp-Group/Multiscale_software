@@ -1461,21 +1461,23 @@ class Manager:
 
         A boundary onto nodes beyond the slots held is described by the
         optional keywords of P1.1 (growth_boundary): new_nodes, the node count
-        it would run on; launch_path, how it reaches them; acquisition_s,
+        it would run on (with the candidates, the node count of each, which
+        also sizes the held nodes); launch_path, how it reaches them; acquisition_s,
         the wall time acquiring them takes (the slowest acquisition this run
         measured, else the pool's declared bound; acquisition_estimate). All
-        three are None when no node can be added. A controller whose consult
+        three are None without a pool, and the last two when no node can be
+        added. A controller whose consult
         does not take them is called without them (logged once). held and
         boundary replace held_ceiling() and growth_boundary() (the consult
-        after a partial grant prices its counts as a launch onto the new
-        satellite with nothing left to acquire).
+        after a partial grant prices its counts as a launch onto the nodes
+        held now, the new satellite's included, with nothing left to acquire).
         """
         n = self.ranks[self.cpu]
         hold = dict(choice=n, action="hold", stationary=False, converged=False, cpu_bound=False,
                     predicted_ms=None, needs_slots=0, record={})
         try:
             consult = self.controller().consult
-            new_nodes, path, acquisition = boundary if boundary is not None else self.growth_boundary()
+            new_nodes, path, acquisition = boundary if boundary is not None else self.growth_boundary(candidates)
             extras = dict(new_nodes=new_nodes, launch_path=path, acquisition_s=acquisition)
             taken = self.consult_keywords(consult)
             result = consult(
@@ -1535,28 +1537,70 @@ class Manager:
         self._consult_keys = (func, taken)
         return taken
 
-    def growth_boundary(self):
+    def growth_boundary(self, candidates=None):
         """(new_nodes, launch_path, acquisition_s) of a boundary onto nodes beyond the slots held (P1.1).
 
-        new_nodes: the nodes held (the job's own and its satellites') plus
-        those an acquisition of one more node's slots would add now (the
-        pool's plan: one whole idle node, or several partly used ones for
-        spare cores); launch_path:
+        new_nodes: with the candidates, the node count a segment at each
+        would run on (nodes_for), which also sizes the held nodes for the
+        counts they place; without them, the nodes held (the job's own and its
+        satellites') plus those an acquisition of one more node's slots would
+        add now (the pool's plan: one whole idle node, or several partly used
+        ones for spare cores); launch_path:
         SATELLITE_PATH, the hostfile launch over ssh such a segment takes;
         acquisition_s: acquisition_estimate(). A transition onto a (node
         count, launch path) no boundary has measured yet costs more than the
         local ones measured (a cold start over ssh, imports from a shared
         filesystem), and the controller weighs that and the acquisition
-        against the gain. (None, None, None) without a pool or without
-        anything offered.
+        against the gain. Without a pool (None, None, None); with nothing
+        offered beyond the slots held, the node counts alone.
         """
-        if not self.pool or self.reachable_ceiling() <= self.held_ceiling():
+        if not self.pool:
+            return None, None, None
+        beyond = self.reachable_ceiling() > self.held_ceiling()
+        if candidates:
+            nodes = self.nodes_for(candidates)
+            return (nodes, SATELLITE_PATH, self.acquisition_estimate()[0]) if beyond else (nodes, None, None)
+        if not beyond:
             return None, None, None
         hosts = self.pool.launch_hosts(self.ceiling_reserve) if hasattr(self.pool, "launch_hosts") else []
         held = len(hosts) or int(self.slots.get("nodes") or 1)
         planned = getattr(self.pool, "planned_hosts", None)
         added = planned(self.node_slots) if callable(planned) else 1
         return held + max(1, added), SATELLITE_PATH, self.acquisition_estimate()[0]
+
+    def nodes_for(self, counts):
+        """{count: the node count a segment at that count runs on} for the pool's nodes.
+
+        A count the slots held place runs on the first held nodes it fills,
+        in the hostfile's order (base nodes, then satellites, each at its own
+        size; the accelerator's ranks and the manager's slot on the first):
+        a 192-core satellite places 286 md ranks on the three nodes 190 runs
+        on. A count beyond them adds the hosts the pool's plan for the rest
+        of the slots would take now (whole idle nodes by best fit, else
+        spare cores), else one node per node_slots. None without a pool.
+        """
+        if not self.pool:
+            return None
+        hosts = self.pool.launch_hosts(self.ceiling_reserve) if hasattr(self.pool, "launch_hosts") else []
+        caps = [int(slots) for _, slots in hosts]
+        if caps:
+            caps[0] -= self.acc_ranks
+        held = self.held_ceiling()
+        planned = getattr(self.pool, "planned_hosts", None)
+        nodes = {}
+        for m in sorted({int(c) for c in counts}):
+            if m <= held or not caps:
+                filled, placed = 0, 0
+                for cap in caps:
+                    filled, placed = filled + 1, placed + cap
+                    if placed >= m:
+                        break
+                nodes[m] = max(filled, 1)
+            else:
+                rest = m - held
+                added = planned(rest) if callable(planned) else -(-rest // (self.node_slots or rest))
+                nodes[m] = len(caps) + max(1, added)
+        return nodes
 
     def acquisition_estimate(self):
         """(seconds, source) a satellite acquisition blocks the manager for, (None, None) without a pool.
@@ -3419,12 +3463,12 @@ class Manager:
                             # A partial grant: the controller priced the pick, not this count. It decides
                             # again among the counts the slots now place, over the exchanges left now,
                             # each priced as a launch onto the new satellite (the held slots as before
-                            # the grant, the hosts held now, the satellite path) with nothing to acquire.
+                            # the grant, the nodes each count runs on now, the satellite path) with
+                            # nothing to acquire.
                             counts = [c for c in (self.candidates() or []) if c <= choice] or [n, choice]
-                            hosts_now = len(self.pool.launch_hosts(self.ceiling_reserve))
                             again = self.consult_controller(
                                 segment, self.horizon(self.statuses(segment), self.cycle_s), candidates=counts,
-                                held=held_before, boundary=(hosts_now, SATELLITE_PATH, 0.0))
+                                held=held_before, boundary=(self.nodes_for(counts), SATELLITE_PATH, 0.0))
                             if again.get("error") or not n < again["choice"] <= choice:
                                 # the new slots go back and the pool rests (a later pick of the whole
                                 # count asks again, not every minute)

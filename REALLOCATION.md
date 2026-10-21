@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-19. Supersedes the
+Status: plan and implementation status, 2026-10-20. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -39,7 +39,10 @@ finished 2.56x faster (Status 2026-10-18). The fourth, with the start-up
 segment out of the drift pool (29be61d2), grew 62 -> 126 -> 190 -> 242 and
 finished 2.22x faster: one whole idle node in the pool, then spare cores one
 band at a time, each step behind its lazy gate; the drift change did not
-engage, its start-up step being within the noise (Status 2026-10-19). Gate B was
+engage, its start-up step being within the noise (Status 2026-10-19). On
+2026-10-20 the owner let growth take several nodes in one boundary (lazy
+gate unchanged); replayed on the jobs' telemetry, the run would go 62 ->
+126 -> 242 -> 434, about 2.7x (Status 2026-10-20). Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
 verifier): it worked mechanically but did not meet its own gate. The
@@ -71,6 +74,66 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-20
+
+**Owner, 2026-10-20: growth may take several nodes in one boundary; the
+lazy gate stays; the two smaller defects of Status 2026-10-19 are fixed.**
+Implemented on the desktop; all 433 unit tests pass (one test, which
+encoded the one-node rule, adapted: it now expects the three-node step
+126 -> 222 inside the trust region), as does the Couette acceptance test.
+Not yet run on the cluster.
+- **Multi-node steps.** `controller._pool` no longer keeps only the first
+  candidate above the slots held (nor, without candidates, held +
+  node_slots): every whole node's candidate inside the trust region (from
+  n_min / 2 to twice the largest count measured) competes, and the pick is
+  the fastest eligible count as before, priced as a launch onto its own node
+  count and passing the same gain and lazy gates. The grid already offers
+  one count per node band above the slots held, and the pool's acquire
+  already plans several nodes (whole idle nodes by best fit, else spare
+  cores); the manager asks for the pick less the slots held, as before.
+- **Node counts per candidate (fixes the held-node sizing).** The manager
+  passes `new_nodes` as a {count: node count} mapping (`manager.nodes_for`):
+  a count the slots held place runs on the first held nodes it fills, in
+  the hostfile's order and at their own sizes; a count beyond them adds the
+  hosts the pool's plan for the rest would take now. The controller prices
+  both cases from it (`mapped_nodes`), so job 3's 190 -> 286 onto the
+  192-core satellite already held is a 3-node launch, not the 5-node one
+  `held_nodes_for` assumed (27.1 s priced, 10.4 s measured). An integer
+  `new_nodes` (an older manager, the test fakes) keeps its old meaning,
+  extended by a node per further band.
+- **CUSUM scale robust to bursts.** When the CUSUM arms, its scale and the
+  autocorrelation behind its span come from the regime with each window
+  farther than CUSUM_H robust scatters from the median put at the median
+  (`_without_bursts`): the clip at CUSUM_H / 2 already treats such a window
+  as an excursion. At job 3's arming point (seg04, window 140, the burst in
+  the regime) the scale is 0.447 ms instead of 22.8 ms; 122 of the 136
+  retained E0/E3 segments have no window that far out and are unchanged,
+  the other 14 are the node bursts (and four E0 segments with 1-7 such
+  windows).
+- **`cluster/e3_replay.py`**, the replay kept as a tool (owner: keep it if
+  it serves this step). Exact mode replays every consult of a run's
+  manager.log through a given code and compares each decision; with the
+  code each run ran, job 4 decides as it did at all 342 consults (51
+  records) and job 3 at 116 of 120, the other four holds with numbers that
+  differ in the third digit (the consult saw a window more or less). The
+  closed loop, with job 4's own code, reproduces its path, its decisions at
+  the same windows and 1,155.0 s against the 1,156 s measured.
+- **What the new rules would do (closed loop on each job's telemetry; 242
+  and 434 modelled where the job never ran them, from its last a/n + b fit
+  and the accelerator's busy time as a floor; acquisitions the job's own,
+  then their median; grants the slots asked, on whole nodes).** Jobs 2, 3
+  and 4 all go 62 -> 126 -> 242 -> 434, three boundaries, 434 reached at
+  cycle 17,700-24,300: about 978 s (2.66x, against 2.05x as run), 924 s
+  (2.76x, against 2.56x) and 965 s (2.66x, against 2.22x; 957 s without the
+  node burst). Exact replays on the new code show where: each run would
+  have left its path at 126, moving to 242 at window 49 (job 4) and 33 (job
+  3), where the runs went to 190 at windows 52 and 34. From 242 the trust
+  region (484) admits 286, 338 and 434, and the model predicts 434 the
+  fastest (balance point about 790), so the step skips the 374 the owner
+  named for one node per boundary. Not measured: md at 434 on seven nodes
+  (the z split, mixed CPU types), and whether multi-node acquisitions start
+  as promptly as the one-node ones did.
 
 ## Status 2026-10-19
 
@@ -152,7 +215,8 @@ reports now say so). The job waited 4 h 06 min in the queue.
   measured).
 - **What reaching 374 within 50,000 exchanges needs.** Under the present
   rules it depends on the pool: a whole idle node larger than one band, as
-  in job 3. Options for the owner, none implemented: (a) a growth step that
+  in job 3. Options for the owner (on 2026-10-20 the owner chose (a) and
+  kept the lazy gate; Status 2026-10-20): (a) a growth step that
   spans several node bands in one acquisition when the gain gate passes for
   the larger count (the trust region caps a pick at twice the largest
   measured count); (b) a lighter lazy gate for growth beyond the slots
@@ -164,7 +228,7 @@ reports now say so). The job waited 4 h 06 min in the queue.
   near cycle 29,500, for roughly 10 s (model). The satellites' start times
   do not follow their kind: whole and spare-core satellites asked together
   started in the same second each time.
-- **Smaller findings.** `held_nodes_for` sizes held nodes at node_slots
+- **Smaller findings** (the first two fixed 2026-10-20). `held_nodes_for` sizes held nodes at node_slots
   each, so a move onto a large satellite already held is priced as a launch
   onto more nodes than it uses (job 3: 190 -> 286 priced as a 5-node launch,
   27.1 s; it stayed on 3 nodes and took 10.4 s); it overprices, and changed
@@ -2284,6 +2348,7 @@ cores, one GPU):
 
 | Date | Decision | Consequence |
 | --- | --- | --- |
+| 2026-10-20 | Owner: a growth step may take several whole nodes in one boundary, as many as the trust region (2x the largest count measured) admits; the lazy gate stays as it is; held nodes are sized as they are (per-candidate node counts from the manager) and the CUSUM's scale ignores bursts. The replay is kept as `cluster/e3_replay.py`. | `controller._pool`, `mapped_nodes`, `_without_bursts`; `manager.nodes_for`, `growth_boundary`; Status 2026-10-20. |
 | 2026-10-18 | Owner: E3's comparison adds the queue wait of the equivalent static k-node job, option A: probe jobs asking what each static job would measure the wait, and the run time comes from E3's measured cycles. The static baseline stays one launch: its start-up transient is the one auto's first segment shows, and E0's launch effect does not appear in E3. | `cluster/queue_survey.sh`, `cluster/queue_report.py`, `e3_report.py` comparison; Status 2026-10-18. |
 | 2026-10-18 | Owner: E3 should reach 374. The start-up segment (seg00) leaves the between-segment drift pool once its null relaunch measured a step beyond the matched windows' noise (E0's open finding "First segment slower"; E3: -3.0 to -5.4%); its pair with the null relaunch measures that step, not drift. | `controller.py` `_between`, `_startup_step`; Status 2026-10-18. |
 | 2026-10-17 | Owner, after E3's first job: the satellite wait costs only the saving it defers. The P1.1 gain gate charges an acquisition acquisition x LCB / cycle instead of the acquisition itself (the acquisition term of the 2026-09-25 rule); whole idle nodes and spare cores for the same slots are asked for at once, the first to start kept and the whole nodes when both have (the sequence of the 2026-10-14 rule; its preference stands); a limit ends growth only when it holds back every option asked for, or a part of the option kept, and nodes are passed over only after a satellite's whole wait (the 2026-10-16 rules). A review of these changes and of the time floor (8 agents, 21 findings upheld, 3 major) was fixed the same day. | Status 2026-10-17 items 4-5 and its review; `controller.py` gain gate, `elastic.py` `acquire`, `alternative`; `manager.py` `growth_deadline`, `leave_expiring`. |
@@ -2471,7 +2536,8 @@ On 2026-09-25, before Gate B, the out-of-date runs were moved out of `results/` 
 | E3: 62 -> 126 over spare cores of two nodes, 1.34x against 60 static; whole-node satellites pending; z-split imbalance at 60 and 126 | `cluster/results/e3_17472144` | `cluster/job_e3.slurm`, job 17472144, code c25ceb2b, 2026-10-17 | Backed (Status 2026-10-17). |
 | E3, second job: 62 -> 126 -> 190 over spare cores of four Xeon 8358 nodes, 2.05x against 62 static; the old gate held 190 for about 7,400 exchanges and refused 242 | `cluster/results/e3_17525601` | `cluster/job_e3.slurm`, job 17525601, code 8ec587f6, 2026-10-17 | Backed (Status 2026-10-18). |
 | E3, third job: 62 -> 126 -> 190 -> 286 over two whole idle nodes (the spare-core alternative cancelled at each tie), 2.56x against 62 static; 374 held by the drift-aware lower bound | `cluster/results/e3_17600944` | `cluster/job_e3.slurm`, job 17600944, code 171565ec, 2026-10-18 | Backed (Status 2026-10-18). |
-| E3, fourth job: 62 -> 126 -> 190 -> 242 (one whole idle node, then spare cores one band per step), 2.22x against 62 static; 286 infeasible at 242 under the lazy and gain gates (needs about 32,350 exchanges, 31,912 left); an offline replay of the real controller reproduces all 51 decision records (the pre-change controller too: the drift change did not engage); a node-local 30-minute event cost 16.6 s | `cluster/results/e3_17626096` | `cluster/job_e3.slurm`, job 17626096, code 29be61d2, 2026-10-19; the replay and its counterfactual engine are scratch tools outside the repository (`.claude_tmp/replay_tools/`, untracked) | Backed for the measured values; the counterfactual walls are model estimates (Status 2026-10-19). |
+| E3, fourth job: 62 -> 126 -> 190 -> 242 (one whole idle node, then spare cores one band per step), 2.22x against 62 static; 286 infeasible at 242 under the lazy and gain gates (needs about 32,350 exchanges, 31,912 left); an offline replay of the real controller reproduces all 51 decision records (the pre-change controller too: the drift change did not engage); a node-local 30-minute event cost 16.6 s | `cluster/results/e3_17626096` | `cluster/job_e3.slurm`, job 17626096, code 29be61d2, 2026-10-19; the replay and its counterfactual engine, since 2026-10-20 `cluster/e3_replay.py` | Backed for the measured values; the counterfactual walls are model estimates (Status 2026-10-19). |
+| `cluster/e3_replay.py` reproduces the runs: job 4 at all 342 consults with its code (29be61d2), job 3 at 116 of 120 (the other four holds, numbers in the third digit); the closed loop on job 4's code gives its path and 1,155.0 s (1,156 s measured). On the 2026-10-20 code, jobs 2-4 go 62 -> 126 -> 242 -> 434 in about 924-978 s (2.66-2.76x; 242 and 434 modelled where unmeasured) | `cluster/results/e3_17525601`, `e3_17600944`, `e3_17626096` | `cluster/e3_replay.py`, 2026-10-20 | Backed for the replays; the closed-loop walls of the new rules are model estimates (Status 2026-10-20). |
 | E3's single-launch static run shares the start-up transient of auto's first segment (~300 cycles, up to 6% slower) and shows no launch effect on the GPU peer's MUI work (2.56-2.65 ms in both); md drifts 2-3% over 50,000 cycles at 62 | `cluster/results/e3_17525601`, `cluster/results/e3_17600944` (`static/seg00`, `auto/seg00`, `auto/seg01` monitor windows) | jobs 17525601 and 17600944 | Backed (Status 2026-10-18). |
 | Regime map in simulation (Plan, "Where malleability pays") | `review-state-2026-09-25/` (outside the repository) for the pre-Gate-B column; `scratchpad/gateB/sim-r3/` for the Gate B column; `scratchpad/gateB-repair/sim-r3/` for the post-repair values under the table | emulator driving the real controller (the Gate B simulator also drives the real manager methods) | Simulation, not a run; a regression harness, not validation. The two harnesses differ in fidelity (the Gate B one adds the cycle gap, drift, control-file lag and safety boundaries). |
 | Long physical Couette reference (no reallocation) | `results/couette_long` | `run.sh`, 2026-07-31 | Backed; physics only. |
@@ -3067,8 +3133,9 @@ same-count pair, 2.78 at four), since that variance is pooled from few
 pairs early in a run. Trust
 region: inside the slots held, from n_min/2 to 2 x the largest count
 observed (held slots are free, so the review's "n + one node" bound is
-applied only above them, where one whole node per boundary is the limit;
-a 4-node reservation can step 121 -> 242 in one boundary). Verification
+applied only above them, where one whole node per boundary was the limit
+until 2026-10-20; since then the factor alone applies there too; a 4-node
+reservation can step 121 -> 242 in one boundary). Verification
 over matched windows with the relaunch variance measured across
 same-count boundaries: a growth fails when significantly slower (an
 inconclusive slowdown waits for more windows), a release unless no

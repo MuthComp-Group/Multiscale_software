@@ -7,10 +7,12 @@
 #
 #   auto    the user's own line, -np auto with growth on and no developer
 #           option: the controller picks every count, growing into idle nodes
-#           one node at a time while the next node's predicted saving over the
-#           rest of the run repays its transition plus the saving the
-#           satellite's wait defers (P1.1), and stopping where it no longer
-#           does or md stops getting faster.
+#           in whole-node steps, one boundary taking as many nodes as the
+#           trust region admits (2x the largest count measured; owner,
+#           2026-10-20), while the step's predicted saving over the rest of the
+#           run repays its transition plus the saving the satellite's wait
+#           defers (P1.1), and stopping where it no longer does or md stops
+#           getting faster.
 #   static  the count -np auto starts at (the derived start, 62 on a 64-core
 #           node) on the job's node for the whole run (--no-grow, one
 #           segment): the user's line without growth, the one-node baseline

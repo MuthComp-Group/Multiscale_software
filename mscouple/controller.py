@@ -142,10 +142,12 @@ chosen by wall time.
 Decision. Among the allowed counts (grid candidates when the manager
 passes them, not banned, at most the reachable ceiling) within the trust
 region, from n_min / TRUST_FACTOR to TRUST_FACTOR x the largest count
-observed, and above the slots held at most one whole node (the next
-candidate, or held + ``node_slots`` when no candidates are passed), the
-pick is the count with the smallest predicted cycle, ties going to a
-measured count, then to the count nearest the current one. When no
+observed, the pick is the count with the smallest predicted cycle, ties
+going to a measured count, then to the count nearest the current one.
+Above the slots held the candidates step in whole nodes and one boundary
+may take several of them (owner, 2026-10-20; before, one node per
+boundary): a larger step is priced as a launch onto more nodes and must
+pass the same gates. When no
 candidate lies between the current count and a trust bound, the region
 is snapped to the nearest candidate beyond it (a whole-node step can be
 larger than the region), and so it is to the next whole node's candidate
@@ -235,8 +237,9 @@ not gate, or, on an exact tie, when it is a measured count inside the
 slots held (ties go to a measured count; one beyond the slots held, which
 needs new nodes, does not win a tie); otherwise the best count it does not
 gate is taken.
-Inside the slots held the trust region is the factor TRUST_FACTOR alone
-(held slots are free); one whole node per boundary applies above them.
+The trust region is the factor TRUST_FACTOR alone, inside the slots held
+(held slots are free) and above them (since 2026-10-20; one whole node per
+boundary applied above them before).
 The transition cost is, in
 order, "measured" (the largest ``cost_s`` of the manager's ``transition``
 events in ``segments.jsonl`` for the path the boundary takes: the current
@@ -245,10 +248,12 @@ place; the key is recorded as ``cost_key``), a passed
 ``--transition-cost-s`` with its label, "segment-estimate" (the finished
 segment's wall time minus its exchanges times the cycle time, written by
 the Couette harness), or the 1 s "prior". A count beyond the slots held
-reaches new nodes (one per ``node_slots`` beyond them), and so does a
-count onto more of the nodes held than the segment runs on (the first
-1 -> 2 node launch inside a multi-node job; known when ``node_slots`` is
-passed): the events onto that node count when one was measured, else the
+reaches new nodes (the node count the manager gives for it, else one per
+``node_slots`` beyond them), and so does a count onto more of the nodes
+held than the segment runs on (the first 1 -> 2 node launch inside a
+multi-node job; known from the manager's node counts, which size the held
+nodes as they are, or from ``node_slots``, which takes them as whole
+nodes): the events onto that node count when one was measured, else the
 bound the measurement on the same launch path at the nearest node count
 implies for a cost affine in the ranks ("extrapolated", ``_extrapolated``), else the
 declared "bound" (the largest cost measured on any path plus
@@ -579,6 +584,23 @@ def summarize(xs):
             rho = min(max(rho, 0.0), 1.0 - 1.0 / n)
     tau = min((1.0 + rho) / (1.0 - rho), float(n))
     return med, sd, rho, tau
+
+
+def _without_bursts(xs, med, sd):
+    """The window series with each window farther than CUSUM_H robust scatters from the median
+    put at the median.
+
+    Such a window alone would carry an unclipped CUSUM past its decision
+    interval; the clip at CUSUM_H / 2 already takes it as an excursion (a
+    burst on a node, an output dump), so it sets neither the scale nor the
+    autocorrelation the CUSUM standardizes with. Steady telemetry has no
+    window that far out (a normal tail beyond 7 standard deviations is 1e-12)
+    and comes back unchanged, as does a series whose robust scatter is zero.
+    """
+    if sd <= 0.0:
+        return list(xs)
+    bound = CUSUM_H * sd
+    return [x if abs(x - med) <= bound else med for x in xs]
 
 
 def relative_se(xs):
@@ -1160,9 +1182,15 @@ class SegmentTelemetry:
             self._drop_oldest(max(1, n // 4))
             return False, (f"the regime's halves differ ({first:.3f} vs {second:.3f} ms, "
                            f"bound {bound:.3f} ms); dropping its oldest quarter"), need
-        if self.reference is None and n >= ARM_EFFECTIVE * tau:
-            n_eff = n / tau
-            scatter = max(sd, statistics.pstdev(xs)) * math.sqrt(tau) * (1.0 + Z / math.sqrt(2.0 * n_eff))
+        # The CUSUM's scale and its span come from the regime without its bursts (_without_bursts):
+        # a burst on a node (job 3: 8 windows at up to 5x the median) inflated the scale 45-50x
+        # and blinded the CUSUM for the rest of the segment
+        calm = _without_bursts(xs, med, sd)
+        _, _, _, tau_calm = summarize(calm[n // 2:] if n >= 6 else calm)
+        if self.reference is None and n >= ARM_EFFECTIVE * tau_calm:
+            n_eff = n / tau_calm
+            scatter = (max(sd, statistics.pstdev(calm)) * math.sqrt(tau_calm)
+                       * (1.0 + Z / math.sqrt(2.0 * n_eff)))
             self.reference = (med, max(scatter, TIE * abs(med), 1e-12))
             self.cusum, self.run_length = [0.0, 0.0], [0, 0]
         return True, "stationary", need
@@ -2490,14 +2518,19 @@ class Controller:
         candidates: the counts a change may land on (grid.candidates);
         geometry: optional {"box", "ghost_cutoff", "processors_pinned"} of the
         CPU peer (driver status), whose ghost ratio shapes the rollover term;
-        node_slots: optional slots per node, which bounds a growth beyond the
-        slots held to one node when no candidates are passed (the candidates
-        already carry one count per node above the slots held);
+        node_slots: optional slots per node, by which a count beyond the slots
+        held is priced as a launch onto one more node per node_slots (the
+        candidates carry one count per node above the slots held; a boundary
+        may take several, owner 2026-10-20);
         new_nodes, launch_path, acquisition_s: optional, the manager's
         description of a boundary beyond the slots held (the node count and
         launch path it reaches, the wall time acquiring the nodes takes),
         which the transition cost (D7) takes over its own inference from
-        the transition events and node_slots; probe: name a probe of the
+        the transition events and node_slots. new_nodes is the node count
+        of a boundary that adds one node's slots (a further node per
+        node_slots beyond), or a {count: node count} mapping of the counts a
+        boundary may reach, which also places a count inside the slots held
+        on the held nodes at their own sizes; probe: name a probe of the
         release direction in a converged hold (O1) for a manager's safety
         boundary to act on; the Couette harness's command line, which has no
         safety boundaries, passes False.
@@ -2695,7 +2728,7 @@ class Controller:
         balance = self._balance(op, n, cpu_fit)
         if balance is not None:
             record["balance_pick"] = balance
-        pool = self._pool(n, held, reachable, candidates, observed, node_slots)
+        pool = self._pool(n, held, reachable, candidates, observed)
         if failed and failed[0] is not None and failed[0] not in pool:
             pool = sorted(pool + [failed[0]])      # a revert may return to a count off the grid set
         home = self.probe_home
@@ -2709,19 +2742,27 @@ class Controller:
             return finish(n, prefix + "no allowed rank count other than the current one; holding",
                           converged=True)
 
+        def mapped_nodes(m):
+            """The node count the manager gives a segment at m (new_nodes as a {count: nodes}
+            mapping: the held nodes at their own sizes, the pool's plan beyond them), else None."""
+            if isinstance(new_nodes, dict) and new_nodes.get(m) is not None:
+                return int(new_nodes[m])
+            return None
+
         def cost_for(m):
             """(transition s, acquisition s, record detail) of a boundary to m."""
             if m > held:
-                # onto nodes beyond those held: the node count and path the manager says the
-                # boundary reaches, else the current segment's node count plus one node per
-                # node_slots beyond the slots held
-                if new_nodes is not None:
-                    target, path = int(new_nodes), launch_path
-                else:
+                # onto nodes beyond those held, by the path the manager says such a boundary takes:
+                # the node count it gives for m, or the one it gives for one node's slots (an int
+                # new_nodes) plus a node per further node_slots, else the current segment's node
+                # count plus a node per node_slots beyond the slots held
+                bands = -(-(m - held) // node_slots) if node_slots else 1
+                target, path = mapped_nodes(m), (launch_path if new_nodes is not None else None)
+                if target is None and new_nodes is not None and not isinstance(new_nodes, dict):
+                    target = int(new_nodes) + bands - 1
+                if target is None:
                     now = current_transition_key(records, segment_index)
-                    extra_nodes = -(-(m - held) // node_slots) if node_slots else 1
-                    target = now[0] + extra_nodes if now and isinstance(now[0], int) else None
-                    path = None
+                    target = now[0] + bands if now and isinstance(now[0], int) else None
                 c, source, samples, key = transition_cost_from(*cost_args, new_nodes=True, target_nodes=target,
                                                                ranks=m, target_path=path)
                 acq, acq_source = acquisition_cost(records, acquisition_s)
@@ -2746,12 +2787,19 @@ class Controller:
             """(node count, launch path) of a boundary to m <= held that reaches more of the nodes held
             than the segment runs on, else None.
 
-            The nodes held beyond the segment's are whole nodes of node_slots slots (the
-            accelerator's ranks and the manager's slot sit on the first): the segment's
+            The node count the manager gives for m (the held nodes at their own sizes, filled in
+            launch order: a 192-core satellite places 286 on the three nodes 190 runs on). Without
+            it the nodes held beyond the segment's are taken as whole nodes of node_slots slots
+            (the accelerator's ranks and the manager's slot sit on the first): the segment's
             nodes place held - (held nodes - its nodes) x node_slots ranks, held nodes =
             ceil(held / node_slots)."""
             now = current_transition_key(records, segment_index)
-            if m <= n or not node_slots or not now or not isinstance(now[0], int) or now[0] < 1:
+            if m <= n or not now or not isinstance(now[0], int) or now[0] < 1:
+                return None
+            mapped = mapped_nodes(m)
+            if mapped is not None:
+                return (mapped, now[1]) if mapped > now[0] else None
+            if not node_slots:
                 return None
             held_nodes = -(-held // node_slots)
             capacity = max(n, held - max(held_nodes - now[0], 0) * node_slots)
@@ -3102,7 +3150,7 @@ class Controller:
             return m
         return max(1, reachable)
 
-    def _pool(self, n, held, reachable, candidates, observed, node_slots=None):
+    def _pool(self, n, held, reachable, candidates, observed):
         """Counts other than n this consult may choose: allowed, inside the trust region."""
         counts = sorted(observed)
         lo, hi = self._trust(observed)
@@ -3125,14 +3173,10 @@ class Controller:
             # candidate between n and the slots held (60 -> 62 before 126)
             if held < hi and not any(m > held for m in pool):
                 pool += [m for m in base if m > max(hi, held)][:1]
-            # beyond the slots held, one whole node (the next candidate) per boundary
-            above = sorted(m for m in pool if m > held)
-            pool = sorted({m for m in pool if m <= held} | set(above[:1]))
-            return self._thin(pool, n, counts)
+            # beyond the slots held, every whole node's candidate the region admits: one boundary
+            # may take several nodes (owner, 2026-10-20; one node per boundary before)
+            return self._thin(sorted(set(pool)), n, counts)
         top, bottom = min(int(math.floor(hi)), reachable), max(int(math.ceil(lo)), self.min_ranks)
-        if node_slots:
-            # beyond the slots held, at most one whole node per boundary
-            top = min(top, max(held, n) + node_slots)
         if top < bottom:
             return []
         return self._thin([m for m in range(bottom, top + 1) if allowed(m)], n, counts)

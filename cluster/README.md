@@ -18,6 +18,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
 | `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
 | `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then the count `-np auto` starts at (62) on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. |
+| `e3_replay.py` | The controller of an E3 auto run replayed offline: exactly (every recorded consult through a given code, compared with the run's decision) or in a closed loop (the code's own path and wall time on the run's telemetry, counts it never ran modelled). |
 | `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 
@@ -435,10 +436,15 @@ sbatch --export=ALL,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
 ```
 
 The baseline takes about 43 minutes. The auto run starts at the derived 62
-md ranks (31x2x1) and grows one node at a time while the next node's
-predicted saving over the rest of the run repays its transition plus the
-saving the satellite's wait defers (the run goes on while a satellite
-starts, so the wait costs only that saving; since 2026-10-17). Driven by
+md ranks (31x2x1) and grows in whole-node steps while a step's predicted
+saving over the rest of the run repays its transition plus the saving the
+satellite's wait defers (the run goes on while a satellite starts, so the
+wait costs only that saving; since 2026-10-17). Since 2026-10-20 one
+boundary may take several nodes, as many as the trust region (twice the
+largest count measured) admits; the four jobs before took one node per
+boundary. Replayed on the telemetry of E3's second to fourth jobs
+(`e3_replay.py --closed`, below; 242 and 434 modelled), the auto run goes
+62 -> 126 -> 242 -> 434 in about 920-980 s (2.66-2.76x). Driven by
 the real manager with E1's calibration and every satellite starting
 promptly, the run of 2026-10-16's emulation (the older gate, which charged
 the whole wait) reached 374 md ranks in about 16 minutes with quiet
@@ -480,6 +486,24 @@ through its data transfer nodes), and the pre-flight output with it:
 ```bash
 rsync -a --exclude '*.lammpstrj' <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_<J> cluster/results/   # desktop
 rsync -a '<user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_preflight_*.txt' cluster/results/            # desktop
+```
+
+On the copy, `e3_replay.py` replays the auto run's controller. Exactly
+(the default), every consult the manager logged goes through a given code
+with the telemetry the run's controller had then; with the code the run
+ran, every decision matches (E3's third and fourth jobs: 116 of 120
+consults identical and four holds with other numbers, and 342 of 342), and
+with later code the first difference shows where it leaves the run's path.
+In a closed loop (`--closed`) the code decides on the run's telemetry, a
+count the run never measured modelled from the controller's last fit,
+and the path and wall time are printed against the static run (with the
+fourth job's own code it gives 1,155 s against the 1,156 s measured):
+
+```bash
+python3 cluster/e3_replay.py cluster/results/e3_<J>                 # the current code against the run's decisions
+python3 cluster/e3_replay.py cluster/results/e3_<J> --closed        # the current code's own path, modelled where unmeasured
+git worktree add ../mscouple_<commit> <commit>                      # the code the run ran (code_md5.txt, env.txt git line)
+python3 cluster/e3_replay.py cluster/results/e3_<J> --code ../mscouple_<commit>
 ```
 
 The other half of the comparison is the queue (owner, 2026-10-18, option

@@ -5,10 +5,11 @@
 # into idle nodes while it pays; then the count -np auto starts at (62) on
 # this node for the whole run as the one-node baseline. Results in
 # cluster/results/e3_<job id>/, report.txt there. The baseline takes about
-# 43 min. The auto run starts at the derived 62 md ranks; emulated with
-# E1's calibration and prompt satellites (2026-10-16) it reached 374 in
-# about 16 min, or stopped at 242 when md drifted early as in E1; the first
-# job (17472144), whose whole idle nodes never started, grew to 126. The
+# 43 min. The auto run starts at the derived 62 md ranks and may take
+# several nodes in one boundary (since 2026-10-20); replayed on the
+# telemetry of E3's second to fourth jobs (cluster/e3_replay.py --closed,
+# 242 and 434 modelled) it goes 62 -> 126 -> 242 -> 434 in about 920-980 s.
+# The four jobs before ran one node per boundary: 126, 190, 286, 242. The
 # satellites are extra jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node
