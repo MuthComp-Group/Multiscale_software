@@ -25,7 +25,15 @@
 # run's controller model gives the count (md(n) = a/n + b fitted to the
 # counts it measured, the GPU's time per exchange as a floor). Slurm starts a
 # heterogeneous job only in a backfill cycle, all its parts at once; the
-# scheduler's settings (scontrol show config) are kept in scheduler.txt. The
+# scheduler's settings (scontrol show config) are kept in scheduler.txt.
+# Palmetto's submit filter moves the CPU part to the interact partition
+# whatever it asks for ("1: Setting partition to interact": a later part
+# carries no script, so it passes for an interactive job; survey of
+# 2026-10-21); the GPU part stays in work1, and queue_report.py shows the
+# pair's partitions as work1+interact. interact is the same nodes in the
+# same priority tier with a 12-hour limit, and its partition factor is
+# worth at most 1,000 priority points against fair share's 300,000, so the
+# CPU part waits about as it would in work1 (2026-10-22). The
 # probes compete with one another for the A100 nodes, as two jobs of one
 # user would. Slurm removes a probe still pending QUEUE_HOURS (default 24)
 # after its submission (--deadline, which Slurm applies as soon as the job

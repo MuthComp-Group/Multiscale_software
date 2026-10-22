@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-21. Supersedes the
+Status: plan and implementation status, 2026-10-22. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -53,6 +53,11 @@ as intended on both jobs (Status 2026-10-21). E3's seventh job
 (2026-10-21), the first run of that rule, met no slow node, grew 62 -> 126
 -> 242 over spare cores of five nodes and finished 2.60x faster, the
 fastest E3 run; 434 stayed at the edge of the gate (Status 2026-10-21).
+The first measurement of the static jobs' queue wait (2026-10-21, after
+job 7) found the four-node static job waiting 2.5 min longer than the
+one-node job, so it tied auto in time to solution (1:01:42 against
+1:01:52, its run predicted), while auto finished 1.44x sooner than the
+one-node static job (Status 2026-10-22).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -85,6 +90,81 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-22
+
+**The static jobs' queue wait, first measured: in one sample the static
+four-node job tied auto in time to solution (1:01:42 against 1:01:52), and
+auto beat the one-node static job 1.44x (1:01:52 against 1:28:59).** The
+survey ran on the login node at 17:03 on 2026-10-21, after E3's seventh job
+and with no E3 job queued (`queue_survey.sh` on `cluster/results/e3_17836576`,
+the heterogeneous form of 628dc89f; `cluster/results/queue_20261021_170341/`;
+the report read sacct at 00:32 on 2026-10-22). Its two probes asked what the
+static jobs would and exited as soon as they started:
+
+| Probe | md ranks | Limit | Wait | Nodes (partition) |
+|---|---|---|---|---|
+| 17856456, one node | 62 | 57 min | 0:44:53 | node0377 (work1) |
+| 17857113, four nodes, heterogeneous | 254 | 25 min | 0:47:19 | node0377 + node[0461,0463,0467] (work1+interact) |
+
+The one-node probe stands for the auto job (whose limit must hold the run
+should it never grow) and the one-node static job alike. Time to solution,
+wait plus run, of E3's 50,000 exchanges, with job 7's measured runs and the
+four-node run predicted from job 7's fit (md(n) = 3175/n + 4.51 ms, 17.0 ms
+at 254 ranks, plus the 13 s outside the static run's steady cycles):
+
+| Run | Wait | Run | Time to solution | Allocated CPU-hours |
+|---|---|---|---|---|
+| auto, 62 -> 126 -> 242 (measured) | 0:44:53 | 1,019 s | 1:01:52 | 61.5 |
+| static, one node, 62 (measured) | 0:44:53 | 2,646 s | 1:28:59 | 47.0 |
+| static, four nodes, 254 (predicted) | 0:47:19 | 863 s | 1:01:42 | 61.4 |
+
+- **The queue charged the four-node job 2 min 26 s more than the one-node
+  job**, less than one backfill interval (`bf_interval=180` in
+  `scheduler.txt`; Slurm starts a heterogeneous job only in a backfill
+  cycle). Both probes started on the same A100 node, node0377: the one-node
+  probe at about 17:50:34, the four-node probe at about 17:54:00, 3 min 26 s
+  later, after the first had exited. The start order indicates that the A100
+  node bound both waits and the 3 x 64 cores of the CPU part did not;
+  without the one-node probe competing for that node the four-node job
+  might have started sooner. Palmetto's submit filter put the CPU part in
+  `interact`: the same nodes and priority tier, its partition factor worth
+  at most 1,000 priority points against fair share's 300,000, so it waited
+  about as it would in `work1` (cluster/README.md).
+- **The static job finishes 10 s sooner: a tie.** The 10 s equal the fit's
+  miss at the neighbouring count (17.63 ms predicted at 242 where job 7
+  measured 17.45, 0.18 ms or 9 s over the run). The cost is equal too: 4 x
+  64 cores for 863 s is 61.4 CPU-hours against auto's 61.5. In this sample
+  growth won no time over the static job at the count it reached, which a
+  user would have had to name in advance; it won 27 min over the one-node
+  job a user submits without that knowledge.
+- **What one sample does not settle.**
+  - The time of day. Job 7 waited 1 h 55 min for the same node type
+    earlier the same day (its 2 h 45 min limit holds two runs), and jobs 1-4
+    waited 3 h 54 min to 8 h 40 min. At job 7's start the satellite pool held
+    no whole idle node and no node with 64 spare cores (largest 59); the pool
+    leaves out nodes with a free GPU and nodes off either of the base job's
+    fabrics, which a static job may use, so whether a static four-node job
+    could have started then is not known.
+  - Larger static jobs. Only four nodes were probed. The fit makes larger
+    static jobs faster still (446 md ranks on seven nodes about 11.6 ms; the
+    GPU's 10.26 ms near nine nodes), so if their waits also stay near the
+    one-node wait the best static job beats auto by several minutes; those
+    run times extrapolate the fit 1.8-2.4x beyond its largest count, the step
+    the controller itself declined at 434 (Status 2026-10-21).
+  - The static run time. No static run beyond one node has been measured;
+    863 s is the fit's prediction at a count the runs never used. A measured
+    static four-node run would close the comparison the manuscript names as
+    missing (its Discussion). It must be a heterogeneous job, and
+    `mscouple/allocation.py` reads only the plain Slurm variables, not a
+    heterogeneous job's `_HET_GROUP_` ones, so it needs that support or a
+    launch outside `mscouple`.
+- **The manuscript (not yet changed)** says no queue measurement exists for
+  the static reservation; one now does, and it shows no queue-inclusive
+  advantage over the static job at the count reached. What the evidence
+  supports: auto reached the static four-node job's time to solution at the
+  same allocated CPU-hours without being told the count, and finished 1.44x
+  sooner than the one-node static job queue-inclusive, in one queue sample.
 
 ## Status 2026-10-21
 
@@ -3107,7 +3187,7 @@ These replace the former Step 5 table.
 | E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): on one 64-core A100 node with its scripts as written (10,000 exchanges): a fixed schedule 60 -> 32 -> 60 without growth, then 60 -> 126 -> 60 growing through satellites (whole idle nodes first, then spare cores, owner 2026-10-14; the static 2-node reservation dropped), `cluster/job_e1.slurm`; later, 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
-| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again. Seventh run 2026-10-21, job 17836576 (dcb513fc, the comm-excess rule): 62 -> 126 -> 242 over spare cores of five nodes, 2.60x, the rule silent on clean nodes, 434 at the edge of the gate (Status 2026-10-21).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes, not yet run), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again. Seventh run 2026-10-21, job 17836576 (dcb513fc, the comm-excess rule): 62 -> 126 -> 242 over spare cores of five nodes, 2.60x, the rule silent on clean nodes, 434 at the edge of the gate (Status 2026-10-21).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes; first measured 2026-10-21: the four-node static job waited 2.5 min longer than the one-node job and tied auto in time to solution, Status 2026-10-22), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
 | E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
 | E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
 | E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |

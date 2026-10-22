@@ -549,7 +549,23 @@ empty for none). Each probe asks for the time the static run at k x 64 - 2
 md ranks needs (the auto run's fitted model) plus 10 minutes. Slurm starts
 a heterogeneous job only in a backfill cycle, all its parts at once, so
 its wait may run longer than a single job's would; `scheduler.txt` keeps
-the scheduler's settings. On the login node, after the E3 job and with no
+the scheduler's settings. Palmetto's submit filter puts the CPU part in
+the `interact` partition whatever partition it asks for (sbatch's
+`1: Verifying interactive job limits`, `1: Setting partition to
+interact`: a later part of a heterogeneous job carries no script, so the
+filter takes it for an interactive job); the GPU part stays in `work1`,
+the job starts only when both parts can, and the report shows the pair
+as `work1+interact`. That changes little: `interact` is the same 1,090
+nodes in the same priority tier (`scontrol show partition`, 2026-10-22),
+its partition factor 1000 against `work1`'s 1 is worth at most 1,000
+priority points under a partition weight of 1,000, against 300,000 for
+fair share and 100,000 for job size (`scheduler.txt`), and its 12-hour
+limit holds any probe; so the CPU part waits about as it would in
+`work1`. The first survey that submitted probes
+(2026-10-21, after E3's seventh job: one node, and four as the
+heterogeneous job) ran this way. Both its probes started on the same A100
+node, after 44 min 53 s and 47 min 19 s, so the static four-node job tied
+auto in time to solution (REALLOCATION.md, Status 2026-10-22). On the login node, after the E3 job and with no
 E3 job or satellite queued (the probes would compete with them, and the
 script refuses):
 
