@@ -366,8 +366,12 @@ def main(argv):
                           f"{sr.fmt(r.get('t_measured_ms'))} ms measured against {sr.fmt(r.get('t_predicted_ms'))} ms "
                           f"predicted; the rest of the cycle {sr.fmt(r.get('rest_before_ms'))} -> "
                           f"{sr.fmt(r.get('rest_after_ms'))} ms (comm {sr.fmt(r.get('comm_before_ms'))} -> "
-                          f"{sr.fmt(r.get('comm_after_ms'))} ms); blamed {', '.join(r.get('hosts') or [])} "
-                          f"(satellite {', '.join(r.get('satellites') or [])})")
+                          f"{sr.fmt(r.get('comm_after_ms'))} ms); blamed "
+                          f"{', '.join(r.get('blamed_hosts') or r.get('hosts') or [])}"
+                          + (f" and {len(r['classes'])} node class(es), passing over "
+                             f"{', '.join(r.get('class_nodes') or []) or 'no other node'}" if r.get("classes") else "")
+                          + (f"; spared {', '.join(r['spared_hosts'])}" if r.get("spared_hosts") else "")
+                          + f" (satellite {', '.join(r.get('satellites') or [])})")
                     continue
                 if r.get("event") == "replaced":
                     print(f"  replaced: seg{r.get('segment', 0):02d} boundary released satellite "

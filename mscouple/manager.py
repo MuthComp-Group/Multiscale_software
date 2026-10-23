@@ -149,8 +149,10 @@ such failure that names a host keeps the satellites held and only stops
 adding more (retry_segment). A growth that stood but missed its predicted
 cycle with most of the miss outside the pair compute (the controller's
 comm excess, action "replace") has the satellites its boundary added
-blamed: their hosts are marked in the pool, their slots acquired anew
-while the run goes on, and at the boundary the count is relaunched on the
+blamed: a host whose node class the segment before did not run is marked
+in the pool with its class (no node of that kind is offered again), else
+the hosts alone; the blamed satellites' slots are acquired anew while the
+run goes on, and at the boundary the count is relaunched on the
 replacement with the blamed satellites cancelled (replacement_ready,
 finish_replacement); when the boundary added none, or no slots come, the
 measurement stands. A segment whose
@@ -1236,7 +1238,8 @@ class Manager:
         self.forced_launch = False            # the count launched was lowered by a satellite's end, not chosen
         self.launched_on = set()              # the satellites the running segment was launched over
         self.previous_launched_on = set()     # those of the segment before it (the boundary's additions)
-        self.blamed = {}                      # satellite -> hosts a comm excess blamed (replacement_ready)
+        self.blamed = {}                      # satellite -> hosts, of satellites a comm excess blamed (replacement_ready)
+        self.blamed_hosts = []                # the hosts it blamed (a spared host leaves with its satellite)
         self.replacing = False                # the stop placed relaunches the count on replacement hosts
         self.signal_name = None               # SIGTERM or SIGUSR1, once received
         self.failure_state = None             # "invalid" for a failure a continuation would repeat
@@ -2174,17 +2177,27 @@ class Manager:
         segment no slower than the count left but far off its prediction,
         with most of the miss outside the pair compute, and asks for the
         same count on other hosts (action "replace") while that repays the
-        transition. The hosts blamed are those of the satellites this
+        transition. The suspects are the hosts of the satellites this
         boundary added (the hosts held before were measured in the segment
-        before); each is marked in the pool at once (never offered again)
-        and its satellite released at the boundary (finish_replacement:
-        Pool.blacklist). Their slots are acquired anew first, as a growth's
-        are (whole idle nodes by best fit, else spare cores; the excluded
-        hosts are not offered), and the run goes on meanwhile. When the
-        boundary added no satellite, or the pool grants fewer slots than the
-        blamed hosts held, the measurement stands (Controller.replacement_refused)
-        and the hosts stay, marked. Recorded as a comm_excess event and a
-        grow event (replacement True) of segments.jsonl.
+        before). Of those, a host whose class (Pool.host_class: core layout
+        and features) no host of the segment before carries is blamed with
+        its class: no node of the class is offered again (Pool.mark_class),
+        since a replacement of the same kind shows the same excess (E3's
+        eighth job: node0612 for node0611, two EPYC 7543 nodes of one
+        purchase). A suspect whose class ran in the segment before is spared
+        (the excess came with the new class) unless no suspect brings a new
+        class, when every suspect is blamed as a host. Blamed hosts are
+        marked in the pool at once (never offered again), and every
+        satellite holding one is released at the boundary
+        (finish_replacement: Pool.blacklist), a spared host with it, unmarked.
+        Their slots are acquired anew first, as a growth's are (whole idle
+        nodes by best fit, else spare cores; the excluded hosts and classes
+        are not offered), and the run goes on meanwhile. When the boundary
+        added no satellite, or the pool grants fewer slots than the blamed
+        satellites held, the measurement stands
+        (Controller.replacement_refused) and the marks stay. Recorded as a
+        comm_excess event and a grow event (replacement True) of
+        segments.jsonl.
         """
         n = self.ranks[self.cpu]
         excess = (result.get("record") or {}).get("comm_excess") or {}
@@ -2199,19 +2212,50 @@ class Manager:
                 refuse(str(self.seg_dir(segment)))
             return False
         if not self.blamed:
-            self.blamed = {s["job"]: list(s["hosts"]) for s in added}
+            host_class = getattr(self.pool, "host_class", None)
+            mark_class = getattr(self.pool, "mark_class", None)
+            classes = ({h: host_class(h) for h in hosts} if callable(host_class) and callable(mark_class)
+                       else {})
+            before = [h for h, _ in getattr(self.pool, "base", [])] + \
+                [h for s in getattr(self.pool, "satellites", []) if s["job"] in self.previous_launched_on
+                 for h, _ in s["hosts"]]
+            measured = {host_class(h) for h in before} - {None} if classes else set()
+            new = [h for h in hosts if classes.get(h) and classes[h] not in measured]
+            self.blamed_hosts = new or list(hosts)
+            spared = [h for h in hosts if h not in self.blamed_hosts]
+            self.blamed = {s["job"]: list(s["hosts"]) for s in added
+                           if any(h in self.blamed_hosts for h, _ in s["hosts"])}
             mark = getattr(self.pool, "mark", None)
-            for host in hosts:
+            for host in self.blamed_hosts:
                 if callable(mark):
                     mark(host)
+            blamed_classes, siblings = [], []
+            for host in new:
+                if classes[host] not in blamed_classes:
+                    blamed_classes.append(classes[host])
+                    siblings += mark_class(classes[host])
+            released = [h for hs in self.blamed.values() for h, _ in hs]
             self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
-                        satellites=list(self.blamed), hosts=hosts,
+                        satellites=list(self.blamed), hosts=released, blamed_hosts=self.blamed_hosts,
+                        spared_hosts=spared, classes=blamed_classes, class_nodes=siblings,
                         **{k: excess.get(k) for k in ("t_predicted_ms", "t_measured_ms", "miss_ms", "se_miss_ms",
                                                       "rest_before_ms", "rest_after_ms", "rise_ms", "se_rise_ms",
                                                       "comm_before_ms", "comm_after_ms", "windows")})
-            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; blamed: {', '.join(hosts)} (satellite "
-                     f"{', '.join(self.blamed)}), the hosts this boundary added; they are not offered again, and "
-                     f"their satellite is released at the boundary once their slots are acquired elsewhere")
+            if blamed_classes:
+                what = "; ".join(self.pool.class_text(c, [host_class(h) for h in before]) for c in blamed_classes)
+                blame = (f"blamed: {', '.join(self.blamed_hosts)} and the class the segment before did not run "
+                         f"({what}), whose nodes are not offered again"
+                         + (f" ({', '.join(siblings)} among them)" if siblings else "")
+                         + (f"; spared: {', '.join(spared)} (its class ran in the segment before)" if spared else ""))
+            else:
+                blame = (f"blamed: {', '.join(self.blamed_hosts)}, the hosts this boundary added (their classes ran "
+                         f"in the segment before), which are not offered again")
+            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; {blame}; satellite "
+                     f"{', '.join(self.blamed)} ({', '.join(released)}) is released at the boundary once its slots "
+                     f"are acquired elsewhere")
+            hosts = released
+        else:
+            hosts = [h for hs in self.blamed.values() for h, _ in hs]
         slots = sum(size for hs in self.blamed.values() for _, size in hs)
         due = self.growth_deadline()
         if due is not None and time.time() >= due:
@@ -2243,8 +2287,8 @@ class Manager:
     def finish_replacement(self, segment):
         """At the boundary a replace decision placed: release the blamed satellites and tell the controller."""
         hosts = [h for hs in self.blamed.values() for h, _ in hs]
-        for host in hosts:
-            self.pool.blacklist(host)     # cancels the satellite with every host it held
+        for host in self.blamed_hosts or hosts:
+            self.pool.blacklist(host)     # cancels the satellite with every host it held, a spared one unmarked
         self.record(event="replaced", segment=segment, satellites=list(self.blamed), hosts=hosts,
                     ranks=self.ranks[self.cpu])
         replace = getattr(self.controller(), "replace_hosts", None)
@@ -2254,7 +2298,7 @@ class Manager:
                  f"boundary for the comm excess it showed; the next segment runs {self.ranks[self.cpu]} "
                  f"{self.cpu} ranks on the replacement slots, and the controller sets this segment's "
                  f"measurement aside")
-        self.blamed, self.replacing = {}, False
+        self.blamed, self.blamed_hosts, self.replacing = {}, [], False
 
     def satellite_need_s(self, horizon):
         """Seconds of a satellite the run in progress can use at most, else None (no cycle time yet).
@@ -3379,7 +3423,7 @@ class Manager:
                 self.carry_verification(segment)
             launch_opts, env = (self.pool.launch(self.run_dir, segment, reserve=self.ceiling_reserve)
                                 if self.pool else ([], None))
-            self.previous_launched_on, self.blamed, self.replacing = self.launched_on, {}, False
+            self.previous_launched_on, self.blamed, self.blamed_hosts, self.replacing = self.launched_on, {}, [], False
             self.launched_on = {sat["job"] for sat in self.pool.satellites} if launch_opts and self.pool else set()
             launch_path = self.launch_path(launch_opts)
             launch_key = self.launch_key(launch_opts)

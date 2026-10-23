@@ -491,7 +491,18 @@ offered: the rule evaluated both steps and blamed nothing, the run grew
 three nodes in one acquisition) and finished 2.60x faster, the fastest E3
 run, and held at 242 with 434 at the edge of the gate: a three-count fit
 extrapolated 1.8x carries about 2 ms of error there against a 5 ms
-predicted saving (REALLOCATION.md, Status 2026-10-21).
+predicted saving (REALLOCATION.md, Status 2026-10-21). The eighth job
+(17936183) ran the replacement twice: a slow EPYC 7713P node at 126 ranks
+was replaced by a clean node (37.9 -> 29.0 ms), and node0611 at 242 by
+node0612, an EPYC 7543 of the same procurement, where the excess recurred,
+so the blame was read as refuted and the run held at 242 (1.68x). Since
+then (owner, 2026-10-22) an added host whose node class (core layout and
+node features, as `scontrol show node` reports them) the segment before
+did not run is blamed with its class: no node of that class is offered
+again, and an added host whose class ran before is spared (released only
+with a blamed host's satellite). The report's `comm excess:` line names
+the blamed hosts, the classes and the nodes they pass over, and the spared
+hosts (REALLOCATION.md, Status 2026-10-22).
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

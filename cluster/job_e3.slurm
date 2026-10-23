@@ -15,8 +15,10 @@
 # misses its prediction, mostly outside the Pair timer) is blacklisted and
 # the count relaunched on other hosts; the seventh (2026-10-21, spare cores
 # of five nodes, no slow node) went 62 -> 126 -> 242 at 2.60x (REALLOCATION.md,
-# Status 2026-10-21). The satellites are extra jobs the run submits and
-# cancels itself. Needs the
+# Status 2026-10-21); the eighth (2026-10-22) replaced hosts twice, the second
+# time onto a node of the same kind, at 1.68x, and since then the blame falls
+# on the node class (Status 2026-10-22). The satellites are extra jobs the
+# run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node
 # checks the site first (optional; its sbatch --test-only lines show whether

@@ -122,7 +122,12 @@ the host the failure names (blacklist: its satellite is cancelled with every
 host it held, and the host is never offered again), or on the base job's
 nodes alone when no host is named. A segment the manager terminated as hung
 is retried on the base job's nodes without blaming a host, since mpirun then
-names the nodes of the ranks the manager's own signal ended.
+names the nodes of the ranks the manager's own signal ended. A comm excess
+(the manager's replacement_ready) blames the class (node_class: core layout
+and features) of an added host whose class the segment before did not run,
+and no node of that class is offered again (mark_class): E3's eighth job
+replaced node0611 by node0612, a node of the same purchase and CPU model,
+which showed the same excess.
 
 When the manager keeps a core of the first node for itself (a single-node
 base job whose cores all carry slots), the hostfile lists the first node
@@ -320,6 +325,23 @@ def node_offer(fields, partition, cpus_per_task, fabric=None):
                 free_mb=free_mb if _int(fields.get("RealMemory")) > 0 else None)
 
 
+def node_class(fields):
+    """A node's hardware class: its core layout and the features it carries ('2x32x1:a,b,c').
+
+    Nodes of one purchase share a class: Palmetto 2 tags each node with its
+    purchase phase, CPU model, interconnects and instruction sets as
+    features, and node0611 and node0612, two EPYC 7543 nodes of one phase,
+    carry the same set. A fault of a node's kind (both slowed E3's
+    communication by 4-5 ms per cycle, Status 2026-10-22) recurs on its
+    siblings, so a comm excess blames the class. A site without features
+    gives classes by core layout alone.
+    """
+    features = sorted(f for f in fields.get("ActiveFeatures", "").split(",") if f and f != "(null)")
+    layout = (f"{_int(fields.get('Sockets'))}x{_int(fields.get('CoresPerSocket'))}"
+              f"x{max(1, _int(fields.get('ThreadsPerCore'), 1))}")
+    return layout + ":" + ",".join(features)
+
+
 def base_mem_per_cpu(env):
     """The base job's memory per CPU in MB (SLURM_MEM_PER_CPU, else SLURM_MEM_PER_NODE over its CPUs); None."""
     per_cpu = _int(env.get("SLURM_MEM_PER_CPU"))
@@ -382,6 +404,8 @@ class SlurmPool:
         self.satellites = []      # dict(job, kind, hosts=[(host, slots)])
         self.blacklisted = set()  # hosts a failed segment named; never offered again
         self.passed_over = set()  # nodes a satellite did not start on within its wait; never offered again
+        self.classes = {}         # node -> node_class, of every node a scan read (the base job's too)
+        self.blamed_classes = set()   # classes a comm excess blamed (mark_class); none of their nodes is offered
         self.ssh_checked = False
         self._scan = (None, ([], []))
         self.backoff_until = 0.0
@@ -410,7 +434,8 @@ class SlurmPool:
 
         One `scontrol -o show node`, repeated at most every IDLE_CACHE_S; the
         hosts the pool holds or never offers are filtered out on every read,
-        so an acquisition or a blacklisting needs no new scan. An offer is
+        so an acquisition or a blacklisting needs no new scan; so are the
+        nodes of a class a comm excess blamed (mark_class). An offer is
         capped by the node's free memory at the base job's memory per CPU (a
         slot holds every thread of its core).
         """
@@ -419,6 +444,7 @@ class SlurmPool:
         stamp, offers = self._scan
         if stamp is None or self.clock() - stamp >= IDLE_CACHE_S:
             nodes = parse_nodes(self.runner(["scontrol", "-o", "show", "node"]))
+            self.classes.update((n["NodeName"], node_class(n)) for n in nodes)
             if self.fabrics and self.fabric is None:
                 base = {h for h, _ in self.base}
                 carried = [set(n.get("ActiveFeatures", "").split(",")) for n in nodes if n["NodeName"] in base]
@@ -443,7 +469,11 @@ class SlurmPool:
             stamp = self.clock()
             self._scan = (stamp, offers)
         mine = self.mine()
-        return [o for o in offers[0] if o["name"] not in mine], [o for o in offers[1] if o["name"] not in mine]
+
+        def offered(o):
+            return o["name"] not in mine and self.classes.get(o["name"]) not in self.blamed_classes
+
+        return [o for o in offers[0] if offered(o)], [o for o in offers[1] if offered(o)]
 
     def idle_nodes(self):
         """[(node, slots)] of whole idle nodes without GPUs in the job's partition (scan)."""
@@ -1067,6 +1097,28 @@ class SlurmPool:
         """Never offer a host again, while its satellite keeps running (a comm excess blamed it; the
         manager releases the satellite at the boundary that replaces it, blacklist)."""
         self.blacklisted.add(host)
+
+    def host_class(self, host):
+        """The node_class of a host a scan read, else None."""
+        return self.classes.get(host)
+
+    def mark_class(self, cls):
+        """Never offer a node of this class again (a comm excess blamed it); returns the other nodes of
+        the class the scans read, which are passed over from now on."""
+        self.blamed_classes.add(cls)
+        return sorted(h for h, c in self.classes.items() if c == cls and h not in self.mine())
+
+    def class_text(self, cls, against=()):
+        """A class for the log: its core layout and the features that the classes `against` do not all
+        carry (all its features without them)."""
+        layout, _, features = cls.partition(":")
+        sockets, cores, _ = (layout.split("x") + ["", "", ""])[:3]
+        own = [f for f in features.split(",") if f]
+        common = [set(c.partition(":")[2].split(",")) for c in against if c]
+        if common:
+            shared = set.intersection(*common)
+            own = [f for f in own if f not in shared] or own
+        return f"{sockets}x{cores} cores" + (f"; {', '.join(own)}" if own else "")
 
     def blacklist(self, host):
         """Stop using a host a failed segment named or a comm excess blamed; returns the slots given up.

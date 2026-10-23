@@ -116,7 +116,9 @@ class Run:
                 ceiling, held, self.node_slots = int(m.group(1)), int(m.group(2)), int(m.group(3))
                 continue
             m = CONSULT.match(line)
-            if m:
+            if m and "; blamed: " not in m.group(3):
+                # a comm excess's blame is logged at its consult's window before the replacement's
+                # acquisition, and the consult's line (its stop) after it
                 text = m.group(3)
                 self.plan.append(dict(seg=seg, window=int(m.group(1)), cycle=int(m.group(2)), text=text,
                                       ceiling=ceiling, held=held, null=null))
@@ -163,6 +165,8 @@ class Run:
         """{consult index: decision record}: a record covers its `consults` consults, the last its own."""
         index, out = -1, {}
         for r in self.decisions:
+            if r.get("action") == "replaced":
+                continue        # written at the boundary that replaced blamed hosts (replace_hosts), no consult
             index += int(r.get("consults") or 1)
             out[index] = r
         return out
@@ -194,8 +198,13 @@ def exact(run, C, policy):
                         acc.write(json.dumps(b) + "\n")
                 written[seg] = count
 
+        replaced = {r["segment"] for r in run.events if r.get("event") == "replaced"}
         for i, c in enumerate(run.plan):
             seg = c["seg"]
+            if seg - 1 in replaced:
+                # the boundary after seg - 1 relaunched the count on replacement hosts (finish_replacement)
+                replaced.discard(seg - 1)
+                ctl.replace_hosts(out / f"seg{seg - 1:02d}")
             if seg > 0:
                 reveal(seg - 1, 1 << 30)
                 upto = max((k for k, r in enumerate(run.events)
