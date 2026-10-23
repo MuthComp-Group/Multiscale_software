@@ -147,8 +147,9 @@ window, so a node class where every launch fails at start-up is not
 tried node after node; once a launch over satellites has worked, a second
 such failure that names a host keeps the satellites held and only stops
 adding more (retry_segment). A growth that stood but missed its predicted
-cycle with most of the miss outside the pair compute (the controller's
-comm excess, action "replace") has the satellites its boundary added
+cycle while the rest of the cycle outside the pair compute rose by a
+material share of it (the controller's comm excess, action "replace") has
+the satellites its boundary added
 blamed: a host whose node class the segment before did not run is marked
 in the pool with its class (no node of that kind is offered again), else
 the hosts alone; the blamed satellites' slots are acquired anew while the
@@ -2175,7 +2176,8 @@ class Manager:
 
         The controller (Controller._comm_excess) found the growth into this
         segment no slower than the count left but far off its prediction,
-        with most of the miss outside the pair compute, and asks for the
+        with the rest of the cycle outside the pair compute risen by a
+        material share of it (COMM_EXCESS_SHARE), and asks for the
         same count on other hosts (action "replace") while that repays the
         transition. The suspects are the hosts of the satellites this
         boundary added (the hosts held before were measured in the segment

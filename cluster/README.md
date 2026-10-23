@@ -475,8 +475,10 @@ every segment it was in by 3-5 ms of communication per cycle (126 ranks:
 36 ms with it, 29 ms without; 242: 25 ms against 17 ms in job 4), with the
 per-rank Pair time unchanged, and the controller read the miss as
 rollover and held. Since 2026-10-21 the verification of a growth
-attributes such a miss: when the cycle misses its predicted value and at
-least half of the miss lies outside the Pair timer, the satellites the
+attributes such a miss: when the cycle misses its predicted value and the
+rest of the cycle outside the Pair timer rises by at least 7% of the cycle
+(since 2026-10-23; until then by at least half of the miss, which a host
+with slower cores holding half the ranks reaches only by chance), the satellites the
 boundary added are blamed, marked in the pool (never offered again),
 their slots acquired elsewhere while the run goes on, and at the boundary
 the same count is relaunched on the replacement with the blamed satellites
@@ -502,7 +504,12 @@ did not run is blamed with its class: no node of that class is offered
 again, and an added host whose class ran before is spared (released only
 with a blamed host's satellite). The report's `comm excess:` line names
 the blamed hosts, the classes and the nodes they pass over, and the spared
-hosts (REALLOCATION.md, Status 2026-10-22).
+hosts (REALLOCATION.md, Status 2026-10-22). The ninth job (17964555)
+met the EPYC 7713P node again at its first step; the check of the time
+(half of the miss) passed it at 47%, the node stayed to the end, and the
+run finished 1.87x faster; since then the rise must be at least 7% of the
+new cycle, which the clean steps of jobs 1-9 never exceeded 3.3% of and
+the slow ones never fell below 13.9% of (Status 2026-10-23).
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each
@@ -576,7 +583,12 @@ limit holds any probe; so the CPU part waits about as it would in
 (2026-10-21, after E3's seventh job: one node, and four as the
 heterogeneous job) ran this way. Both its probes started on the same A100
 node, after 44 min 53 s and 47 min 19 s, so the static four-node job tied
-auto in time to solution (REALLOCATION.md, Status 2026-10-22). On the login node, after the E3 job and with no
+auto in time to solution (REALLOCATION.md, Status 2026-10-22). The second
+(2026-10-22, after the eighth job) waited 4 h 21 min and 4 h 24 min, both
+probes again on one A100 node, and the four-node job finished 8 min ahead
+of that job's auto run, which had met slow hosts. Copy the survey
+directory itself (no trailing slash on the source), else its files land
+in `cluster/results/`. On the login node, after the E3 job and with no
 E3 job or satellite queued (the probes would compete with them, and the
 script refuses):
 

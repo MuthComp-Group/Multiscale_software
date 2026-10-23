@@ -12,13 +12,15 @@
 # The four jobs before ran one node per boundary: 126, 190, 286, 242; the
 # fifth and sixth (2026-10-20/21) were slowed by one node, node0611, and
 # since 2026-10-21 a host whose segment shows a comm excess (the cycle
-# misses its prediction, mostly outside the Pair timer) is blacklisted and
+# misses its prediction and the time outside the Pair timer rises) is blacklisted and
 # the count relaunched on other hosts; the seventh (2026-10-21, spare cores
 # of five nodes, no slow node) went 62 -> 126 -> 242 at 2.60x (REALLOCATION.md,
 # Status 2026-10-21); the eighth (2026-10-22) replaced hosts twice, the second
 # time onto a node of the same kind, at 1.68x, and since then the blame falls
-# on the node class (Status 2026-10-22). The satellites are extra jobs the
-# run submits and cancels itself. Needs the
+# on the node class (Status 2026-10-22); the ninth (2026-10-23) kept a node
+# with slower cores the check passed, at 1.87x, and since then the check
+# tests the size of the rise (Status 2026-10-23). The satellites are extra
+# jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node
 # checks the site first (optional; its sbatch --test-only lines show whether

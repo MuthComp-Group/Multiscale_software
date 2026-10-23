@@ -487,6 +487,18 @@ EXCESS_RESOLUTION = 10.0 ** (1 - RECORD_DIGITS)
 # itself, beyond which a normal model of the per-cycle services means nothing.
 # An inversion that reaches it is no estimate. A bound on the solve, not a tuning value.
 IMBALANCE_MAX = 1.0
+# Share of the cycle measured at a new count by which the rest of the cycle
+# (beyond the Pair timer) must rise for a growth's prediction miss to blame
+# the hosts it added (_comm_excess). An empirical bound, the geometric middle
+# of the cluster record: over the 20 verifications of E3's first nine jobs
+# (18 growth steps and job 8's two replacements) the rest rose by at most
+# 3.3% of the cycle at the 13 onto clean hosts and by at least 13.9% at the
+# 6 onto a slow host, whether its communication was slow (two EPYC 7543
+# nodes) or its cores (an EPYC 7713P node, whose share of the miss outside
+# Pair sits near one half when it holds half the ranks: the ranks of the
+# other hosts wait for it); the 20th kept a slow host it already had. A
+# factor two from either.
+COMM_EXCESS_SHARE = 0.07
 # Counts evaluated per consult, a bound on its cost: a larger pool is thinned
 # to a geometric sample (spacing below 0.3% over a factor-4 range), which the
 # smooth model resolves as well as every count, keeping the measured counts
@@ -1813,8 +1825,8 @@ class Controller:
         # a retry is pending (forget_segment): the next boundary forms no pair at all, also
         # when the failed segment died before the controller read it
         self._unpaired = False
-        # a comm excess (verification of a growth: the cycle missed its prediction and most of
-        # the miss lies outside the pair compute, _comm_excess) awaiting the manager's replacement
+        # a comm excess (verification of a growth: the cycle missed its prediction and the rest
+        # of the cycle outside the pair compute rose, _comm_excess) awaiting the manager's replacement
         # of the hosts the boundary added: the change verified, the segment, the prediction; the
         # segments whose measurement that replacement set aside (replace_hosts); and whether a
         # replacement showed the same excess on other hosts, which refutes the blame for the run
@@ -3108,9 +3120,10 @@ class Controller:
             if lcb > 0.0 and gain_s > c + deferred:
                 state["predicted_ms"] = float(ex["t_predicted_ms"])
                 return finish(n, f"{prefix}comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms "
-                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and {ex['rise_ms']:.2f} ms of "
-                                 f"the {ex['miss_ms']:.2f} ms miss lies outside the pair compute (the rest of the "
-                                 f"cycle {ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms); a relaunch "
+                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and the rest of the cycle "
+                                 f"outside the pair compute rose {ex['rise_ms']:.2f} ms ({ex['rest_before_ms']:.2f} "
+                                 f"-> {ex['rest_after_ms']:.2f} ms, "
+                                 f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle); a relaunch "
                                  f"at {n} on other hosts, predicted saving {detail['relative_saving']:.1%} (lower "
                                  f"bound {lcb / op['cycle']:.1%}), gain {gain_s:.2f} s over {remaining} exchanges "
                                  f"exceeds the transition cost {charged(c, acq, deferred)}",
@@ -3419,14 +3432,19 @@ class Controller:
         lists, fixes) is compared between the matched windows of the segment
         before the change and the regime at the new count. Returns the
         numbers, with "excess" True when the miss is significant, the rise
-        of the rest is significant, and the rise makes up at least half of
-        the miss: then the miss is not the compute's (per-rank Pair time is
-        the same on every node type measured) but the communication's, and
-        the hosts the boundary added are the suspect (E3 jobs 5 and 6,
-        2026-10-20/21: one node slowed 126 to 36 ms and 242 to 25 ms, the
-        Pair time unchanged, the rest of the cycle up 45-80%; clean steps
-        move it by at most a few percent). None without a prediction, Timer
-        categories, matched windows, or after a refuted blame.
+        of the rest is significant, and the rise is at least
+        COMM_EXCESS_SHARE of the cycle measured: the model's own errors
+        (the prior's floor, the grid's imbalance) lie in the compute and
+        leave the rest of the cycle within a few percent of it, while a
+        slow host raises it, by its communication (E3 jobs 5, 6 and 8: two
+        EPYC 7543 nodes, the Pair time unchanged, the rest up 14-22% of the
+        cycle) or by its slower cores, which the other hosts' ranks wait
+        for (jobs 8 and 9: an EPYC 7713P node, 15-19%); the hosts the
+        boundary added are then the suspect. The rise's share of the miss
+        cannot tell a slow-compute host holding half the ranks from the
+        model's error (it sits near one half: job 8 fired at 0.54, job 9
+        did not at 0.47). None without a prediction, Timer categories,
+        matched windows, or after a refuted blame.
         """
         try:
             back, to = int(p.get("from") or 0), int(p.get("to") or 0)
@@ -3457,7 +3475,7 @@ class Controller:
         out = {"t_predicted_ms": t_pred, "t_measured_ms": med_a, "miss_ms": miss, "se_miss_ms": se_miss,
                "rest_before_ms": med_rb, "rest_after_ms": med_ra, "rise_ms": rise, "se_rise_ms": se_rise,
                "windows": [len(rest_before), len(rest_after)],
-               "excess": bool(miss > Z * se_miss and rise > Z * se_rise and rise >= 0.5 * miss)}
+               "excess": bool(miss > Z * se_miss and rise > Z * se_rise and rise >= COMM_EXCESS_SHARE * med_a)}
         comm_before = [t[1] for t in before_timers if t[1] is not None]
         comm_after = [w[6] for w in after if w[6] is not None]
         if comm_before and comm_after:
