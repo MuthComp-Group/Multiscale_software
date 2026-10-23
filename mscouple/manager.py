@@ -156,7 +156,9 @@ the hosts alone; the blamed satellites' slots are acquired anew while the
 run goes on, and at the boundary the count is relaunched on the
 replacement with the blamed satellites cancelled (replacement_ready,
 finish_replacement); when the boundary added none, or no slots come, the
-measurement stands. A segment whose
+measurement stands. The replacement is then compared with the blamed
+segment at the same count: no faster, and the blame is refuted, its hosts
+and classes returning to the pool (settle_replacement). A segment whose
 peers reached their stop (or the script's end) before mpirun failed or
 hung at teardown keeps its result. While the
 count holds, a safety boundary every 30 to 60 minutes (the measured
@@ -1241,6 +1243,9 @@ class Manager:
         self.previous_launched_on = set()     # those of the segment before it (the boundary's additions)
         self.blamed = {}                      # satellite -> hosts, of satellites a comm excess blamed (replacement_ready)
         self.blamed_hosts = []                # the hosts it blamed (a spared host leaves with its satellite)
+        self.blame = None                     # dict(hosts, classes) the pool marked for that comm excess
+        self.refutable = None                 # the blame a replacement was launched for, until the controller
+                                              # compares it with the blamed segment (settle_replacement)
         self.replacing = False                # the stop placed relaunches the count on replacement hosts
         self.signal_name = None               # SIGTERM or SIGUSR1, once received
         self.failure_state = None             # "invalid" for a failure a continuation would repeat
@@ -1518,6 +1523,7 @@ class Manager:
             result["choice"] = max(1, min(result["choice"], ceiling))
         self.last_decision = result
         self.last_decision_segment, self.consult_failed = segment, False
+        self.settle_replacement(segment, result)
         return result
 
     def fresh_decision(self, segment):
@@ -2197,9 +2203,11 @@ class Manager:
         are not offered), and the run goes on meanwhile. When the boundary
         added no satellite, or the pool grants fewer slots than the blamed
         satellites held, the measurement stands
-        (Controller.replacement_refused) and the marks stay. Recorded as a
-        comm_excess event and a grow event (replacement True) of
-        segments.jsonl.
+        (Controller.replacement_refused) and the marks stay. Once the
+        replacement has run, the controller compares it with the blamed
+        segment at the same count, and a refuted blame returns the marks
+        (settle_replacement). Recorded as a comm_excess event and a grow
+        event (replacement True) of segments.jsonl.
         """
         n = self.ranks[self.cpu]
         excess = (result.get("record") or {}).get("comm_excess") or {}
@@ -2237,6 +2245,7 @@ class Manager:
                     blamed_classes.append(classes[host])
                     siblings += mark_class(classes[host])
             released = [h for hs in self.blamed.values() for h, _ in hs]
+            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blamed_classes))
             self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
                         satellites=list(self.blamed), hosts=released, blamed_hosts=self.blamed_hosts,
                         spared_hosts=spared, classes=blamed_classes, class_nodes=siblings,
@@ -2300,7 +2309,40 @@ class Manager:
                  f"boundary for the comm excess it showed; the next segment runs {self.ranks[self.cpu]} "
                  f"{self.cpu} ranks on the replacement slots, and the controller sets this segment's "
                  f"measurement aside")
+        self.refutable, self.blame = dict(self.blame or dict(hosts=hosts, classes=[]), segment=segment), None
         self.blamed, self.blamed_hosts, self.replacing = {}, [], False
+
+    def settle_replacement(self, segment, result):
+        """The controller's verdict on a replacement, at the replacement's verification: a blame the
+        replacement refuted (no faster than the blamed hosts at the same count) returns the hosts and
+        classes it marked to the pool (Pool.unmark), so a false alarm costs one relaunch rather than a
+        node class for the rest of the run; a confirmed one keeps them out. Recorded as a
+        replacement_check event of segments.jsonl."""
+        rec = result.get("record") or {}
+        if not self.refutable or not (rec.get("comm_excess_again") or rec.get("replacement_clean")):
+            return
+        blame, self.refutable = self.refutable, None
+        check = rec.get("replacement_check") or {}
+        refuted = bool(rec.get("comm_excess_again"))
+        hosts, classes = blame.get("hosts") or [], blame.get("classes") or []
+        if refuted:
+            unmark = getattr(self.pool, "unmark", None)
+            if callable(unmark):
+                unmark(hosts, classes)
+        self.record(event="replacement_check", segment=segment, blamed_segment=blame.get("segment"),
+                    refuted=refuted, hosts=hosts, classes=classes,
+                    **{k: check.get(k) for k in ("blamed_ms", "replacement_ms", "gain_ms", "se_gain_ms")})
+        numbers = (f"{check['replacement_ms']:.2f} ms on the replacement against {check['blamed_ms']:.2f} ms on "
+                   f"the blamed hosts" if check.get("blamed_ms") is not None and check.get("replacement_ms") is not None
+                   else "no comparison with the blamed segment")
+        if refuted:
+            self.say(f"segment {segment}: the replacement is no faster than the blamed hosts ({numbers}); the "
+                     f"blame is refuted, {', '.join(hosts) or 'its hosts'}"
+                     + (f" and {len(classes)} node class(es)" if classes else "")
+                     + " return to the pool, and no further host is blamed this run")
+        else:
+            self.say(f"segment {segment}: the replacement is faster than the blamed hosts ({numbers}); the blame "
+                     f"stands")
 
     def satellite_need_s(self, horizon):
         """Seconds of a satellite the run in progress can use at most, else None (no cycle time yet).
@@ -3426,6 +3468,7 @@ class Manager:
             launch_opts, env = (self.pool.launch(self.run_dir, segment, reserve=self.ceiling_reserve)
                                 if self.pool else ([], None))
             self.previous_launched_on, self.blamed, self.blamed_hosts, self.replacing = self.launched_on, {}, [], False
+            self.blame = None
             self.launched_on = {sat["job"] for sat in self.pool.satellites} if launch_opts and self.pool else set()
             launch_path = self.launch_path(launch_opts)
             launch_key = self.launch_key(launch_opts)

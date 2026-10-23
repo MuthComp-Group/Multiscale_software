@@ -509,7 +509,15 @@ met the EPYC 7713P node again at its first step; the check of the time
 (half of the miss) passed it at 47%, the node stayed to the end, and the
 run finished 1.87x faster; since then the rise must be at least 7% of the
 new cycle, which the clean steps of jobs 1-9 never exceeded 3.3% of and
-the slow ones never fell below 13.9% of (Status 2026-10-23).
+the slow ones never fell below 13.9% of (Status 2026-10-23). The tenth job
+(17971324), the first run of that test, caught the EPYC 7713P node at
+16.5% of the cycle, replaced it, and grew to 242 ranks on clean nodes at
+16.9 ms (2.07x); the re-check of its clean replacement against the
+segment before the step rose 9.2% and refuted the blame. Since then a
+replacement is compared with the blamed segment at the same count: the
+blame stands when the replacement is significantly faster, and is
+refuted otherwise, its hosts and class returning to the pool; the report
+prints the verdict as `replacement check:`.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

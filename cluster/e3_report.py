@@ -360,7 +360,15 @@ def main(argv):
         if name == "auto":
             print_decisions(run, rows)
             records = sr.jsonl(run / "segments.jsonl")
-            for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced")):
+            for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced", "replacement_check")):
+                if r.get("event") == "replacement_check":
+                    print(f"  replacement check: seg{r.get('segment', 0):02d}: "
+                          f"{sr.fmt(r.get('replacement_ms'))} ms on the replacement against "
+                          f"{sr.fmt(r.get('blamed_ms'))} ms on the blamed hosts (gain {sr.fmt(r.get('gain_ms'))} "
+                          f"+- {sr.fmt(r.get('se_gain_ms'))} ms): "
+                          + ("blame refuted, " + (', '.join(r.get('hosts') or []) or 'its hosts')
+                             + " returned to the pool" if r.get("refuted") else "blame stands"))
+                    continue
                 if r.get("event") == "comm_excess":
                     print(f"  comm excess: seg{r.get('segment', 0):02d} window {r.get('window')}, cycle {r.get('cycle')}: "
                           f"{sr.fmt(r.get('t_measured_ms'))} ms measured against {sr.fmt(r.get('t_predicted_ms'))} ms "

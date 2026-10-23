@@ -127,7 +127,8 @@ names the nodes of the ranks the manager's own signal ended. A comm excess
 and features) of an added host whose class the segment before did not run,
 and no node of that class is offered again (mark_class): E3's eighth job
 replaced node0611 by node0612, a node of the same purchase and CPU model,
-which showed the same excess.
+which showed the same excess. A blame the replacement refutes (it ran no
+faster than the blamed hosts) returns its hosts and class (unmark).
 
 When the manager keeps a core of the first node for itself (a single-node
 base job whose cores all carry slots), the hostfile lists the first node
@@ -1107,6 +1108,12 @@ class SlurmPool:
         the class the scans read, which are passed over from now on."""
         self.blamed_classes.add(cls)
         return sorted(h for h, c in self.classes.items() if c == cls and h not in self.mine())
+
+    def unmark(self, hosts=(), classes=()):
+        """Offer again the hosts and classes a comm excess marked, once a replacement refuted the
+        blame (it ran no faster than the blamed hosts at the same count)."""
+        self.blacklisted -= set(hosts)
+        self.blamed_classes -= set(classes)
 
     def class_text(self, cls, against=()):
         """A class for the log: its core layout and the features that the classes `against` do not all

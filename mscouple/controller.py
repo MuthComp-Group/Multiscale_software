@@ -489,15 +489,18 @@ EXCESS_RESOLUTION = 10.0 ** (1 - RECORD_DIGITS)
 IMBALANCE_MAX = 1.0
 # Share of the cycle measured at a new count by which the rest of the cycle
 # (beyond the Pair timer) must rise for a growth's prediction miss to blame
-# the hosts it added (_comm_excess). An empirical bound, the geometric middle
-# of the cluster record: over the 20 verifications of E3's first nine jobs
-# (18 growth steps and job 8's two replacements) the rest rose by at most
-# 3.3% of the cycle at the 13 onto clean hosts and by at least 13.9% at the
-# 6 onto a slow host, whether its communication was slow (two EPYC 7543
-# nodes) or its cores (an EPYC 7713P node, whose share of the miss outside
-# Pair sits near one half when it holds half the ranks: the ranks of the
-# other hosts wait for it); the 20th kept a slow host it already had. A
-# factor two from either.
+# the hosts it added (_comm_excess). An empirical bound from the cluster
+# record: over the 23 checks the telemetry of E3's first ten jobs allows (20
+# growth steps and three replacements) the rest rose by at least 13.9% of
+# the cycle at the 7 onto a slow host, whether its communication was slow
+# (two EPYC 7543 nodes) or its cores (an EPYC 7713P node, whose share of the
+# miss outside Pair sits near one half when it holds half the ranks: the
+# ranks of the other hosts wait for it), and by at most 3.3% at 14 of the 15
+# onto clean hosts; the 15th, a clean replacement in job 10, rose by 9.2%.
+# The bound lies a factor two below the slow hosts: a missed slow host costs
+# the rest of the run, while a false alarm costs one relaunch, because the
+# replacement's comparison with the blamed segment refutes it and the
+# manager returns the hosts (_replacement_check, Manager.settle_replacement).
 COMM_EXCESS_SHARE = 0.07
 # Counts evaluated per consult, a bound on its cost: a larger pool is thinned
 # to a geometric sample (spacing below 0.3% over a factor-4 range), which the
@@ -549,7 +552,7 @@ RECORD_STATE_KEYS = ("segment_dir", "current_ranks", "applied_ranks", "choice", 
                      "needs_slots")
 RECORD_EVENT_KEYS = ("relaunch_pair", "accelerator_pair", "closed_regimes", "regime_change", "verification",
                      "ban_expiry", "rejected", "forced", "reverted_from", "start_snap", "comm_excess",
-                     "comm_excess_again", "replacement_clean", "tainted_dir")
+                     "comm_excess_again", "replacement_clean", "replacement_check", "tainted_dir")
 
 
 def _compact(value):
@@ -1829,7 +1832,7 @@ class Controller:
         # of the cycle outside the pair compute rose, _comm_excess) awaiting the manager's replacement
         # of the hosts the boundary added: the change verified, the segment, the prediction; the
         # segments whose measurement that replacement set aside (replace_hosts); and whether a
-        # replacement showed the same excess on other hosts, which refutes the blame for the run
+        # replacement ran no faster than the blamed hosts, which refutes the blame for the run
         self._replace = None
         self._tainted_dirs = set()
         self._blame_refuted = False
@@ -2150,13 +2153,16 @@ class Controller:
             if applied == rep["to"]:
                 # the hosts a comm excess blamed were replaced at the boundary (replace_hosts): the
                 # count is measured again, verified against the segment before the change as the
-                # change itself was; a second excess there refutes the blame (_verify)
+                # change itself was, and compared with the blamed segment at the same count: a
+                # replacement no faster than the blamed hosts refutes the blame (_replacement_check)
                 self.pending = {"from": int(rep["from"]), "to": int(applied),
                                 "wanted": int(rep.get("wanted") or applied),
                                 "previous_dir": rep.get("previous_dir"),
                                 "predicted_saving": rep.get("predicted_saving"), "before": rep.get("before"),
                                 "t_predicted_ms": rep.get("t_predicted_ms"),
-                                "se_predicted_ms": rep.get("se_predicted_ms"), "replacement": True}
+                                "se_predicted_ms": rep.get("se_predicted_ms"), "replacement": True,
+                                "blamed_ms": (rep.get("excess") or {}).get("t_measured_ms"),
+                                "se_blamed_ms": (rep.get("excess") or {}).get("se_measured_ms")}
                 older = self._older_regime
                 if older and older[0] == str(rep.get("previous_dir")):
                     self.previous_regime = older
@@ -2787,11 +2793,15 @@ class Controller:
             if verification is not None:
                 record["verification"] = verification
             if outcome is None and verification is not None and verified.get("replacement"):
-                if (verification.get("comm_excess") or {}).get("excess"):
-                    # the same excess on other hosts: the hosts were not the cause (the count,
-                    # the path or the fabric is), and no further blame is laid this run
+                check = self._replacement_check(verified, verification, self._relaunch_variance())
+                if check is not None:
+                    record["replacement_check"] = check
+                if check is not None and not check["faster"]:
+                    # the replacement is no faster than the blamed hosts at the same count: the hosts
+                    # were not the cause (the count, the path or the fabric is), the manager returns
+                    # them to the pool, and no further blame is laid this run
                     self._blame_refuted = True
-                    record["comm_excess_again"] = verification["comm_excess"]
+                    record["comm_excess_again"] = check
                 else:
                     record["replacement_clean"] = True
             elif outcome is None and (verification or {}).get("comm_excess", {}).get("excess") \
@@ -3435,7 +3445,8 @@ class Controller:
         of the rest is significant, and the rise is at least
         COMM_EXCESS_SHARE of the cycle measured: the model's own errors
         (the prior's floor, the grid's imbalance) lie in the compute and
-        leave the rest of the cycle within a few percent of it, while a
+        leave the rest of the cycle within a few percent of it (one clean
+        replacement of ten jobs: 9.2%, which _replacement_check undoes), while a
         slow host raises it, by its communication (E3 jobs 5, 6 and 8: two
         EPYC 7543 nodes, the Pair time unchanged, the rest up 14-22% of the
         cycle) or by its slower cores, which the other hosts' ranks wait
@@ -3472,7 +3483,8 @@ class Controller:
         se_miss = math.sqrt((se_a * med_a) ** 2 + se_pred ** 2 + relaunch_var * med_a * med_a)
         rise = med_ra - med_rb
         se_rise = math.sqrt((se_ra * med_ra) ** 2 + (se_rb * med_rb) ** 2 + relaunch_var * med_ra * med_ra)
-        out = {"t_predicted_ms": t_pred, "t_measured_ms": med_a, "miss_ms": miss, "se_miss_ms": se_miss,
+        out = {"t_predicted_ms": t_pred, "t_measured_ms": med_a, "se_measured_ms": se_a * med_a,
+               "miss_ms": miss, "se_miss_ms": se_miss,
                "rest_before_ms": med_rb, "rest_after_ms": med_ra, "rise_ms": rise, "se_rise_ms": se_rise,
                "windows": [len(rest_before), len(rest_after)],
                "excess": bool(miss > Z * se_miss and rise > Z * se_rise and rise >= COMM_EXCESS_SHARE * med_a)}
@@ -3482,6 +3494,34 @@ class Controller:
             out["comm_before_ms"] = statistics.median(comm_before)
             out["comm_after_ms"] = statistics.median(comm_after)
         return out
+
+    def _replacement_check(self, p, verification, relaunch_var):
+        """The count on replacement hosts against the blamed segment at the same count, else None.
+
+        Both segments run the same count and processor grid, so only the
+        hosts (and the time between them) differ: the blame stands when the
+        replacement is significantly faster than the blamed segment, by Z
+        standard errors of the difference (each median's own error and the
+        drift between relaunches), and is refuted otherwise. Re-running the
+        excess test against the segment before the change could not tell:
+        a clean replacement onto a second node may raise the rest of the
+        cycle by a few percent of it (E3's tenth job: 9.2% against a 7%
+        bound, while the replacement ran 6.6 ms faster than the blamed
+        hosts). Without the blamed segment's cycle (a record from before
+        2026-10-23) or the replacement's, None.
+        """
+        blamed, se_blamed = p.get("blamed_ms"), p.get("se_blamed_ms")
+        ex = verification.get("comm_excess") or {}
+        after, se_after = ex.get("t_measured_ms"), ex.get("se_measured_ms")
+        if after is None:
+            after, se_after = verification.get("t_after_ms"), None
+        if not blamed or not after:
+            return None
+        blamed, after = float(blamed), float(after)
+        se = math.sqrt(float(se_blamed or 0.0) ** 2 + float(se_after or 0.0) ** 2 + relaunch_var * after * after)
+        gain = blamed - after
+        return {"blamed_ms": blamed, "replacement_ms": after, "gain_ms": gain, "se_gain_ms": se,
+                "faster": bool(gain > Z * se)}
 
     def _verify(self, seg, relaunch_var, reachable):
         """Compare the count launched with the one left, over matched window counts.
