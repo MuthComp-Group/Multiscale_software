@@ -318,8 +318,10 @@ class Loop:
 
     def synthetic(self, m):
         """The template with the CPU peer's active service scaled to md(m), the cycle never below the
-        accelerator's busy time."""
+        accelerator's busy time, and its Pair timer scaled as equal cores share the same pair work
+        (template count / m; the controller's pair-work test reads it)."""
         f = self.md(m) / self.md(self.template_count)
+        share = self.template_count / m
         out = []
         for a, b in self.template:
             a, b = dict(a), dict(b)
@@ -329,6 +331,9 @@ class Loop:
             b["cycle_ms_mean"] -= delta
             b["barrier_ms_mean"] -= delta
             a["solver_ms_max"] = a.get("solver_ms_max", 0.0) * f
+            for key in ("timer_pair_ms_mean", "timer_pair_ms_max"):
+                if isinstance(a.get(key), (int, float)):
+                    a[key] = min(a[key] * share, a["cycle_ms_mean"])
             out.append((a, b))
         return out
 

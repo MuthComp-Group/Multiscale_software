@@ -276,7 +276,13 @@ let a resubmitted job continue the previous one.
   repays the measured cost of a relaunch over the remaining exchanges (onto
   more nodes than a boundary has reached, also inside your allocation, a
   bound scaled from the launch measured at the nearest node count). A
-  growth beyond the slots you hold, and a move back to a count already
+  growth, which is measured right after it and undone when it ran slower,
+  is judged on its expected saving, net of the cost of undoing it at the
+  chance it is not faster; a release keeps a stricter bound. While the
+  CPU peer is the slower, one step may reach the count that would match
+  the accelerator if the CPU code scaled perfectly (never past the true
+  balance point), or twice the largest count measured, whichever is
+  larger. A growth beyond the slots you hold, and a move back to a count already
   measured, must also have been predicted for long enough that the time it
   would have saved repays that cost (lazy capacity provisioning); a change
   inside your allocation to a count not measured yet is made at once.

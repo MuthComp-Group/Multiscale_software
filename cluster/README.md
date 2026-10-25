@@ -517,7 +517,19 @@ segment before the step rose 9.2% and refuted the blame. Since then a
 replacement is compared with the blamed segment at the same count: the
 blame stands when the replacement is significantly faster, and is
 refuted otherwise, its hosts and class returning to the pool; the report
-prints the verdict as `replacement check:`.
+prints the verdict as `replacement check:`. The eleventh job (18017279)
+caught both slow node kinds this way and confirmed both replacements
+(1.94x); in the twelfth (18020872) the EPYC 7713P node passed the 7% test
+by 0.003 ms (1.73x), and both held 242 ranks, as job 7 did, with the
+balance point near 700-1,100. Since then (owner, 2026-10-25) a growth is
+decided on its expected gain (its saving resolved at the normal quantile,
+the gain the expected saving over the exchanges left against the
+transition, the deferral and a transition back at the chance it is not
+faster), a step may reach the zero-floor balance estimate n C/G when that
+lies beyond twice the largest count measured (from 62 ranks about 245-320),
+and slower cores are also blamed when the pair work (ranks x mean Pair time)
+rises by 7% or more; the report's `comm excess:` line gives the pair work
+and the `signal` that fired (REALLOCATION.md, Status 2026-10-25).
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

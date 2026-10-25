@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-22. Supersedes the
+Status: plan and implementation status, 2026-10-25. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -76,7 +76,12 @@ run of that test, caught and replaced the EPYC 7713P node and grew to 242
 ranks on clean nodes at 16.9 ms, 2.07x; its re-check misread the clean
 replacement (9.2%) as a recurrence, so a replacement is now judged against
 the blamed segment at the same count, and a refuted blame returns its
-hosts and class to the pool (Status 2026-10-23).
+hosts and class to the pool (Status 2026-10-23). E3's eleventh job (2026-10-23, the
+comparison) caught both slow node kinds and replaced them, 1.94x; the
+twelfth's EPYC 7713P node passed the 7% test by 0.003 ms, 1.73x; both held
+242 ranks with the balance point near 700-1,100. The owner then had growth
+decided on its expected gain with steps up to the zero-floor balance
+estimate, and slower cores tested by the pair work (Status 2026-10-25).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -109,6 +114,135 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-25
+
+**E3's eleventh and twelfth jobs, the first runs of the replacement
+comparison (30062198): job 11 caught both slow node kinds and replaced
+them, 1.94x; job 12's EPYC 7713P node passed the 7% test by 0.003 ms and
+the run finished 1.73x. Both held 242 ranks; with job 7 they showed that
+the 97.5% bound at the drift quantile stops growth far from the balance
+point. Owner decision 2026-10-25: growth decided on its expected gain with
+steps up to the zero-floor balance estimate, a pair-work test for slower
+cores, no warm start of a and b (implemented below; not yet run).**
+- **Eleventh job (18017279, commit 30062198; waited 4 min 38 s).** node0385
+  (Xeon 8358, one A100); results in `cluster/results/e3_18017279/`. Both
+  runs rc 0, no failed or retried segment, atom counts unchanged. **Auto
+  1,325 s against 2,578 s static at 62: 1.94x** (70.0 against 45.8
+  CPU-hours). Pool: four whole idle nodes (node0422, node0427, node0611,
+  node0612; three of them the known slow ones), 246 spare-core nodes.
+
+  | seg | md | hosts added | cycle ms | Pair | Comm | outcome |
+  |---|---|---|---|---|---|---|
+  | 01 | 62 | (base node0385) | 50.0 | 41.2 | 6.2 | 62 -> 126 decided at exchange 1,058 (lazy gate); satellite 147 s |
+  | 02 | 126 | node0422 (EPYC 7713P, whole) | 37.4 | 23.1 | 10.8 | excess at window 11: rest 8.6 -> 14.2 ms (15%); node0422 and its class blamed; replacement in 167 s |
+  | 03 | 126 | node0427 (Xeon 8358, whole) | 29.6 | 19.6 | 7.7 | replacement check 29.6 against 37.0 ms (7.4 +- 2.0 faster): blame stands; 126 -> 242 decided at 9,239 |
+  | 04 | 242 | node0611, node0612 (EPYC 7543, whole) | 26.9 | 10.1 | 11.2 | excess at window 9: rest 10.4 -> 16.9 ms; both and their class blamed; replacement in 157 s |
+  | 05 | 242 | node0441, node0448 (Genoa 9654, spare cores) | 17.0 | 9.6 | 5.4 | replacement check 16.8 against 26.8 ms (10.0 +- 1.2 faster): stands; held to the end (below) |
+
+  At 242 on clean hosts 442 was predicted 4.5-4.8 ms faster with a positive
+  lower bound (no same-count pair: quantile Z), but the gain at the lower
+  bound over 28,173 exchanges (50.9 s) fell 0.2 s short of the 51.1 s
+  required, the lazy wait then accrued 10 s of the 32.5 s transition before
+  a regime change reset the regime, and by the next stationary consult 7,509
+  exchanges were left. The two replacements and four 145-175 s acquisitions
+  put 64% of the wall time at the final rate and 5.0% in transitions.
+- **Twelfth job (18020872, commit 30062198; waited 9 min 12 s).** node0381
+  (Xeon 8358); results in `cluster/results/e3_18020872/`. Both runs rc 0,
+  atom counts unchanged. **Auto 1,473 s against 2,555 s: 1.73x** (87.5
+  against 45.4 CPU-hours). Pool: the same four whole idle nodes.
+
+  | seg | md | hosts added | cycle ms | Pair | Comm | outcome |
+  |---|---|---|---|---|---|---|
+  | 01 | 62 | (base node0381) | 51.0 | 40.9 | 7.0 | 62 -> 126 decided at exchange 1,039; satellite 140 s |
+  | 02 | 126 | node0422 (EPYC 7713P, whole) | 36.7 | 23.0 | 10.3 | **not blamed**: miss 10.42 +- 1.16 ms, rest 10.37 -> 12.86 ms, a rise of 2.4855 ms = 6.99% of 35.55 ms against the 2.4887 ms the 7% bound needs; 126 -> 242 decided at 5,815, predicted 29.9 ms by a fit through this slow segment |
+  | 03 | 242 | node0427, node0611 (EPYC 7543) | 24.5 | 11.2 | 9.2 | no miss (24.6 measured, 29.9 predicted), so no check; held to the end: 442 predicted 15-17% faster, lower bound -2.3 to -10.6 ms |
+
+- **What jobs 7, 11 and 12 show.** (1) The replacement path with the
+  comparison works (job 11: two node kinds caught, both replacements
+  confirmed). (2) The rest test misses slower cores when the other hosts'
+  wait lands in the Pair timer (job 12: 6.99% against 15% for the same node
+  in job 11). (3) Growth stops far from balance: jobs 7 and 12 held 242 with
+  434 or 442 predicted 29% and 16% faster at about three standard errors,
+  because the lower bound multiplies the error by the Student-t quantile of
+  a drift that one same-count pair (the null relaunch) estimates; in job 7
+  it rose from 5.5 to 11.3 as the segment lengthened (the within-segment
+  error shrinks, the effective degrees of freedom fall to one). Job 11 had
+  no same-count pair (dof 0, quantile Z) and a positive bound, but late.
+  The balance point lies at 700-1,100 ranks (pooled fit 2788/n + 6.2 ms
+  against the GPU's 8.7-10.1 ms). (An apparent units mix-up in the drift
+  statistic, reported to the owner the same day, was a false alarm: the
+  operating points' standard errors are relative, as the drift is.)
+- **The change (owner, 2026-10-25), as implemented.**
+  - *Growth on its expected gain.* For m > n the saving is resolved at Z,
+    not at the drift quantile, and the gain is the expected positive part
+    E+ = E[max(saving, 0)] of the saving's normal distribution over the
+    exchanges left (`expected_positive`: a slower outcome is measured and
+    undone), against the transition, the saving the acquisition defers
+    (acquisition x E+ / cycle) and the transition back weighted by the
+    chance the step is not faster (`undo_s`); records carry
+    `expected_gain`. Releases keep the lower bound at the drift quantile;
+    the lazy gate is unchanged. A replacement relaunch is judged the same
+    way (Z, expected gain): it is compared with the blamed segment and
+    undone when refuted.
+  - *Steps toward balance.* The trust region reaches the larger of
+    TRUST_FACTOR x the largest count observed and the zero-floor balance
+    estimate n C/G (`_reach`, recorded as `reach` when it extends the
+    region): under a/n + b with b >= 0 the balance count lies at or beyond
+    it, so a step there cannot overshoot the balance point (job 7 at 62
+    ranks, 54.1 ms against the GPU's 13.7: 245).
+  - *Slower cores.* `_comm_excess` also compares the pair work (ranks x mean
+    Pair time) over the same matched windows, with the earlier segment's own
+    ranks; excess when the miss is significant and either the rest rose by
+    at least 7% of the cycle or the pair work rose significantly by at least
+    PAIR_WORK_RISE = 7% (`signal` "rest" or "pair work"). Over the matched
+    windows of all twelve jobs the pair work rose +10.5% to +12.4% at the
+    five steps onto node0422 and at most -0.3% at the 25 other growth steps
+    and replacements (clean hosts and the EPYC 7543 nodes); job 12's first
+    step: +11.5% (standard error 0.36%). The manager's `comm_excess` event
+    carries the pair-work fields and the signal; `e3_report.py` prints them.
+  - *No warm start.* a and b are refitted in every run (online fits on
+    clean hosts a = 2,721-3,175 ms, b = 3.8-6.5 ms; with a slow node in the
+    fit b = 7.9-18.9 ms).
+- **Checks.** 433 unit tests pass; 8 expectations adapted to the wider step
+  (first steps from 63 to the balance estimates 127, 143, 158 or 185 instead
+  of 126; 254 or the reachable 255 and 1023 instead of 222 and 252; the trust
+  edge 37 instead of 14; the required gain with the expected deferral and the
+  undo term), no new tests; the acceptance test passes. Exact replay of job
+  7: the first consult off the run's path is at cycle 1,014, `change 62 ->
+  242` (expected gain 1,949 s against 39.6 s plus the deferral at the 360 s
+  bound). Closed-loop replays (`cluster/e3_replay.py --closed`; measured
+  counts replay their windows, counts never run are modelled from the run's
+  last fit, the cycle never below the GPU's busy time; the modelled windows
+  now scale the Pair timer with the count, without which the pair-work test
+  misfired on them):
+
+  | job | ran | closed loop, new rules | x |
+  |---|---|---|---|
+  | 1 | 62 -> 126, 1.34x | 62 -> 286 -> 598 | 2.82 |
+  | 2 | 62 -> 126 -> 190, 2.05x | 62 -> 286 -> 506 | 3.18 |
+  | 3 | 62 -> 126 -> 190 -> 286, 2.56x | 62 -> 286 -> 506 | 3.21 |
+  | 4 | 62 -> 126 -> 190 -> 242, 2.22x | 62 -> 286 -> 506 | 3.08 |
+  | 5 | slow node, 1.66x | 62 -> 286 | 1.95 |
+  | 6 | slow node, 1.88x | 62 -> 286 | 2.11 |
+  | 7 | 62 -> 126 -> 242, 2.60x | 62 -> 242 -> 434 | 3.41 |
+  | 8 | slow nodes, 1.68x | 62 -> 286 | 1.97 |
+  | 9 | slow node, 1.87x | 62 -> 286 | 2.15 |
+  | 10 | 62 -> 126 -> 242, 2.07x | 62 -> 286 -> 506 | 2.96 |
+  | 11 | 62 -> 126 -> 242, 1.94x | 62 -> 286 -> 506 | 2.96 |
+  | 12 | slow nodes, 1.73x | 62 -> 286 | 1.98 |
+
+  These are model estimates: 434, 506 and 598 were never measured and 286
+  only once (job 3: 14.0 ms, 14% below the pooled fit); the closed loop
+  grants every satellite at the run's own acquisition times, whole nodes of
+  any number; the slow-node jobs replay their slow segments without
+  replacement and fit models the slow nodes inflated. The Gate B simulator
+  of 2026-10-08, whose point-estimate gate chased model error near an
+  optimum, is no longer on this machine; the new rule keeps a lower bound
+  for growth (at Z), so it does not act on a saving within the noise.
+- **Open.** E3 runs of this code (the owner's repeats, one job at a time);
+  the paper's Sections 4.3, 4.4 and 6 describe run 7's rules and need
+  revising once such a run exists; scaling beyond 286 ranks is unmeasured.
 
 ## Status 2026-10-23
 
@@ -3542,7 +3676,7 @@ These replace the former Step 5 table.
 | E0 | **Done 2026-10-14, array job 17228466 (Status 2026-10-14).** Static calibration sweep on one node (owner decisions 2026-10-13 and 2026-10-14): the package example widened 5x through its own input variables, all 64 cores and one A100 of a 64-core A100 node, md counts 60, 48, 30, 28, 24, 15 and 10 chosen by grid shape, plus two baseline-only counts, the ceiling (62 = 2x31x1, a slab) for use-all and static-at-start and the controller's first release probe from it (46 = 2x23x1); 3 seeds with descending, ascending and shuffled orders, each task ending with its first count again; each count 2000 exchanges in four same-count segments, profile fix sampling once, `--no-grow`; `cluster/job_e0.slurm`. The sizing jobs put this workload's balance count near 25-28 md ranks on this type, so one node spans both sides of it; widening keeps it inside one node (Status 2026-10-14). The P1.7 A/B is left out while owner decision 2 of Status 2026-10-13 is open. | b, G(n), g1, `recv_ms`, rollover, window noise, autocorrelation and between-segment variance; drift over a task; the controller's stationarity wait, and a gross excess of CUSUM false alarms on static runs if there is one; the slabs' md excess at the start and the probe; the oracle static, use-all and static-at-start baselines. | Gate A (P0.8, P0.9, P0.1a, P0.6a, P0.7, P0.10) |
 | E1 | Mechanism smoke on the cluster, `example_couette` (E3's workload): on one 64-core A100 node with its scripts as written (10,000 exchanges): a fixed schedule 60 -> 32 -> 60 without growth, then 60 -> 126 -> 60 growing through satellites (whole idle nodes first, then spare cores, owner 2026-10-14; the static 2-node reservation dropped), `cluster/job_e1.slurm`; later, 20 or more satellite submissions at different times. | Relaunch correctness across nodes and launch paths; transition cost per node count including imports; satellite start latency; `example_couette`'s md time at 32, 60 and 126 ranks on one and two nodes, so its balance count before E3. | Gate A; P0.4 and P0.1c for the satellite step |
 | E2 | Closed loop against baselines in static reservations. First screen in the simulator, calibrated on E0 and E1 with the fidelity gaps added (constant cycle gap, drift, g1 inside the barrier, measured transition costs). Then on the cluster: fixed controller vs use-all vs static-at-start vs oracle static, plus the one or two strongest published policies from the screen. Two regimes: MD-bound (large MD) and past rollover or accelerator-bound (small MD). 3 seeds, 2-4 h each. No "current controller" arm: the simulator predicts it and it carries the C1 crash. | Wall time, boundaries, reverts and false changes; the gate ablation (derived vs 3x/2%, LCB vs point estimate). The full 7-policy x 2-regime x 3-seed design would cost about 170-670 node-h, hence the screen. | Gate B, P1.4, P1.9 |
-| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again. Seventh run 2026-10-21, job 17836576 (dcb513fc, the comm-excess rule): 62 -> 126 -> 242 over spare cores of five nodes, 2.60x, the rule silent on clean nodes, 434 at the edge of the gate (Status 2026-10-21). Eighth run 2026-10-22, job 17936183 (38844835, same code): 62 -> 126 -> 242, the replacement path ran twice (a slow EPYC 7713P node replaced, 37.9 -> 29.0 ms at 126; node0611 replaced by node0612 of the same kind, excess again, blame refuted), 1.68x; the class rule followed (Status 2026-10-22). Ninth run 2026-10-23, job 17964555 (ba92e208, the class rule): 62 -> 126 -> 242, the EPYC 7713P node passed the check at 47% of the miss outside Pair (half required), held at 242, 1.87x; the size-of-rise test (7% of the cycle) followed (Status 2026-10-23). Tenth run 2026-10-23, job 17971324 (3393d33e, the 7% test): the EPYC 7713P node caught at 16.5% of the cycle and replaced, 62 -> 126 -> 242 at 16.9 ms on clean nodes, 2.07x; the replacement's re-check misfired (clean 9.2%), and the replacement-against-blamed comparison with undo followed (Status 2026-10-23).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes; first measured 2026-10-21: the four-node static job waited 2.5 min longer than the one-node job and tied auto in time to solution; second sample 2026-10-22 after run 8: waits 4 h 22 min, the four-node job 2.6 min longer, auto 3% behind it, Status 2026-10-22), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
+| E3 | **First run 2026-10-17, job 17472144 (Status 2026-10-17): 62 -> 126 on three nodes, 1.34x against 60 static. Second run 2026-10-17/18, job 17525601 (Status 2026-10-18): 62 -> 126 -> 190 on five hosts, 2.05x against 62 static. Third run 2026-10-18, job 17600944, new gate and whole-plus-spare requests: 62 -> 126 -> 190 -> 286, 2.56x. Fourth run 2026-10-19, job 17626096, start-up segment out of the drift pool: 62 -> 126 -> 190 -> 242, 2.22x (Status 2026-10-19). Fifth run 2026-10-20, job 17788096 (job 4's code): 62 -> 126 -> 190, 1.66x, slowed by node0611. Sixth run 2026-10-21, job 17804470 (871708ae, the multi-node step): 62 -> 126 -> 242, two nodes in one boundary, 1.88x, slowed by node0611 again. Seventh run 2026-10-21, job 17836576 (dcb513fc, the comm-excess rule): 62 -> 126 -> 242 over spare cores of five nodes, 2.60x, the rule silent on clean nodes, 434 at the edge of the gate (Status 2026-10-21). Eighth run 2026-10-22, job 17936183 (38844835, same code): 62 -> 126 -> 242, the replacement path ran twice (a slow EPYC 7713P node replaced, 37.9 -> 29.0 ms at 126; node0611 replaced by node0612 of the same kind, excess again, blame refuted), 1.68x; the class rule followed (Status 2026-10-22). Ninth run 2026-10-23, job 17964555 (ba92e208, the class rule): 62 -> 126 -> 242, the EPYC 7713P node passed the check at 47% of the miss outside Pair (half required), held at 242, 1.87x; the size-of-rise test (7% of the cycle) followed (Status 2026-10-23). Tenth run 2026-10-23, job 17971324 (3393d33e, the 7% test): the EPYC 7713P node caught at 16.5% of the cycle and replaced, 62 -> 126 -> 242 at 16.9 ms on clean nodes, 2.07x; the replacement's re-check misfired (clean 9.2%), and the replacement-against-blamed comparison with undo followed (Status 2026-10-23). Eleventh run 2026-10-23, job 18017279 (30062198, the comparison): both slow node kinds caught and replaced, both replacements confirmed, 62 -> 126 -> 242, 1.94x. Twelfth run 2026-10-23, job 18020872 (same code): the EPYC 7713P node passed the 7% test by 0.003 ms, 62 -> 126 -> 242 on slow nodes, 1.73x; expected-gain growth with steps to the balance estimate and the pair-work test followed (Status 2026-10-25).** Elastic growth on `example_couette` (owner, 2026-10-14) at the run length the owner sets (decision 5, Status 2026-10-14): the reservation holds all 64 cores and one A100 of one GPU node, idle CPU nodes available; the owner expects the run to end on more than 100 cores, about 105 md ranks. Fixed controller vs a static 1-node job vs a static k-node job at the optimum E1 measures. | Wall time (the objective), node-hours spent at the site's accounting, queue wait of the equivalent static k-node job (`queue_survey.sh`, option A, 2026-10-18; first attempt refused 2026-10-19, rewritten as heterogeneous-job probes; first measured 2026-10-21: the four-node static job waited 2.5 min longer than the one-node job and tied auto in time to solution; second sample 2026-10-22 after run 8: waits 4 h 22 min, the four-node job 2.6 min longer, auto 3% behind it, Status 2026-10-22), acquisition failures and latency. | Gate C; objective decided 2026-09-25 (P1.1) |
 | E4 | Physics guard: reference ensemble of 20 or more members at one configuration; 20 or more null relaunches (false-alarm rate); 4 injected transition faults (detection rate); the guard's outcome on every accepted transition in E2 and E3. | N3's claim. | P1.5 |
 | E5 (optional) | Equilibration-to-production switch. | Only if claimed. | P1.8 |
 | E6 (optional) | Placement ablation. | Only if claimed. | P1.6 |

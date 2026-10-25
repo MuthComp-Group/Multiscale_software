@@ -374,7 +374,11 @@ def main(argv):
                           f"{sr.fmt(r.get('t_measured_ms'))} ms measured against {sr.fmt(r.get('t_predicted_ms'))} ms "
                           f"predicted; the rest of the cycle {sr.fmt(r.get('rest_before_ms'))} -> "
                           f"{sr.fmt(r.get('rest_after_ms'))} ms (comm {sr.fmt(r.get('comm_before_ms'))} -> "
-                          f"{sr.fmt(r.get('comm_after_ms'))} ms); blamed "
+                          f"{sr.fmt(r.get('comm_after_ms'))} ms)"
+                          + (f"; pair work {100 * r['pair_work_rise']:+.1f}% (pair {sr.fmt(r.get('pair_before_ms'))} -> "
+                             f"{sr.fmt(r.get('pair_after_ms'))} ms)" if r.get("pair_work_rise") is not None else "")
+                          + (f"; signal: {r['signal']}" if r.get("signal") else "")
+                          + "; blamed "
                           f"{', '.join(r.get('blamed_hosts') or r.get('hosts') or [])}"
                           + (f" and {len(r['classes'])} node class(es), passing over "
                              f"{', '.join(r.get('class_nodes') or []) or 'no other node'}" if r.get("classes") else "")

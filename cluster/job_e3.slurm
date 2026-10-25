@@ -21,7 +21,11 @@
 # with slower cores the check passed, at 1.87x, and since then the check
 # tests the size of the rise (Status 2026-10-23); the tenth caught and
 # replaced that node, at 2.07x, and since then a replacement is judged
-# against the hosts it replaced (Status 2026-10-23). The satellites are extra
+# against the hosts it replaced (Status 2026-10-23); the eleventh replaced
+# both slow node kinds, at 1.94x, and the twelfth kept the 7713P node, at
+# 1.73x; since then growth is decided on its expected gain, a step may reach
+# the zero-floor balance estimate, and the pair work tests slower cores
+# (Status 2026-10-25). The satellites are extra
 # jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node

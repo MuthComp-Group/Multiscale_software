@@ -691,8 +691,9 @@ class DecisionRuleTests(unittest.TestCase):
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         seg0 = self.segment("seg00", 63, cpu=cpu(63), gpu=13.0)
         first = self.consult(ctl, seg0, 63, 0)
-        # one count, the prior floor b = 0: the trust region stops the step at 2 x 63
-        self.assertEqual((first["choice"], first["action"]), (126, "grow"))
+        # one count, the prior floor b = 0: the step reaches the zero-floor balance estimate
+        # 63 C / G = 127, beyond 2 x 63 (owner, 2026-10-25)
+        self.assertEqual((first["choice"], first["action"]), (127, "grow"))
         self.assertEqual(first["record"]["floor_source"], "prior")
         seg1 = self.segment("seg01", 126, cpu=cpu(126), gpu=13.0, seed=2)
         second = self.consult(ctl, seg1, 126, 1)
@@ -716,13 +717,15 @@ class DecisionRuleTests(unittest.TestCase):
         # labelled and the count chosen by wall time, not frozen
         cpu = scaling(1470.0, 15.0)
         ctl = controller.Controller(self.run_dir, "md", "dpd")
-        self.assertEqual(self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0)["choice"], 126)
+        # the zero-floor balance estimate 63 C / G = 185 (126 launched: a partial grant)
+        self.assertEqual(self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0)["choice"], 185)
         result = self.consult(ctl, self.segment("seg01", 126, cpu=cpu(126), gpu=13.0, seed=2), 126, 1)
         self.assertTrue(result["cpu_bound"])
         self.assertTrue(result["reason"].startswith("CPU-bound at any allocation"))
         self.assertGreaterEqual(result["record"]["floor_ms"],
                                 13.0 - controller.Z * result["record"]["floor_fit"]["se_b_ms"])
-        self.assertEqual((result["choice"], result["action"]), (252, "grow"))
+        # the balance estimate 126 C / G = 258 lies beyond 2 x 126: the reachable 255
+        self.assertEqual((result["choice"], result["action"]), (255, "grow"))
 
     def test_an_accelerator_bound_run_is_never_labelled_cpu_bound(self):
         # integration round 3 (procs_auto): a null pair at 7 ranks that drifted under load
@@ -748,7 +751,8 @@ class DecisionRuleTests(unittest.TestCase):
         # T = A/n + b + 0.05 n: the optimum is 171; a/n + b cannot see it from 63 and 126
         cpu = scaling(1470.0, 3.0, 0.05)
         ctl = controller.Controller(self.run_dir, "md", "dpd")
-        self.assertEqual(self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0)["choice"], 126)
+        # the zero-floor balance estimate 63 C / G = 143 (126 launched: a partial grant)
+        self.assertEqual(self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0)["choice"], 143)
         grow = self.consult(ctl, self.segment("seg01", 126, cpu=cpu(126), gpu=13.0, seed=2), 126, 1)
         self.assertEqual((grow["choice"], grow["action"]), (252, "grow"))
         result = self.consult(ctl, self.segment("seg02", 252, cpu=cpu(252), gpu=13.0, seed=3), 252, 2)
@@ -895,11 +899,11 @@ class DecisionRuleTests(unittest.TestCase):
         self.assertLess(now["record"]["regret_s"], 5.0)
 
     def test_a_change_inside_the_slots_held_does_not_wait_for_one_beyond_them(self):
-        # 4 running, 6 held, a node of 6 slots more reachable: 8 (beyond the slots held) is
+        # 4 running, 6 held, 8 reachable on a further node: 8 (beyond the slots held) is
         # predicted fastest but waits for its lazy gate; 6, inside them, is taken now
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         seg = self.segment("seg00", 4, windows=10, cycles=20, cpu=40.0, gpu=10.0)
-        result = self.consult(ctl, seg, 4, 0, held=6, reachable=12, remaining=10000, cost=5.0, node_slots=6,
+        result = self.consult(ctl, seg, 4, 0, held=6, reachable=8, remaining=10000, cost=5.0, node_slots=6,
                               **self.onto_new_node(cost=5.0))
         self.assertEqual((result["choice"], result["action"]), (6, "grow"))
         self.assertGreater(result["record"]["lcb_saving_ms"], 0.0)
@@ -955,9 +959,10 @@ class DecisionRuleTests(unittest.TestCase):
         self.assertLess(abs(result["choice"] - 99), 12)
 
     def test_growth_beyond_the_slots_held_spans_several_nodes(self):
-        # 32-slot nodes, 126 held; 63 and 126 measured, so the trust region (2 x 126)
-        # admits three further nodes (158, 190, 222) and the model, far below the
-        # balance point, predicts the largest fastest: one boundary takes all three
+        # 32-slot nodes, 126 held; 63 and 126 measured, so the trust region (the zero-floor
+        # balance estimate 2336, beyond 2 x 126) admits four further nodes (158, 190, 222,
+        # 254) and the model, far below the balance point, predicts the largest fastest:
+        # one boundary takes all four
         # (owner, 2026-10-20; the one-node rule limited the step to 158 before)
         cpu = scaling(30000.0, 3.0)
         ctl = controller.Controller(self.run_dir, "md", "dpd")
@@ -966,7 +971,7 @@ class DecisionRuleTests(unittest.TestCase):
         candidates = list(range(1, 127)) + [158, 190, 222, 254]
         result = self.consult(ctl, self.segment("seg01", 126, cpu=cpu(126), gpu=13.0, seed=2), 126, 1,
                               held=126, reachable=255, candidates=candidates)
-        self.assertEqual((result["choice"], result["action"], result["needs_slots"]), (222, "grow", 96))
+        self.assertEqual((result["choice"], result["action"], result["needs_slots"]), (254, "grow", 128))
         self.assertEqual(result["record"]["held_ranks"], 126)
         self.assertEqual(result["record"]["floor_source"], "online")
         # without the candidates node_slots prices the step but no longer bounds it: the trust region does
@@ -980,26 +985,26 @@ class DecisionRuleTests(unittest.TestCase):
                 (seg / f"{peer}_monitor.jsonl").write_text("\n".join(lines) + "\n")
             last = self.consult(ctl, seg, n, index, held=126, reachable=1023, node_slots=32,
                                 candidates=[63] if index == 0 else None)
-        self.assertEqual((last["choice"], last["action"]), (252, "grow"))
-        # and without either, only the trust region: 2 x 126
+        self.assertEqual((last["choice"], last["action"]), (1023, "grow"))
+        # and without either, only the trust region: the balance estimate 2336, so the reachable 1023
         ctl = controller.Controller(pathlib.Path(self.tmp.name) / "no-candidates", "md", "dpd")
         free = self.consult(ctl, other / "seg01", 126, 1, held=126, reachable=1023)
-        self.assertEqual(free["choice"], 252)
+        self.assertEqual(free["choice"], 1023)
 
     def test_a_count_beyond_the_trust_region_is_credited_at_its_edge(self):
         # one count (7 ranks, 70 ms CPU, accelerator 13 ms, prior b = 0) and one
         # whole node above the 7 held: the candidate 70 lies 10x away. It is
-        # credited with the saving the model predicts at the trust edge 14 (70 -> 35
-        # ms), not with its own (70 -> 13 ms).
+        # credited with the saving the model predicts at the trust edge, the zero-floor
+        # balance estimate 7 C / G = 37 (70 -> 13.2 ms; 2 x 7 before 2026-10-25).
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         seg = self.segment("seg00", 7, cpu=70.0, gpu=13.0, sigma=0.001)
         candidates = list(range(1, 8)) + [70]
         result = self.consult(ctl, seg, 7, 0, held=7, reachable=70, remaining=100000, cost=10.0,
                               candidates=candidates)
         record = result["record"]
-        self.assertEqual((result["choice"], result["action"], record["credited_at"]), (70, "grow", 14))
-        self.assertAlmostEqual(record["saving_ms"], 35.0, delta=0.5)
-        # a transition the credited gain does not repay, though the uncredited one would
+        self.assertEqual((result["choice"], result["action"], record["credited_at"]), (70, "grow", 37))
+        self.assertAlmostEqual(record["saving_ms"], 56.8, delta=0.5)
+        # a transition (with the acquisition's deferral) the credited gain does not repay
         (pathlib.Path(self.tmp.name) / "costly").mkdir()
         ctl = controller.Controller(pathlib.Path(self.tmp.name) / "costly", "md", "dpd")
         result = self.consult(ctl, seg, 7, 0, held=7, reachable=70, remaining=1000, cost=45.0,
@@ -1469,9 +1474,11 @@ class RepairRoundTwoTests(unittest.TestCase):
         # rollover model's counts near 126 are faster than 252 but not than 126
         cpu = scaling(1470.0, 3.0, 0.1)
         ctl = controller.Controller(self.run_dir, "md", "dpd")
-        self.assertEqual(self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0)["choice"], 126)
+        # the zero-floor balance estimate 63 C / G = 158 (126 launched: a partial grant)
+        self.assertEqual(self.consult(ctl, self.segment("seg00", 63, cpu=cpu(63), gpu=13.0), 63, 0)["choice"], 158)
         grow = self.consult(ctl, self.segment("seg01", 126, cpu=cpu(126), gpu=13.0, seed=2), 126, 1)
-        self.assertEqual(grow["choice"], 252)
+        # the balance estimate 126 C / G = 264 lies beyond 2 x 126: the reachable 255 (252 launched)
+        self.assertEqual(grow["choice"], 255)
         result = self.consult(ctl, self.segment("seg02", 252, cpu=cpu(252), gpu=13.0, seed=3), 252, 2)
         self.assertEqual(result["record"]["floor_source"], "online-rollover")
         self.assertEqual((result["choice"], result["action"]), (126, "revert"))
@@ -1747,8 +1754,11 @@ class RepairRoundThreeTests(unittest.TestCase):
                                0.7 + controller.UNMEASURED_PATH_S + controller.UNMEASURED_PATH_PER_RANK_S * 126)
         self.assertEqual((record["acquisition_s"], record["acquisition_source"]),
                          (controller.ACQUISITION_BOUND_S, "bound"))
+        # a growth: the saving the acquisition defers at its expected value, and the transition back
+        # at the chance the step is not faster (owner, 2026-10-25)
+        expected = controller.expected_positive(record["saving_ms"], record["se_saving_ms"])
         self.assertAlmostEqual(record["required_gain_s"], record["transition_cost_s"] + record["acquisition_s"]
-                               * record["lcb_saving_ms"] / record["t_current_ms"], places=3)
+                               * expected / record["t_current_ms"] + record["undo_s"], places=3)
         # the lazy gate waits for the transition bound (800 exchanges x 12 ms so far), not the acquisition
         self.assertIn(f"of the {record['transition_cost_s']:.2f} s transition", result["reason"])
         # once a boundary onto two nodes and a satellite acquisition are measured, they are used

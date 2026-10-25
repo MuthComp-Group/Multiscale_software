@@ -142,7 +142,7 @@ chosen by wall time.
 Decision. Among the allowed counts (grid candidates when the manager
 passes them, not banned, at most the reachable ceiling) within the trust
 region, from n_min / TRUST_FACTOR to TRUST_FACTOR x the largest count
-observed, the pick is the count with the smallest predicted cycle, ties
+observed or the zero-floor balance estimate (below), the pick is the count with the smallest predicted cycle, ties
 going to a measured count, then to the count nearest the current one.
 Above the slots held the candidates step in whole nodes and one boundary
 may take several of them (owner, 2026-10-20; before, one node per
@@ -155,7 +155,7 @@ when the region reaches past the slots held but holds no candidate above
 them (60 -> 126 directly, not 60 -> 62 -> 126 with 62 a candidate); such
 a count is credited with no more saving
 than the model predicts at the region's edge, the farthest the model is
-extrapolated. A change to m is made when
+extrapolated. A release to m < n is made when
 
     LCB = saving(m) - q SE(saving(m)) > 0,
     H * LCB > transition cost,           and
@@ -167,7 +167,20 @@ quantile at the declared rate: Z, or, once the
 between-segment variance enters (it is pooled from few same-count pairs
 early in a run), the Student-t quantile at its Welch degrees of freedom
 (``drift_quantile``; 12.7 at one pair, 2.78 at four, Z as they grow or
-when no drift is measured). The start-up segment (seg00, launched from the
+when no drift is measured). A growth to m > n is decided on its expected
+gain (owner, 2026-10-25): its saving is resolved at Z (saving(m) - Z SE >
+0) and
+
+    H E+ > transition cost + A E+ / T + P(slower) x transition back,
+
+with E+ = E[max(saving, 0)] of the saving's normal distribution (a slower
+outcome is measured at the next stationary consult and undone, so it counts
+as no saving, ``expected_positive``) and P(slower) its chance, and R(m)
+gates it as above. A growth is verified and reverted when it ran slower,
+so the 97.5% bound at the drift quantile, which one same-count pair (the
+null relaunch) widened to 5-12 standard errors, held E3's seventh and
+twelfth jobs at 242 ranks for the rest of the run with 434 or 442 predicted
+29% and 16% faster at three standard errors. The start-up segment (seg00, launched from the
 scripts' top) is not pooled once its null relaunch measured a step beyond
 the matched windows' noise: its launch then differs systematically, and
 the pair it forms with the null relaunch measures that step, not drift
@@ -237,9 +250,14 @@ not gate, or, on an exact tie, when it is a measured count inside the
 slots held (ties go to a measured count; one beyond the slots held, which
 needs new nodes, does not win a tie); otherwise the best count it does not
 gate is taken.
-The trust region is the factor TRUST_FACTOR alone, inside the slots held
-(held slots are free) and above them (since 2026-10-20; one whole node per
-boundary applied above them before).
+The trust region reaches TRUST_FACTOR x the largest count observed, or, when
+farther and the CPU peer is the slower, the zero-floor balance estimate n C/G
+(``_reach``; owner, 2026-10-25): under C(m) = a/m + b with b >= 0 the balance
+count lies at or beyond it, so a step there stops short of the balance point
+by what the floor holds back and never overshoots it (from 62 ranks at 54 ms
+against an accelerator at 13.7 ms, 245 rather than 124). It applies inside
+the slots held (held slots are free) and above them (since 2026-10-20; one
+whole node per boundary applied above them before).
 The transition cost is, in
 order, "measured" (the largest ``cost_s`` of the manager's ``transition``
 events in ``segments.jsonl`` for the path the boundary takes: the current
@@ -501,7 +519,22 @@ IMBALANCE_MAX = 1.0
 # the rest of the run, while a false alarm costs one relaunch, because the
 # replacement's comparison with the blamed segment refutes it and the
 # manager returns the hosts (_replacement_check, Manager.settle_replacement).
+# E3's twelfth job showed the limit of this one signal for slower cores: the
+# EPYC 7713P node raised the rest by 6.99% of the cycle and passed (how the
+# other hosts' wait for its ranks splits between the Pair and Comm timers
+# varies from run to run); PAIR_WORK_RISE tests slower cores directly.
 COMM_EXCESS_SHARE = 0.07
+# Rise of the pair work, ranks x the mean Pair time per exchange, by which a
+# growth's prediction miss blames the hosts it added for slower cores
+# (_comm_excess): equal cores share the same work, so the pair work does not
+# grow with the count, while ranks on slower cores take longer for their
+# share. Over the matched windows of E3's twelve jobs it rose by +10.5% to
+# +12.4% at all five steps onto the EPYC 7713P node (62 -> 126, half the
+# ranks on it) and by at most -0.3% at the 25 other growth steps and
+# replacements (clean hosts, and the EPYC 7543 nodes, whose cores are not
+# slower). The bound lies between the two with a margin of about 4% to each;
+# a false alarm costs one relaunch, as for COMM_EXCESS_SHARE.
+PAIR_WORK_RISE = 0.07
 # Counts evaluated per consult, a bound on its cost: a larger pool is thinned
 # to a geometric sample (spacing below 0.3% over a factor-4 range), which the
 # smooth model resolves as well as every count, keeping the measured counts
@@ -732,6 +765,14 @@ def expected_max(m1, s1, m2, s2):
         return max(m1, m2)
     alpha = (m1 - m2) / theta
     return m1 * _cdf(alpha) + m2 * _cdf(-alpha) + theta * _phi(alpha)
+
+
+def expected_positive(mu, sigma):
+    """E[max(X, 0)] of X ~ N(mu, sigma^2): the saving a step delivers when the slower outcome is undone."""
+    if sigma <= 0.0:
+        return max(mu, 0.0)
+    z = mu / sigma
+    return mu * _cdf(z) + sigma * _phi(z)
 
 
 def _solve(matrix, vector):
@@ -2850,7 +2891,10 @@ class Controller:
         balance = self._balance(op, n, cpu_fit)
         if balance is not None:
             record["balance_pick"] = balance
-        pool = self._pool(n, held, reachable, candidates, observed)
+        reach = self._reach(op, n)
+        if reach is not None and reach > TRUST_FACTOR * max(observed):
+            record["reach"] = reach
+        pool = self._pool(n, held, reachable, candidates, observed, reach)
         if failed and failed[0] is not None and failed[0] not in pool:
             pool = sorted(pool + [failed[0]])      # a revert may return to a count off the grid set
         home = self.probe_home
@@ -2929,34 +2973,57 @@ class Controller:
                 return None
             return now[0] + -(-(m - capacity) // node_slots), now[1]
 
-        lo, hi = self._trust(observed)
+        lo, hi = self._trust(observed, reach)
         credit = max(0, exchanges_at_count - self._lazy_mark)
         seen = self._lazy_seen
         self._lazy_mark = exchanges_at_count
         self._lazy_seen = (min(pool + ([seen[0]] if seen else [])), max(pool + ([seen[1]] if seen else [])))
+        # A growth is decided on its expected gain (owner, 2026-10-25). A growth that runs no
+        # faster is measured at the next stationary consult and undone (_verify), so it is taken
+        # when its saving is resolved at the declared rate under the normal quantile Z, not at
+        # the Student-t quantile of a drift that one or two same-count pairs estimate (12.7 at
+        # one pair: E3's seventh and twelfth jobs held 242 ranks for the rest of the run while
+        # 434 or 442 was predicted 29% and 16% faster at three standard errors), and when the
+        # saving expected over the exchanges left (a slower outcome undone counts as none,
+        # expected_positive) repays the transition, the saving the acquisition defers, and the
+        # transition back weighted by the chance the step is not faster. A release, which a
+        # failed verification cannot undo cheaply once the slots are given back, keeps the
+        # lower bound at the drift quantile.
+        growth_model = model if quantile == Z else _Model(
+            n, observed, cpu_fit, acc_fit, op["kappa_cpu"], op["kappa_gpu"], shape, Z, gpu_quantile)
         scored = []
         for m in pool:
-            model_m, saving, se, _, _ = model.evaluate(m)
+            grow = m > n
+            use, q = (growth_model, Z) if grow else (model, quantile)
+            model_m, saving, se, _, _ = use.evaluate(m)
             # a count beyond the trust region (the snap to a whole-node candidate) is
             # credited with no more than the model predicts at the region's edge
             edge = int(math.floor(hi)) if m > hi else (max(1, int(math.ceil(lo))) if m < lo else None)
             if edge is not None and edge != m:
-                at_edge = model.evaluate(edge)
+                at_edge = use.evaluate(edge)
                 if at_edge[1] < saving:
                     model_m, saving, se = at_edge[:3]
                 else:
                     edge = None
             else:
                 edge = None
-            lcb = saving - quantile * se
+            lcb = saving - q * se
             c, acq, _ = cost_for(m)
-            gain_s = remaining * lcb * ratio / 1000.0
-            # The run goes on at n while a satellite starts: the acquisition costs no wall time
-            # itself, it defers the saving by the exchanges it lasts (acq / cycle), so it charges
-            # the gate that much of the saving at its lower bound (owner, 2026-10-17)
-            deferred = acq * lcb / model.model_n if acq and lcb > 0.0 and model.model_n > 0 else 0.0
-            scored.append([m, model_m, saving, se, lcb, gain_s, 0.0, c, (lcb > 0.0, gain_s > c + deferred, True),
-                           edge, acq, deferred])
+            undo = 0.0
+            if grow:
+                mu, sd = saving * ratio, se * ratio
+                expected = expected_positive(mu, sd)
+                gain_s = remaining * expected / 1000.0
+                deferred = acq * expected / op["cycle"] if acq and op["cycle"] > 0.0 else 0.0
+                undo = (_cdf(-mu / sd) if sd > 0.0 else float(mu <= 0.0)) * cost
+            else:
+                gain_s = remaining * lcb * ratio / 1000.0
+                # The run goes on at n while a satellite starts: the acquisition costs no wall time
+                # itself, it defers the saving by the exchanges it lasts (acq / cycle), so it charges
+                # the gate that much of the saving at its lower bound (owner, 2026-10-17)
+                deferred = acq * lcb / model.model_n if acq and lcb > 0.0 and model.model_n > 0 else 0.0
+            scored.append([m, model_m, saving, se, lcb, gain_s, 0.0, c,
+                           (lcb > 0.0, gain_s > c + deferred + undo, True), edge, acq, deferred, undo, grow])
 
         def distance(item):
             # among equal predictions a measured count first, then the one nearest n
@@ -3039,21 +3106,31 @@ class Controller:
                 record["lazy_side"] = self._regret_side
 
         def describe(s, key="pick"):
-            m, model_m, saving, se, lcb, gain_s, regret_s, c, _, edge, acq, deferred = s
+            m, model_m, saving, se, lcb, gain_s, regret_s, c, _, edge, acq, deferred, undo, grow = s
             out = {key: m, f"t_{key}_ms": model_m * ratio, "saving_ms": saving * ratio,
                    "se_saving_ms": se * ratio, "lcb_saving_ms": lcb * ratio,
                    "relative_saving": saving / model.model_n if model.model_n else 0.0,
-                   "predicted_gain_s": gain_s, "required_gain_s": c + deferred, "regret_s": regret_s}
+                   "predicted_gain_s": gain_s, "required_gain_s": c + deferred + undo, "regret_s": regret_s}
+            if grow:
+                # the gain is the expected one (the growth gate); its lower bound takes Z
+                out["expected_gain"] = True
+                out["undo_s"] = undo
             if acq:
                 out["deferred_s"] = deferred
             if edge is not None:
                 out["credited_at"] = edge
             return out
 
-        def charged(c, acq, deferred):
-            """The cost text of a gate: the transition, plus the saving an acquisition defers."""
-            return f"{c:.2f} s" + (f" plus the {deferred:.2f} s of saving its {acq:.0f} s acquisition defers"
+        def charged(s):
+            """The cost text of a scored count's gate: the transition, plus the saving an acquisition
+            defers, plus (a growth) the transition back weighted by the chance it is not faster."""
+            c, acq, deferred, undo = s[7], s[10], s[11], s[12]
+            text = f"{c:.2f} s" + (f" plus the {deferred:.2f} s of saving its {acq:.0f} s acquisition defers"
                                    if acq else "")
+            return text + (f" plus {undo:.2f} s for undoing it if it is not faster" if s[13] and undo >= 0.005 else "")
+
+        def gain_text(s):
+            return "expected gain" if s[13] else "gain"
 
         if n > reachable:
             # the slots no longer place the count running: the fastest predicted
@@ -3112,14 +3189,19 @@ class Controller:
             # wait: the windows the verification matched were run at the slow cycle already). The
             # manager blames and replaces the hosts (replacement_ready) or refuses
             # (replacement_refused), after which the measurement stands.
+            # The relaunch is judged like a growth (owner, 2026-10-25): its outcome is measured
+            # against the blamed segment and a refuted blame is undone (_replacement_check), so the
+            # miss is resolved at Z and its expected value over the exchanges left must repay the
+            # transition and the saving the acquisition defers.
             rep = self._replace
             ex = rep["excess"]
             saving = float(ex["miss_ms"])
-            lcb = saving - quantile * float(ex["se_miss_ms"])
+            lcb = saving - Z * float(ex["se_miss_ms"])
+            expected = expected_positive(saving, float(ex["se_miss_ms"]))
             c = cost_for(n)[0]
             acq, acq_source = acquisition_cost(records, acquisition_s)
-            deferred = acq * lcb / op["cycle"] if acq and lcb > 0.0 and op["cycle"] > 0.0 else 0.0
-            gain_s = remaining * lcb / 1000.0
+            deferred = acq * expected / op["cycle"] if acq and op["cycle"] > 0.0 else 0.0
+            gain_s = remaining * expected / 1000.0
             detail = dict(comm_excess=ex, pick=n, t_pick_ms=float(ex["t_predicted_ms"]), saving_ms=saving,
                           se_saving_ms=float(ex["se_miss_ms"]), lcb_saving_ms=lcb,
                           relative_saving=saving / op["cycle"] if op["cycle"] else 0.0,
@@ -3129,14 +3211,20 @@ class Controller:
                 detail["deferred_s"] = deferred
             if lcb > 0.0 and gain_s > c + deferred:
                 state["predicted_ms"] = float(ex["t_predicted_ms"])
+                if ex.get("signal") == "pair work":
+                    where = (f"the pair work (ranks x Pair time) rose {ex['pair_work_rise']:.1%} "
+                             f"({ex['pair_before_ms']:.2f} ms at {rep['from']} -> {ex['pair_after_ms']:.2f} ms at {n})")
+                else:
+                    where = (f"the rest of the cycle outside the pair compute rose {ex['rise_ms']:.2f} ms "
+                             f"({ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms, "
+                             f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle)")
+                cost_text = f"{c:.2f} s" + (f" plus the {deferred:.2f} s of saving its {acq:.0f} s acquisition "
+                                            f"defers" if acq else "")
                 return finish(n, f"{prefix}comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms "
-                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and the rest of the cycle "
-                                 f"outside the pair compute rose {ex['rise_ms']:.2f} ms ({ex['rest_before_ms']:.2f} "
-                                 f"-> {ex['rest_after_ms']:.2f} ms, "
-                                 f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle); a relaunch "
+                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and {where}; a relaunch "
                                  f"at {n} on other hosts, predicted saving {detail['relative_saving']:.1%} (lower "
-                                 f"bound {lcb / op['cycle']:.1%}), gain {gain_s:.2f} s over {remaining} exchanges "
-                                 f"exceeds the transition cost {charged(c, acq, deferred)}",
+                                 f"bound {lcb / op['cycle']:.1%}), expected gain {gain_s:.2f} s over {remaining} "
+                                 f"exchanges exceeds the transition cost {cost_text}",
                               action="replace", **detail)
             self._replace = None
             record["comm_excess"] = dict(ex, replacement="does not pay", predicted_gain_s=gain_s,
@@ -3162,9 +3250,9 @@ class Controller:
                               **detail)
             state["predicted_ms"] = chosen[1] * ratio
             reason = (f"{prefix}change {n} -> {m}: predicted saving {detail['relative_saving']:.1%} "
-                      f"(lower bound {detail['lcb_saving_ms'] / op['cycle']:.1%}), gain "
+                      f"(lower bound {detail['lcb_saving_ms'] / op['cycle']:.1%}), {gain_text(chosen)} "
                       f"{chosen[5]:.2f} s over {remaining} exchanges exceeds the transition cost "
-                      f"{charged(chosen[7], chosen[10], chosen[11])}")
+                      f"{charged(chosen)}")
             return finish(m, reason, **detail)
 
         if point is None:
@@ -3181,12 +3269,12 @@ class Controller:
             return finish(n, prefix + "pick equals the current allocation; holding", converged=True, pick=n)
         detail = describe(point)
         detail.update(cost_for(point[0])[2])
-        m, _, saving, se, lcb, gain_s, regret_s, c, gates, _, acq, deferred = point
+        m, _, saving, se, lcb, gain_s, regret_s, c, gates = point[:9]
         if not gates[0]:
             return finish(n, f"{prefix}predicted saving {detail['relative_saving']:.1%} at {m} ranks is within "
                              f"the noise (lower bound {lcb * ratio:.3f} ms); holding", converged=True, **detail)
-        return finish(n, f"{prefix}predicted gain {gain_s:.2f} s over {remaining} exchanges at {m} ranks "
-                         f"does not exceed the transition cost {charged(c, acq, deferred)}; holding",
+        return finish(n, f"{prefix}predicted {gain_text(point)} {gain_s:.2f} s over {remaining} exchanges at {m} "
+                         f"ranks does not exceed the transition cost {charged(point)}; holding",
                       converged=True, **detail)
 
     def _shape(self, geometry):
@@ -3239,10 +3327,28 @@ class Controller:
         return int(math.ceil((op["cpu"] - floor) * n / (op["gpu"] - floor) - 1e-9))
 
     @staticmethod
-    def _trust(observed):
-        """(lo, hi) of the trust region: n_min / TRUST_FACTOR to TRUST_FACTOR x n_max observed."""
+    def _trust(observed, reach=None):
+        """(lo, hi) of the trust region: n_min / TRUST_FACTOR to TRUST_FACTOR x n_max observed, or to
+        reach (_reach, the zero-floor balance estimate) when that lies farther."""
         counts = sorted(observed)
-        return counts[0] / TRUST_FACTOR, TRUST_FACTOR * counts[-1]
+        hi = TRUST_FACTOR * counts[-1]
+        return counts[0] / TRUST_FACTOR, max(hi, reach) if reach is not None else hi
+
+    @staticmethod
+    def _reach(op, n):
+        """n C / G, the count that balances the peers if C(n) scales ideally, while the CPU peer is the slower.
+
+        Under C(m) = a/m + b with b >= 0 the balance count n (C - b) / (G - b)
+        lies at or beyond it whenever C > G, so a step there cannot overshoot
+        the balance point: it only stops short of it by what the floor holds
+        back (owner, 2026-10-25; a model fitted on one count otherwise grew
+        62 -> 126 -> 242 where its own balance estimate was 245). None when
+        the CPU peer is not the slower.
+        """
+        cpu, gpu = op.get("cpu"), op.get("gpu")
+        if not cpu or not gpu or cpu <= gpu:
+            return None
+        return n * cpu / gpu
 
     def _probe_pick(self, scored, observed, n, lo, no_slower, cpu_fit, acc_fit):
         """The scored count a safety boundary may relaunch at to measure the release direction, else None.
@@ -3311,10 +3417,10 @@ class Controller:
             return m
         return max(1, reachable)
 
-    def _pool(self, n, held, reachable, candidates, observed):
+    def _pool(self, n, held, reachable, candidates, observed, reach=None):
         """Counts other than n this consult may choose: allowed, inside the trust region."""
         counts = sorted(observed)
-        lo, hi = self._trust(observed)
+        lo, hi = self._trust(observed, reach)
 
         def allowed(m):
             return self.min_ranks <= m <= reachable and m != n and not self.is_banned(m)
@@ -3433,29 +3539,36 @@ class Controller:
         return max(0.0, statistics.fmean(d * d - w for d, w in pairs))
 
     def _comm_excess(self, p, seg, relaunch_var):
-        """Attribute a growth's prediction miss to the rest of the cycle, over the matched windows.
+        """Attribute a growth's prediction miss to the hosts it added, over the matched windows.
 
         The growth stood (no slower than the count left), but the cycle at
         the new count may still miss the cycle the decision predicted
         (t_predicted_ms, the pick's modelled cycle, with the saving's error):
         the rest of the cycle beyond the Pair timer (communication, neighbor
-        lists, fixes) is compared between the matched windows of the segment
-        before the change and the regime at the new count. Returns the
-        numbers, with "excess" True when the miss is significant, the rise
-        of the rest is significant, and the rise is at least
-        COMM_EXCESS_SHARE of the cycle measured: the model's own errors
+        lists, fixes) and the pair work (ranks x the Pair timer) are compared
+        between the matched windows of the segment before the change and the
+        regime at the new count. Returns the numbers, with "excess" True when
+        the miss is significant and either the pair work rose significantly
+        by at least PAIR_WORK_RISE (slower cores: ``signal`` "pair work"), or
+        the rise of the rest is significant and at least COMM_EXCESS_SHARE of
+        the cycle measured (``signal`` "rest"): the model's own errors
         (the prior's floor, the grid's imbalance) lie in the compute and
         leave the rest of the cycle within a few percent of it (one clean
         replacement of ten jobs: 9.2%, which _replacement_check undoes), while a
         slow host raises it, by its communication (E3 jobs 5, 6 and 8: two
         EPYC 7543 nodes, the Pair time unchanged, the rest up 14-22% of the
         cycle) or by its slower cores, which the other hosts' ranks wait
-        for (jobs 8 and 9: an EPYC 7713P node, 15-19%); the hosts the
+        for (jobs 8 and 9: an EPYC 7713P node, 15-19%, but 6.99% in job 12,
+        which the pair work caught at +11.5%: how that wait splits between
+        the Pair and Comm timers varies from run to run, while the slower
+        cores' own Pair time always raises the pair work); the hosts the
         boundary added are then the suspect. The rise's share of the miss
         cannot tell a slow-compute host holding half the ranks from the
         model's error (it sits near one half: job 8 fired at 0.54, job 9
-        did not at 0.47). None without a prediction, Timer categories,
-        matched windows, or after a refuted blame.
+        did not at 0.47). The pair work compares the ranks of the segment
+        before (a growth's count left, a replacement's own count) with the
+        new ones. None without a prediction, Timer categories, matched
+        windows, or after a refuted blame.
         """
         try:
             back, to = int(p.get("from") or 0), int(p.get("to") or 0)
@@ -3483,11 +3596,30 @@ class Controller:
         se_miss = math.sqrt((se_a * med_a) ** 2 + se_pred ** 2 + relaunch_var * med_a * med_a)
         rise = med_ra - med_rb
         se_rise = math.sqrt((se_ra * med_ra) ** 2 + (se_rb * med_rb) ** 2 + relaunch_var * med_ra * med_ra)
+        missed = miss > Z * se_miss
+        rest = rise > Z * se_rise and rise >= COMM_EXCESS_SHARE * med_a
         out = {"t_predicted_ms": t_pred, "t_measured_ms": med_a, "se_measured_ms": se_a * med_a,
                "miss_ms": miss, "se_miss_ms": se_miss,
                "rest_before_ms": med_rb, "rest_after_ms": med_ra, "rise_ms": rise, "se_rise_ms": se_rise,
-               "windows": [len(rest_before), len(rest_after)],
-               "excess": bool(miss > Z * se_miss and rise > Z * se_rise and rise >= COMM_EXCESS_SHARE * med_a)}
+               "windows": [len(rest_before), len(rest_after)]}
+        # slower cores: the same pair work spread over more ranks takes ranks x Pair time longer
+        pair_before = [t[0] for t in before_timers if t[0] is not None]
+        pair_after = [w[5] for w in after if w[5] is not None]
+        cores = False
+        if len(pair_before) >= 2 and len(pair_after) >= 2:
+            med_pb, se_pb, _, _ = relative_se(pair_before)
+            med_pa, se_pa, _, _ = relative_se(pair_after)
+            # the ranks of the segment the windows before come from: the count left by a growth, the
+            # same count for a replacement's comparison with the blamed segment
+            ranks_before = int(prev[3]) if len(prev) > 3 and prev[3] else back
+            if med_pb:
+                work = to * med_pa / (ranks_before * med_pb) - 1.0
+                se_work = (1.0 + work) * math.sqrt(se_pa * se_pa + se_pb * se_pb + relaunch_var)
+                cores = work > Z * se_work and work >= PAIR_WORK_RISE
+                out.update(pair_before_ms=med_pb, pair_after_ms=med_pa, pair_work_rise=work, se_pair_work=se_work)
+        out["excess"] = bool(missed and (rest or cores))
+        if out["excess"]:
+            out["signal"] = "rest" if rest else "pair work"
         comm_before = [t[1] for t in before_timers if t[1] is not None]
         comm_after = [w[6] for w in after if w[6] is not None]
         if comm_before and comm_after:
