@@ -88,7 +88,10 @@ E3's thirteenth job (2026-10-25), the first run of those rules, grew 62 ->
 blamed the EPYC 7713P node, but the replacement's acquisition came 33 s
 after the growth's, and the pool, which calls the scheduler at most once a
 minute, answered with no slots, read as a refusal; the replacement now
-waits out that minute (Status 2026-10-25, job 13).
+waits out that minute (Status 2026-10-25, job 13). The owner then had the
+CPU service split by the LAMMPS timers, after a survey of other
+allocators' scaling models; replayed on the E3 jobs, not yet run (Status
+2026-10-25, timer split).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -123,6 +126,109 @@ supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
 ## Status 2026-10-25
+
+**Timer-split CPU model (owner, 2026-10-25, the recommendation of a survey
+of other allocators' scaling models; implemented, uncommitted, not yet
+run).** At a count not measured, the CPU peer's service is now split by the
+LAMMPS Timer categories the monitor already records: the work (Pair +
+Neigh) scales as 1/n, Comm as the sub-domain surface n^(-2/3) with its own
+value once a segment spans several nodes (the one-node value until then),
+and the rest of the service is held. Nothing is fitted
+(`controller._fit_timers`); a/n + b remains for telemetry without the
+timers, and `Policy.timers` switches the split off for an ablation.
+- **Why.** The survey (workflow wf_e71eb446-6f6, about 80 allocators, each
+  entry re-read against its source): allocators that resize during a run
+  use a/n + b or simpler and refit it each run (DynRM 2025, Wang et al.
+  2023, Ko et al. 2010, DS2); richer models take their extra terms from
+  per-phase timers (CESMTuner: component errors from up to 46% to about
+  10%; Ding et al. 2019: a N/P + b plus halo and log2 P terms from two
+  counts, within 16%) or from offline probes at 5-12 counts, which this
+  tool does not run. None fits more free parameters to the 2-4 counts one
+  run measures.
+- **Prediction error on the real telemetry of the 14 E3 runs.** The
+  controller's own code at each run's decision points (exact replay),
+  predicting the next count the run measured: on clean hosts (15 steps)
+  5.7% mean error, bias -1.2%, at most -13% and +21% (job 7's 242, where 62
+  and 126 carried 6 ms of rest that 242 did not), against 13.3%, bias
+  -3.7%, at most -22% and +26% for a/n + b (the b = 0 prior: -13% to -22%
+  at one count; fits through two counts read the step off the first node
+  as a floor: up to +26%). Job 13's first step: 13.5 ms predicted, 13.8
+  measured (a/n + b: 10.8). Every later measured count from every decision
+  point (29 predictions on clean hosts): 6.6% against 16.9%. Both miss the
+  13 slow-host steps (the split by -24% on average, at most -35%), which
+  the host check takes up. Pair x n falls 8-11% from 62 to 506 (the
+  satellites' Genoa and Xeon cores are faster than the base node's);
+  Modify stays near 0.3 ms and is kept with the rest; Comm x n^(2/3) is
+  1.7-2.3 times its one-node value on two to six nodes. The ghost volume
+  of the exact LAMMPS grid and of a cube predicted no better (6.5% and
+  7.0%); the surface law needs no geometry and has no jumps between
+  neighbouring candidates.
+- **Error and slow hosts.** Its model error is the misfit of
+  leave-one-out predictions among the measured counts (none that needs a
+  Comm only the left-out count measured), zero until such a pair exists.
+  Each count carries the CPU peer's hosts (the windows' `solver_by_host`)
+  and its node count from them, and the controller reads the hosts the
+  manager blamed for a comm excess (`comm_excess` events in
+  segments.jsonl; none once a replacement refuted the blame). A
+  prediction from the count running to a larger one keeps the hosts it
+  runs on, so its misfit leaves out the pairs that straddle the blamed
+  hosts (one count on them, one off: they measure those hosts) and keeps
+  pairs of counts both on them; every other prediction takes the misfit
+  of every pair. Two simpler variants failed in the closed loop: leaving
+  the blamed count out of every misfit released 722 or 782 -> 442 (jobs
+  12 and 5) on a prediction from 286 that the blamed count's own miss
+  contradicted, and undid it; leaving it only out of growth predictions
+  from itself grew past blames laid on modelled counts in jobs 5, 6 and
+  12 (2-3% slower).
+- **Closed-loop replays** (`cluster/e3_replay.py --closed`, the split
+  against `--timers-off`, same tool). Job 13: 62 -> 286 -> 506 -> 946,
+  3.57x against 3.48x. The hold at 506 is gone: it came from the a/n + b
+  line through the slow 506 point (floor 5.9 +- 1.9 ms, within two
+  standard errors of the GPU's 9.0 ms: "CPU-bound at any allocation", and
+  946's saving within the noise), the rollover term used only in the
+  first consults at 506; the split, from 506's own measurement, predicts
+  946 20.5% faster and grows once the lazy gate's regret repays the 44 s
+  transition, at exchange 26,319. On job 13's own telemetry (exact mode)
+  the same code grows 506 -> 946 at window 136, where the run held. Jobs
+  5, 6 and 12 hold at the count on blamed hosts, 2.19x, 2.44x and 2.14x
+  against 2.15x, 2.40x and 2.11x; job 8 2.37x against 2.31x. Job 7: the
+  same path 62 -> 242 -> 434, 3.38x against 3.41x (the first step waits
+  10 windows longer: the split's 64% predicted saving, against the
+  prior's 73.5% and 69% measured, accrues the lazy regret more slowly).
+  Jobs 0-4 and 9-11 within 1%. Counts no run measured are modelled from
+  that run's own a/n + b, so the closed-loop walls beyond the measured
+  counts are model estimates.
+- **Review.** An adversarial review of the change (4 reviewers, 13
+  findings each checked by a skeptic; 12 upheld) found: a replacement
+  segment whose check refuted or cleared the blame was itself treated as
+  blamed (job 8's exact replay then grew 242 -> 1914 with no model error);
+  a reload restored replaced segments' measurements that the live
+  controller had set aside; the current count's node side came only from
+  the segment's transition event (missing on a continuation's or a
+  retry's first segment) and a count's side from the manager's per-count
+  node map alone (missing without a pool); a current count without both
+  peers' service raised out of consult; the balance bisected at
+  non-integer counts the node map does not hold; the docstring's figures
+  mislabelled. All fixed as described above; a reload now rebuilds the
+  live controller's observations and blamed hosts (checked on jobs 8, 10,
+  11 and 13).
+- **Replay tool.** Modelled telemetry now scales Pair and Neigh by the
+  template's count over n and gives Comm what md(n) leaves beside the
+  template's rest, and the CPU peer waits at the barrier when md(n) falls
+  below the accelerator's busy time (before, its active service stayed at
+  the accelerator's). The closed loop blames the hosts a boundary added
+  (a `comm_excess` event, as the manager writes) and refuses their
+  replacement, as job 13's manager did; the exact mode reveals a
+  segment's `comm_excess` event to the consults after it (before, only
+  events up to the segment's transition); `--timers-off` replays a/n + b
+  (ignored for code without the split). 433 unit tests and the
+  acceptance test pass; no test changed (none writes the timers, so the
+  split never engages in them).
+- **Open.** No cluster run yet; the next E3 job would run it beside the
+  replacement-spacing fix. The lazy gate is unchanged: in job 13's replay
+  it holds a 2.5 ms saving behind a 44 s transition for 17,000 exchanges.
+  The paper (manuscript/main.tex) still describes a/n + b, the model of
+  the featured run 13.
 
 **E3's thirteenth job, the first run of the expected-gain rules (b1de99fd):
 62 -> 286 -> 506 in two steps, 730 s against 2,591 s static at 62, 3.55x,
@@ -3172,6 +3278,7 @@ cores, one GPU):
 
 | Date | Decision | Consequence |
 | --- | --- | --- |
+| 2026-10-25 | Owner, after a survey of other allocators' scaling models: the CPU service at a count not measured is split by the LAMMPS timers (work as 1/n, Comm as the sub-domain surface with its own value on several nodes, the rest held), nothing fitted; a/n + b stays for telemetry without timers. | `controller._fit_timers`, `Policy.timers`; `e3_replay.py --timers-off`; Status 2026-10-25, timer split. |
 | 2026-10-20 | Owner: a growth step may take several whole nodes in one boundary, as many as the trust region (2x the largest count measured) admits; the lazy gate stays as it is; held nodes are sized as they are (per-candidate node counts from the manager) and the CUSUM's scale ignores bursts. The replay is kept as `cluster/e3_replay.py`. | `controller._pool`, `mapped_nodes`, `_without_bursts`; `manager.nodes_for`, `growth_boundary`; Status 2026-10-20. |
 | 2026-10-18 | Owner: E3's comparison adds the queue wait of the equivalent static k-node job, option A: probe jobs asking what each static job would measure the wait, and the run time comes from E3's measured cycles. The static baseline stays one launch: its start-up transient is the one auto's first segment shows, and E0's launch effect does not appear in E3. | `cluster/queue_survey.sh`, `cluster/queue_report.py`, `e3_report.py` comparison; Status 2026-10-18. |
 | 2026-10-18 | Owner: E3 should reach 374. The start-up segment (seg00) leaves the between-segment drift pool once its null relaunch measured a step beyond the matched windows' noise (E0's open finding "First segment slower"; E3: -3.0 to -5.4%); its pair with the null relaunch measures that step, not drift. | `controller.py` `_between`, `_startup_step`; Status 2026-10-18. |

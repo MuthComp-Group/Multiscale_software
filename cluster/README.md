@@ -573,11 +573,14 @@ plan the log does not record, one node per 64 slots.
 In a closed loop (`--closed`) the code decides on the run's telemetry, a
 count the run never measured modelled from the controller's last fit,
 and the path and wall time are printed against the static run (with the
-fourth job's own code it gives 1,155 s against the 1,156 s measured):
+fourth job's own code it gives 1,155 s against the 1,156 s measured).
+`--timers-off` replays the a/n + b model in place of the timer split
+(2026-10-25):
 
 ```bash
 python3 cluster/e3_replay.py cluster/results/e3_<J>                 # the current code against the run's decisions
 python3 cluster/e3_replay.py cluster/results/e3_<J> --closed        # the current code's own path, modelled where unmeasured
+python3 cluster/e3_replay.py cluster/results/e3_<J> --closed --timers-off   # the same with a/n + b
 git worktree add ../mscouple_<commit> <commit>                      # the code the run ran (code_md5.txt, env.txt git line)
 python3 cluster/e3_replay.py cluster/results/e3_<J> --code ../mscouple_<commit>
 ```

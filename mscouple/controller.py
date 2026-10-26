@@ -56,8 +56,49 @@ same-count boundary (the null relaunch first) as the matched-window change
 beyond the windows' own error.
 
 Model. Each observed rank count keeps its measured operating point. At an
-unobserved count m the CPU peer's active service follows T(n) = a/n + b
-from the nearest observed count k, C(m) = C(k) + a (1/m - 1/k):
+unobserved count m the CPU peer's active service is predicted from the
+observed count k nearest m (log scale, the current count on a tie). When
+the CPU peer's monitor windows carry the LAMMPS Timer categories (fix
+mui/multiscale writes them unless the input turns the timers off), the
+service is split by them (``_fit_timers``; owner, 2026-10-25, after a
+survey of other allocators' models: the richer ones take their terms from
+the code's own phase timers, as CESMTuner and Ding et al. 2019 do, not
+from more free parameters fitted to the few counts a run measures):
+
+    C(m) = C(k) + W(k) (k/m - 1) + M(j) (j/m)^((d-1)/d) - M(k)
+
+W is the work, the Pair and Neigh timers, which equal cores share, so it
+scales as 1/m; M is the Comm timer (the halo exchange, and the wait at it
+for ranks that hold more atoms), scaled as a d-dimensional sub-domain's
+surface; the rest of the service (Modify, output, the MUI exchange, the
+loop) stays at k's. j is the observed count nearest m on m's side of one
+node (single-node or multi-node, by the node counts the manager gives), k
+itself while m's side has none measured: a first step off the first node
+takes the on-node Comm, an optimistic prior (Pollux's) until a multi-node
+segment measures it (in the ten E3 runs that measured 126 ranks on clean
+hosts, Comm rose 4-33% there, on two or three hosts, against 62 on one,
+and fell as the surface law says beyond). Nothing is fitted. Replayed
+exactly on the fourteen E3 runs, the split predicted the CPU service at
+the next count each run measured on clean hosts (15 steps) within 5.7% on
+average (bias -1%, at most -13% and +21%), against 13.3% for a/n + b below
+(the prior b = 0 at one count: -13% to -22%; fits through two counts read
+the step off the first node as a floor: up to +26%), and every later count
+measured from every decision point (29 predictions) within 6.6% against
+16.9%; the steps onto slow hosts are missed by both (the split by 24% on
+average, at most 35%), which the slow-host test (_comm_excess) takes up.
+Its error beyond the measurements' is the misfit of leave-one-out
+predictions among the observed counts (each from its nearest other count,
+unless that needs a Comm only the left-out count measured), zero until
+such a pair exists, growing with log2(m / n_max) beyond the counts as
+below. A prediction from the count running to a larger one keeps the
+hosts it runs on, so its misfit leaves out the pairs that straddle hosts
+the manager blamed for a comm excess (a count on them and one off them:
+they measure those hosts, not the model); every other prediction takes
+the misfit of every pair. The run is "CPU-bound at any allocation" when
+the rest alone, the service the split approaches, is not significantly
+below the accelerator's. Telemetry
+without the timers takes T(n) = a/n + b from the nearest observed count
+k, C(m) = C(k) + a (1/m - 1/k):
 
 * one count: a from the prior floor b (``Policy.b_ms``, default 0, the
   direction in which growth is predicted to pay most, which the trust
@@ -292,7 +333,8 @@ alone.
 Probe (design limit O1). A run that holds a count no measurement lies below
 predicts no release faster: the CPU service below the lowest count
 observed follows the prior's ideal scaling (the slowest a release can be
-on strong scaling alone) and the accelerator's service is flat while g1 is
+on strong scaling alone), or the timer split, which also rises toward
+fewer ranks, and the accelerator's service is flat while g1 is
 the prior, so an accelerator that slows with the CPU load (the desktop's
 host-side step), or a rollover, is never seen from a start at the ceiling.
 A converged hold there (no count predicted faster) names in its record the
@@ -353,7 +395,9 @@ count significantly faster than that one (a rollover the third count
 reveals), not merely faster than the failed count, against which that
 move is verified; the lazy gate is waived, the regret being measured.
 Only an identified model replaces a revert: the unidentified prior
-predicted the change that failed. When such a replacement fails too and
+predicted the change that failed (the timer split, which fits nothing,
+predicts from the counts measured, the failed one included, and may).
+When such a replacement fails too and
 the failed count it left is banned, it returns to the count the first
 change left (``revert_home``), measured faster; a replacement lying
 between those two counts bans its own count alone, since its region
@@ -1034,14 +1078,16 @@ class Policy:
     """Priors, and the developer switches the simulator ablates; the manager uses the defaults.
 
     b_ms and g1_ms are priors, replaced by the run's own fits as soon as
-    those are accepted. lazy and rollover switch the lazy-capacity
-    provisioning gate and the P1.3 rollover term off for an ablation.
+    those are accepted. lazy, rollover and timers switch the lazy-capacity
+    provisioning gate, the P1.3 rollover term and the timer-split CPU model
+    off for an ablation.
     """
 
     b_ms = 0.0        # prior for the CPU active-service floor
     g1_ms = 0.0       # prior for the accelerator's growth per CPU rank
     lazy = True       # a gated change waits until its accumulated regret repays the transition
     rollover = True   # fit a/n + b + c h(n) once three counts are observed
+    timers = True     # split the CPU service by the LAMMPS Timer categories when the telemetry has them
 
     def __init__(self, **overrides):
         for key, value in overrides.items():
@@ -1111,6 +1157,11 @@ def summarize_windows(windows):
     if excess:
         _, sd, _, tau = summarize(excess)
         out["se_excess"] = MEDIAN_SE * sd / math.sqrt(max(1.0, len(excess) / tau))
+    # the CPU peer's work (Pair + Neigh timers) and Comm timer, which split its service (_fit_timers),
+    # when every window carries them
+    if windows and all(len(w) > 7 and None not in (w[5], w[6], w[7]) for w in windows):
+        for key, values in (("work", [w[5] + w[7] for w in windows]), ("comm", [w[6] for w in windows])):
+            out[key], out[f"se_{key}"], _, _ = relative_se(values)
     return out
 
 
@@ -1123,7 +1174,8 @@ class SegmentTelemetry:
     peers have reported it (aligned by ``cycle_start``). The first aligned
     window is the post-restart transient and is kept apart. Later windows
     enter the regime, a deque of at most STATS_SPAN entries of (cycle_ms,
-    cpu_active_ms, gpu_active_ms, cpu ranks, cycles); once the regime is
+    cpu_active_ms, gpu_active_ms, cpu ranks, cycles, and the CPU peer's
+    Pair, Comm and Neigh timers, None without them); once the regime is
     stationary and spans ARM_EFFECTIVE effective windows, a CUSUM watches
     every new window and an alarm restarts the regime at the estimated
     change point.
@@ -1139,6 +1191,7 @@ class SegmentTelemetry:
         self.windows = 0
         self.exchanges = 0
         self.first = None
+        self.hosts = set()            # the CPU peer's hosts (short names), from the windows' solver_by_host
         self.steady_seen = 0
         self.regime = collections.deque(maxlen=STATS_SPAN)
         self.regime_exchanges = 0     # exchanges since the regime started (not bounded by the span)
@@ -1172,11 +1225,16 @@ class SegmentTelemetry:
     def _add(self, cpu, acc):
         self.windows += 1
         self.exchanges += cpu["cycles"]
-        # (cycle, cpu active, accelerator active, ranks, cycles, pair timer, comm timer): the two Timer
-        # categories attribute a prediction miss to the compute or the rest of the cycle (_comm_excess)
+        # (cycle, cpu active, accelerator active, ranks, cycles, pair timer, comm timer, neigh timer):
+        # the Timer categories attribute a prediction miss to the compute or the rest of the cycle
+        # (_comm_excess) and split the CPU service for the model (_fit_timers)
         window = (cpu["cycle_ms_mean"], monitor.active_service_ms(cpu),
                   monitor.active_service_ms(acc), cpu["ranks"], cpu["cycles"],
-                  _timer(cpu, "timer_pair_ms_mean"), _timer(cpu, "timer_comm_ms_mean"))
+                  _timer(cpu, "timer_pair_ms_mean"), _timer(cpu, "timer_comm_ms_mean"),
+                  _timer(cpu, "timer_neigh_ms_mean"))
+        by_host = cpu.get("solver_by_host")
+        if isinstance(by_host, dict) and by_host:
+            self.hosts = {str(h).split(".", 1)[0] for h in by_host}
         if self.first is None:
             self.first = window
             return
@@ -1552,6 +1610,8 @@ class _Model:
             return 0.0, 0.0
         if kind == "prior":
             return None, 0.0
+        if kind == "timers":
+            return self.cpu_fit["increment"](m, k)
         a = self.cpu_fit["a"]
         g = [1.0 / m - 1.0 / k]
         if kind == "rollover":
@@ -1575,9 +1635,17 @@ class _Model:
             return (anchor_cpu - floor) * k / m + floor
         return anchor_cpu + increment
 
-    def misfit_sd(self, m):
-        """Model misfit at m: the residual scale, growing with the log distance outside the counts."""
+    def misfit_sd(self, m, k=None):
+        """Model misfit at m: the residual scale, growing with the log distance outside the counts.
+
+        The timer split's prediction from the current count to a larger one
+        takes the misfit without the pairs that straddle blamed hosts
+        (``misfit_kept``, _fit_timers): the hosts it runs on stay in the
+        allocation above it, and its own measurement carries them.
+        """
         s = self.cpu_fit.get("misfit", 0.0)
+        if k == self.n and m > self.n and "misfit_kept" in self.cpu_fit:
+            s = self.cpu_fit["misfit_kept"]
         if not s:
             return 0.0
         if m > self.hi_obs:
@@ -1736,7 +1804,7 @@ class _Model:
                 terms.append(lambda s: (self._cpu_at(m, k, obs["cpu"] + s * sd_k), gpu, self.model_n))
                 terms.append(lambda s: (cpu, gpu, self.cycle(cpu_n + s * sd_n, gpu_n, s_n)))
             _, var_increment = self._cpu_increment(m, k)
-            extra = math.sqrt(var_increment + (self.misfit_sd(m) * cpu) ** 2)
+            extra = math.sqrt(var_increment + (self.misfit_sd(m, k) * cpu) ** 2)
             if extra > 0.0:
                 terms.append(lambda s: (cpu + s * extra, gpu, self.model_n))
         sd_g = self.sd_gpu_now
@@ -1877,6 +1945,10 @@ class Controller:
         self._replace = None
         self._tainted_dirs = set()
         self._blame_refuted = False
+        # the hosts the manager blamed for a comm excess (its comm_excess events in segments.jsonl,
+        # short names): a pair of counts one of which ran on them and one not measures those hosts
+        # rather than the model's form (_fit_timers); none once a replacement refuted the blame
+        self._blamed_hosts = set()
         # the count a manager's probe left (Probe): a return target the pool keeps, candidate or
         # not, so a probe that measured slower can be undone under the ordinary rule
         self.probe_home = None
@@ -1905,6 +1977,10 @@ class Controller:
                     continue      # a damaged or half-written line
                 if isinstance(record, dict):
                     self._absorb(record)
+        # a replaced segment's measurement is set aside, as the controller that ran it did once its
+        # telemetry left that segment (_segment, replace_hosts)
+        for d in self._tainted_dirs:
+            self._drop_observations(d)
 
     def _absorb(self, record, own=False):
         self.banned.update(int(n) for n in record.get("banned", []) or [])
@@ -2091,6 +2167,9 @@ class Controller:
                 if isinstance(item.get("acquisition_s"), (int, float)):
                     self._transitions.append({"event": "grow", "acquisition_s": item["acquisition_s"],
                                               "gained_slots": item.get("gained_slots")})
+            elif item.get("event") == "comm_excess":
+                # the hosts the manager blamed (Manager.replacement_ready), replaced or not
+                self._blamed_hosts.update(str(h).split(".", 1)[0] for h in item.get("blamed_hosts") or [])
             elif item.get("event") == "retry":
                 # the manager's retry of a failed segment: a reload learns of it here
                 # (forget_segment tells a controller held through the failure)
@@ -2386,6 +2465,25 @@ class Controller:
                           else (other.get("se_cycle") or 0.0) for other in ops if other.get("cycle")]
                 if errors:
                     entry["var_excess"] = 1.0 / sum(1.0 / max(e * e, TIE * TIE) for e in errors)
+                # the work and Comm timers of the timer split (_fit_timers), when every segment of the
+                # count measured them, each with the CPU service's between-segment variance; and the
+                # node count the count ran on
+                if all(other.get("work") is not None and other.get("comm") is not None for other in ops):
+                    for key in ("work", "comm"):
+                        weights, values = [], []
+                        for other in ops:
+                            rel = (other.get(f"se_{key}") or 0.0) ** 2 + between.get("cpu", 0.0)
+                            weights.append(1.0 / max(max(rel, TIE * TIE) * other[key] ** 2, 1e-300))
+                            values.append(other[key])
+                        total = sum(weights)
+                        entry[key] = sum(w * v for w, v in zip(weights, values)) / total
+                        entry[f"var_{key}"] = 1.0 / total
+                nodes = [int(other["nodes"]) for other in ops if isinstance(other.get("nodes"), int) and other["nodes"] > 0]
+                if nodes:
+                    entry["nodes"] = max(nodes)
+                hosts = sorted({str(h) for other in ops for h in (other.get("hosts") or ())})
+                if hosts:
+                    entry["hosts"] = hosts
                 out[ranks] = entry
         if n in out and op.get("gpu"):
             # the accelerator's service at every count comes from the current
@@ -2557,6 +2655,139 @@ class Controller:
         detail["model"] = "a/n + b + c h(n)"
         return {"kind": "rollover", "a": a3, "b": b3, "c": c3, "cov": sub,
                 "source": "online-rollover", "cpu_bound": False, "misfit": misfit3}
+
+    @staticmethod
+    def _fit_timers(observed, n, gpu, multi, blamed, dimension=3):
+        """The timer-split CPU model (kind "timers", module docstring) and its record detail, else (None, None).
+
+        Used when every observed count measured the work (the Pair and Neigh
+        timers) and the Comm timer. A prediction at m from the observed count
+        k nearest it (_Model.anchor) adds to k's service the change of the
+        work, W(k) (k/m - 1), and of the Comm, M(j) (j/m)^h - M(k), h = (d -
+        1)/d; j is the observed count nearest m on m's side of one node
+        (multi(m): True beyond one node, None when unknown), k itself when k
+        lies on that side or none does; the rest of k's service stands. Its
+        variance is the components' (each with the CPU service's
+        between-segment variance), the model's misfit apart.
+
+        The misfit is the relative scale, beyond the measurements' noise, of
+        leave-one-out predictions: each observed count from its nearest other
+        one at a spread of at least MIN_RELATIVE_SPREAD (closer counts measure
+        drift), unless the left-out count alone measured its side's Comm (a
+        first step off one node rests on the prior, which no other measurement
+        tests); zero until such a pair exists. blamed holds the counts measured
+        on hosts the manager blamed for a comm excess (their replacement
+        refused). A prediction from the count running to a larger one
+        (_Model.misfit_sd) keeps the hosts it runs on, so it takes the misfit
+        without the pairs that straddle the blamed hosts (one count on them,
+        the other not: they measure those hosts, not the model's form;
+        ``misfit_kept``), a pair of counts both on them included; a prediction
+        from any other count, whose hosts need not be its anchor's (a release
+        from a blamed count to one between it and an earlier count, predicted
+        from the earlier one), takes the misfit of every pair, which a blamed
+        count's miss raises.
+        The floor, the service the model approaches as the work and the
+        surface vanish, is the rest of the current count's service; the run is
+        labelled CPU-bound when the floor is not significantly below the
+        accelerator's service gpu and no observed count's service lies
+        significantly below it (label only).
+        """
+        counts = sorted(observed)
+        if n not in observed or any(observed[k].get("work") is None or observed[k].get("comm") is None
+                                    for k in counts):
+            return None, None
+        halo = (dimension - 1.0) / dimension
+        side = {k: (observed[k]["nodes"] > 1 if observed[k].get("nodes") else None) for k in counts}
+
+        def change(m, k, target, sources):
+            """(C(m) - C(k), its variance) from k, the Comm from the nearest source on side target."""
+            obs, j = observed[k], k
+            if target is not None and side[k] != target:
+                same = [c for c in sources if side[c] == target]
+                if same:
+                    j = min(same, key=lambda c: (abs(math.log(m / c)), c))
+            ratio = (j / m) ** halo
+            value = obs["work"] * (k / m - 1.0) + observed[j]["comm"] * ratio - obs["comm"]
+            var = (k / m - 1.0) ** 2 * obs["var_work"]
+            if j == k:
+                var += (ratio - 1.0) ** 2 * obs["var_comm"]
+            else:
+                var += ratio * ratio * observed[j]["var_comm"] + obs["var_comm"]
+            return value, max(var, 0.0)
+
+        def leave_one_out(kept_hosts):
+            """(misfit, [[from, to, relative error], ...]) of the predictions among the observed counts,
+            without the pairs that straddle the blamed hosts when kept_hosts."""
+            errors, noise, loo = [], [], []
+            for j in counts:
+                # without straddling pairs, each count is predicted from the nearest one on its own kind
+                # of hosts (on the blamed hosts or off them)
+                sources = [c for c in counts if c != j and (not kept_hosts or (c in blamed) == (j in blamed))]
+                others = [i for i in sources if abs(j - i) / (j + i) >= MIN_RELATIVE_SPREAD]
+                if not others:
+                    continue
+                i = min(others, key=lambda c: (abs(math.log(j / c)), c))
+                if side[j] is not None and side[i] != side[j] and not any(side[c] == side[j] for c in sources):
+                    continue          # the left-out count alone measured its side's Comm
+                value, var = change(j, i, side[j], sources)
+                cpu_j = observed[j]["cpu"]
+                e = (observed[i]["cpu"] + value) / cpu_j - 1.0
+                errors.append(e * e)
+                noise.append((observed[i]["var_cpu"] + observed[j]["var_cpu"] + var) / (cpu_j * cpu_j))
+                loo.append([i, j, e])
+            if not errors:
+                return 0.0, loo
+            return math.sqrt(max(0.0, statistics.fmean(errors) - statistics.fmean(noise))), loo
+
+        # every pair, and (for a prediction from the count running to a larger one, which keeps its hosts)
+        # the pairs that do not straddle the blamed hosts
+        misfit, loo = leave_one_out(False)
+        kept, _ = leave_one_out(True)
+
+        def increment(m, k):
+            return change(m, k, multi(m), counts)
+
+        here = observed[n]
+        floor = here["cpu"] - here["work"] - here["comm"]
+        sd_floor = math.sqrt(max(here.get("var_cpu_now", here["var_cpu"]) + here["var_work"] + here["var_comm"], 0.0))
+        cpu_bound = floor + Z * sd_floor >= gpu and all(
+            observed[k]["cpu"] + Z * math.sqrt(max(observed[k]["var_cpu"], 0.0)) >= gpu for k in counts)
+
+        def balance(level):
+            """The smallest count at which the model anchored on n reaches the service level, None if never
+            (bisection over counts, each on its side of one node, multi)."""
+            def at(m):
+                return here["cpu"] + increment(m, n)[0]
+            if here["cpu"] > level:
+                if floor >= level:
+                    return None
+                lo, hi = n, 2 * n
+                while at(hi) > level:
+                    lo, hi = hi, 2 * hi
+                    if hi > 10 ** 12:
+                        return None
+            else:
+                lo, hi = 1, n
+                if at(1) <= level:
+                    return 1
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if at(mid) > level else (lo, mid)
+            return hi
+
+        fit = {"kind": "timers", "b": max(floor, 0.0), "source": "timers", "cpu_bound": cpu_bound,
+               "misfit": misfit, "misfit_kept": kept, "increment": increment, "balance": balance}
+        detail = {"rest_ms": floor, "halo_exponent": halo,
+                  "work_ms": {str(k): observed[k]["work"] for k in counts},
+                  "comm_ms": {str(k): observed[k]["comm"] for k in counts}}
+        nodes = {str(k): observed[k]["nodes"] for k in counts if observed[k].get("nodes")}
+        if nodes:
+            detail["nodes"] = nodes
+        if loo:
+            detail.update(loo=loo, misfit=misfit)
+        if blamed & set(counts):
+            detail.update(blamed=sorted(blamed & set(counts)), misfit_kept=kept)
+        return fit, detail
 
     def _fit_accelerator(self, observed, quantile=Z):
         """g1 of G(n) = g0 + g1 n: fitted when significantly positive and conditioned, else the prior.
@@ -2768,6 +2999,25 @@ class Controller:
                 waiting = f"verifying {self.pending['from']} -> {self.pending['to']}: "
             return finish(n, f"{waiting}telemetry not stationary ({why}); holding", windows_needed=need)
         state["stationary"] = True
+        # the CPU peer's hosts (its monitor's solver_by_host) and their number, which place the count on
+        # one side of one node for the timer split's Comm and tell the hosts the slow-host test blamed
+        # (_fit_timers); without hosts in the telemetry, the node count of the segment's transition event,
+        # else the manager's for n, else an earlier segment's at n
+        current_nodes = len(seg.hosts) or None
+        if current_nodes is None:
+            now_key = current_transition_key(self._segment_records(), segment_index)
+            if now_key and isinstance(now_key[0], int) and now_key[0] > 0:
+                current_nodes = now_key[0]
+            elif isinstance(new_nodes, dict) and isinstance(new_nodes.get(n), int) and new_nodes[n] > 0:
+                current_nodes = new_nodes[n]
+            else:
+                earlier = [o["nodes"] for (_, ranks), o in self.observations.items()
+                           if ranks == n and isinstance(o.get("nodes"), int) and o["nodes"] > 0]
+                current_nodes = earlier[-1] if earlier else None
+        if seg.hosts:
+            op["hosts"] = sorted(seg.hosts)
+        if current_nodes is not None:
+            op["nodes"] = current_nodes
         record["operating_point"] = op
         self.observations[(str(segment_dir), n)] = op
         self._seg_stationary = True
@@ -2791,6 +3041,40 @@ class Controller:
         observed = self._observed(n, op, current, between)
         shape = self._shape(geometry)
         cpu_fit, fit_detail = self._fit_cpu(observed, op["gpu"], shape, quantile)
+
+        mapping = ({int(c): int(v) for c, v in new_nodes.items() if isinstance(v, int) and v > 0}
+                   if isinstance(new_nodes, dict) else {})
+
+        def multi(m):
+            """Whether a segment at m runs on more than one node, None when unknown.
+
+            The node count the manager gives for m, else for the candidates around it (more ranks
+            never run on fewer nodes); else, with node_slots, beyond the first node's share of the slots
+            held (as held_nodes_for places them); else the side of the count running, for a count beyond
+            it on that side (more ranks than a multi-node count, fewer than a single-node one).
+            """
+            if mapping:
+                if m in mapping:
+                    return mapping[m] > 1
+                if any(c <= m and v > 1 for c, v in mapping.items()):
+                    return True
+                if any(c >= m and v == 1 for c, v in mapping.items()):
+                    return False
+            if node_slots and held > 0:
+                return m > held - (-(-held // node_slots) - 1) * node_slots
+            if current_nodes is not None and (m >= n if current_nodes > 1 else m <= n):
+                return current_nodes > 1
+            return None
+
+        if self.policy.timers:
+            # the timer split replaces the a/n + b family when every observed count measured the
+            # timers; floor_fit keeps the line's numbers beside it (the reports read them)
+            blamed_hosts = set() if self._blame_refuted else self._blamed_hosts
+            blamed = {k for k, entry in observed.items() if blamed_hosts & set(entry.get("hosts") or ())}
+            timers, timers_detail = self._fit_timers(observed, n, op["gpu"], multi, blamed,
+                                                     2 if (geometry or {}).get("dimension") == 2 else 3)
+            if timers is not None:
+                cpu_fit, fit_detail = timers, dict(fit_detail, model="timers", timers=timers_detail)
         if self._relaunch_due is not None:
             pair = self._relaunch_pair(seg, self._relaunch_due)
             self._relaunch_due = None
@@ -3320,7 +3604,10 @@ class Controller:
 
     @staticmethod
     def _balance(op, n, cpu_fit):
-        """Balance count A / (G - b) from the current operating point (record and ceiling reason)."""
+        """Balance count A / (G - b) from the current operating point (record and ceiling reason); with
+        the timer split, the count at which its prediction from the current count reaches G."""
+        if cpu_fit["kind"] == "timers":
+            return cpu_fit["balance"](op["gpu"]) if op.get("gpu") else None
         floor = cpu_fit["b"] if cpu_fit["kind"] in ("prior", "fit") else None
         if floor is None or op["cpu"] <= floor or op["gpu"] <= floor:
             return None
@@ -3357,7 +3644,8 @@ class Controller:
         accelerator's dependence on the CPU count (g1) not accepted, predicts
         no release faster, so it never learns of one. Below the lowest count
         observed the CPU service follows the prior's ideal scaling (b = 0: on
-        strong scaling alone, the slowest a release can be) and the
+        strong scaling alone, the slowest a release can be), or the timer
+        split, which also rises toward fewer ranks, and the
         accelerator's service is flat (g1 = 0), so an accelerator that slows
         with the CPU load, or a rollover, stays unseen; a start at the
         ceiling, where the derived start lands on one node, is the common

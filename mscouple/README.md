@@ -257,8 +257,12 @@ let a resubmitted job continue the previous one.
   operating point (median cycle and each peer's active service, with a
   noise estimate that includes the load drift the run shows) and predicts
   an unmeasured count from the nearest measured one: the CPU peer's service
-  as `a/n + b`, fitted from the run itself, plus a strong-scaling rollover
-  term shaped by your box's ghost volume once three counts are measured;
+  split by the LAMMPS timers it reports (the Pair and Neigh work scaled as
+  1/n, the Comm time as a sub-domain's surface, with its own value once the
+  run spans more than one node, the rest held; nothing fitted), or, when
+  your script turns LAMMPS's timers off, as `a/n + b`, fitted from the run
+  itself, plus a strong-scaling rollover term shaped by your box's ghost
+  volume once three counts are measured;
   the accelerator peer's service from its current measurement plus a
   per-rank slope when the run shows one (never below the smallest service
   measured; a slope measured precisely across rank changes far enough apart

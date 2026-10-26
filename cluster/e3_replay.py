@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The controller of an E3 auto run, replayed offline: exactly, or in a closed loop.
 
-    python cluster/e3_replay.py DIR [--closed] [--lazy-off] [--no-bursts] [--code PATH]
+    python cluster/e3_replay.py DIR [--closed] [--lazy-off] [--timers-off] [--no-bursts] [--code PATH]
 
 DIR is an E3 directory (cluster/results/e3_<job id>). Every input comes from
 it: the auto run's manager.log (the consults, and the grid lines with the
@@ -28,7 +28,14 @@ measured replays its recorded windows, relabelled in cycles (cycled from its
 eleventh window when the segment runs longer); a count it never ran replays
 the run's last segment, its bursts at the median, with the CPU peer's active
 service scaled by the controller's last fit md(n) = a/n + b and the cycle
-never below the accelerator's busy time: a model estimate. A pick above the
+never below the accelerator's busy time (the CPU peer waits the rest at the
+barrier), its Pair and Neigh timers scaled by the template's count over n
+and its Comm timer taking what md(n) leaves beside the template's rest: a
+model estimate, the run's own a/n + b, not the timer split. A replacement
+of hosts a comm excess blamed is refused (the replay has no telemetry of
+other hosts), as job 13's manager refused it, after the manager's blame of
+the hosts the boundary added (a comm_excess event, every added host: no
+class information). A pick above the
 slots held waits for a satellite while the run goes on at the count running
 (the run's acquisitions in order, then their median); the grant is the slots
 asked, on whole nodes of node_slots, and the manager's node counts price each
@@ -39,7 +46,9 @@ cycles past the cycle read after the decision, as the manager places it.
 Prints the path, each decision and the wall time against the static run's,
 and the counts whose telemetry is modelled.
 
---lazy-off: the controller with Policy(lazy=False). --no-bursts: in the
+--lazy-off: the controller with Policy(lazy=False). --timers-off: with
+Policy(timers=False), the a/n + b family in place of the timer split
+(code from 2026-10-25 on). --no-bursts: in the
 closed loop, a measured count's windows farther than the CUSUM's decision
 interval from its median (a burst on a node) replaced by its median window.
 --code PATH: mscouple imported from PATH, a checkout of another commit (git
@@ -269,6 +278,18 @@ def exact(run, C, policy):
                         for r in run.events[revealed:upto + 1]:
                             h.write(json.dumps(r) + "\n")
                     revealed = upto + 1
+            # the manager's events inside the segment before this consult: a blame's comm_excess event,
+            # written after the consult at its window, and the grow events of its replacement
+            while revealed < len(run.events):
+                r = run.events[revealed]
+                blame = (r.get("event") == "comm_excess" and r.get("segment") == seg
+                         and int(r.get("window") or 0) < c["window"])
+                if not (blame or (r.get("event") == "grow" and r.get("replacement") and revealed > 0
+                                  and run.events[revealed - 1].get("event") in ("comm_excess", "grow"))):
+                    break
+                with open(out / "segments.jsonl", "a") as h:
+                    h.write(json.dumps(r) + "\n")
+                revealed += 1
             rec = records.get(i)
             reveal(seg, int(rec["windows"]) if rec and rec.get("windows") else c["window"])
             n = run.ranks(seg)
@@ -356,6 +377,7 @@ class Loop:
         self.later = statistics.median(grants) if grants else run.bound_acquisition(C)
         self.bound = run.bound_acquisition(C)
         self.modelled = set()
+        self.refused = 0           # replacements of blamed hosts the replay refused
         # the node counts as the manager of the code passes them: per candidate (since 2026-10-20), or the
         # nodes held plus one, a boundary that adds one node's slots
         self.mapping = "{count: node count}" in (C.Controller.consult.__doc__ or "")
@@ -378,22 +400,41 @@ class Loop:
 
     def synthetic(self, m):
         """The template with the CPU peer's active service scaled to md(m), the cycle never below the
-        accelerator's busy time, and its Pair timer scaled as equal cores share the same pair work
-        (template count / m; the controller's pair-work test reads it)."""
+        accelerator's busy time (the CPU peer waits the rest at the barrier), and its timers split as
+        the template's: Pair and Neigh scaled as equal cores share the same work (template count / m;
+        the pair-work test reads Pair), the rest of the service held, and Comm taking what remains of
+        md(m) (the timer split reads the three); where md(m) leaves less than the scaled work beside the
+        rest (far below the template's count), the work takes what is left and Comm none."""
         f = self.md(m) / self.md(self.template_count)
         share = self.template_count / m
         out = []
         for a, b in self.template:
             a, b = dict(a), dict(b)
-            delta = (a["cycle_ms_mean"] - a["barrier_ms_mean"]) * (1.0 - f)
-            delta = min(delta, b["barrier_ms_mean"]) if delta > 0 else delta
+            active = a["cycle_ms_mean"] - a["barrier_ms_mean"]
+            saving = active * (1.0 - f)
+            delta = min(saving, b["barrier_ms_mean"]) if saving > 0 else saving
             a["cycle_ms_mean"] -= delta
+            a["barrier_ms_mean"] += saving - delta
             b["cycle_ms_mean"] -= delta
             b["barrier_ms_mean"] -= delta
             a["solver_ms_max"] = a.get("solver_ms_max", 0.0) * f
-            for key in ("timer_pair_ms_mean", "timer_pair_ms_max"):
-                if isinstance(a.get(key), (int, float)):
-                    a[key] = min(a[key] * share, a["cycle_ms_mean"])
+            split = [a.get(f"timer_{k}_ms_mean") for k in ("pair", "neigh", "comm")]
+            if all(isinstance(v, (int, float)) for v in split):
+                rest = active - sum(split)
+                room = max(active - saving - rest, 0.0)
+                work = (split[0] + split[1]) * share
+                scale = share * (min(1.0, room / work) if work > 0.0 else 1.0)
+                for key in ("timer_pair_ms_mean", "timer_pair_ms_max", "timer_neigh_ms_mean", "timer_neigh_ms_max"):
+                    if isinstance(a.get(key), (int, float)):
+                        a[key] *= scale
+                comm = max(room - a["timer_pair_ms_mean"] - a["timer_neigh_ms_mean"], 0.0)
+                if isinstance(a.get("timer_comm_ms_max"), (int, float)) and split[2] > 0:
+                    a["timer_comm_ms_max"] *= comm / split[2]
+                a["timer_comm_ms_mean"] = comm
+            else:
+                for key in ("timer_pair_ms_mean", "timer_pair_ms_max"):
+                    if isinstance(a.get(key), (int, float)):
+                        a[key] = min(a[key] * share, a["cycle_ms_mean"])
             out.append((a, b))
         return out
 
@@ -423,6 +464,8 @@ class Loop:
             events.write(json.dumps(r) + "\n")
             events.flush()
 
+        hosts = {}                 # segment -> the CPU peer's hosts in the windows written (short names)
+
         def write(seg, a, b):
             d = out / f"seg{seg:02d}"
             d.mkdir(exist_ok=True)
@@ -430,6 +473,7 @@ class Loop:
                 h.write(json.dumps(a) + "\n")
             with open(d / f"{run.acc}_monitor.jsonl", "a") as h:
                 h.write(json.dumps(b) + "\n")
+            hosts.setdefault(seg, set()).update(str(k).split(".", 1)[0] for k in a.get("solver_by_host") or {})
 
         # the start-up segment as recorded, its consults null-pending up to the null relaunch
         seg0 = [c for c in run.plan if c["seg"] == 0]
@@ -513,6 +557,16 @@ class Loop:
                     new_nodes=self.nodes_for(caps, held, cands) if self.mapping else len(caps) + 1,
                     launch_path="hostfile-ssh" if beyond else None,
                     acquisition_s=(acq_known if acq_known is not None else self.bound) if beyond else None)
+                if res["action"] == "replace":
+                    # the manager blames the hosts this boundary added (no class information here: all of
+                    # them) and records a comm_excess event; the replay has no telemetry of other hosts at
+                    # the count, so the replacement is refused, as job 13's manager refused it (the
+                    # scheduler's spacing), and the measurement stands
+                    added = hosts.get(seg, set()) - hosts.get(seg - 1, set())
+                    if added:
+                        record({"event": "comm_excess", "segment": seg, "blamed_hosts": sorted(added)})
+                    ctl.replacement_refused(out / f"seg{seg:02d}")
+                    self.refused += 1
                 interval = min(2 * interval, BACKOFF_MAX) if res["converged"] and res["stationary"] else 1
                 consult_at = j + interval
                 choice = res["choice"]
@@ -585,7 +639,8 @@ def closed(run, C, M, policy, no_bursts):
     line = f"  wall {wall:.1f} s"
     if run.static_wall:
         line += f" against the static run's {run.static_wall:.1f} s: {run.static_wall / wall:.2f}x"
-    print(line + (f"; modelled counts {sorted(loop.modelled)}" if loop.modelled else "; every count measured"))
+    print(line + (f"; modelled counts {sorted(loop.modelled)}" if loop.modelled else "; every count measured")
+          + (f"; {loop.refused} replacement(s) of blamed hosts refused" if loop.refused else ""))
     return 0
 
 
@@ -594,6 +649,7 @@ def main(argv):
     parser.add_argument("dir", type=pathlib.Path)
     parser.add_argument("--closed", action="store_true")
     parser.add_argument("--lazy-off", action="store_true")
+    parser.add_argument("--timers-off", action="store_true")
     parser.add_argument("--no-bursts", action="store_true")
     parser.add_argument("--code", type=pathlib.Path)
     args = parser.parse_args(argv[1:])
@@ -601,9 +657,12 @@ def main(argv):
     sys.path.insert(0, str(root.resolve()))
     from mscouple import controller as C, grid, manager as M    # noqa: E402  the code replayed
     run = Run(args.dir, grid)
-    policy = C.Policy(lazy=False) if args.lazy_off else None
+    switches = dict(lazy=False) if args.lazy_off else {}
+    if args.timers_off and hasattr(C.Policy, "timers"):
+        switches["timers"] = False      # code before 2026-10-25 has no timer split to switch off
+    policy = C.Policy(**switches) if switches else None
     print(f"{args.dir.name}: mscouple from {pathlib.Path(C.__file__).resolve().parent}"
-          + (", lazy gate off" if args.lazy_off else ""))
+          + (", lazy gate off" if args.lazy_off else "") + (", timer split off" if args.timers_off else ""))
     return closed(run, C, M, policy, args.no_bursts) if args.closed else exact(run, C, policy)
 
 
