@@ -529,7 +529,15 @@ faster), a step may reach the zero-floor balance estimate n C/G when that
 lies beyond twice the largest count measured (from 62 ranks about 245-320),
 and slower cores are also blamed when the pair work (ranks x mean Pair time)
 rises by 7% or more; the report's `comm excess:` line gives the pair work
-and the `signal` that fired (REALLOCATION.md, Status 2026-10-25).
+and the `signal` that fired (REALLOCATION.md, Status 2026-10-25). The
+thirteenth job (18165333), the first run of those rules, grew 62 -> 286 ->
+506 in two steps, each onto two whole idle nodes that started within 16 s,
+and finished 3.55x faster, the fastest E3 run. At 506 the check blamed the
+EPYC 7713P node (the rest of the cycle rose 16.1% of it), but the
+replacement's acquisition came 33 s after the growth's, inside the
+minute the pool leaves between scheduler calls, and was dropped as if the
+pool had no slots; since then the replacement waits out that minute, and
+the report shows the wait as a `grow: the replacement of ... waits` line.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each
@@ -557,6 +565,11 @@ with the telemetry the run's controller had then; with the code the run
 ran, every decision matches (E3's third and fourth jobs: 116 of 120
 consults identical and four holds with other numbers, and 342 of 342), and
 with later code the first difference shows where it leaves the run's path.
+A count beyond the slots held is priced on the nodes the manager named for
+it: the hosts held at their own sizes plus the nodes of the run's next
+grant (read from the `grow: satellite ... running on` lines), as
+`Manager.nodes_for` passes them since 2026-10-20; beyond that grant, whose
+plan the log does not record, one node per 64 slots.
 In a closed loop (`--closed`) the code decides on the run's telemetry, a
 count the run never measured modelled from the controller's last fit,
 and the path and wall time are printed against the static run (with the

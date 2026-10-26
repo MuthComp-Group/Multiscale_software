@@ -16,7 +16,9 @@ controller had then and the arguments the run's manager passed; each
 decision is compared with the run's (its decision record, else the reason
 the log gives). With the code the run ran, every decision matches; with
 later code, the first difference shows where that code would have left the
-run's path.
+run's path. The node counts a candidate beyond the slots held would run on
+are the manager's as far as the log shows them: the hosts held at their own
+sizes plus the nodes of the run's next grant (Run.nodes_held).
 
 closed (--closed): a closed loop on the code: the controller decides at the
 manager's consult schedule (from the second window of a segment, backing off
@@ -60,6 +62,8 @@ STAMP = r"^\[manager [\d:.]+\] "
 SEGMENT = re.compile(STAMP + r"segment (\d+): (\S+) ranks (\d+), window (\d+)")
 GRID = re.compile(STAMP + r"grid candidates for \S+ up to (\d+) ranks: .* (\d+) held, node (\d+) slots\)$")
 CONSULT = re.compile(STAMP + r"window (\d+), cycle (\d+): (.*)$")
+GRANT = re.compile(STAMP + r"grow: satellite (\d+) running on \S+ \(\+\d+ slots, [^:]+: ([^)]*)\)")
+RELEASED = re.compile(STAMP + r"segment \d+: satellite ([\d, ]+) \(.*\) released at this boundary")
 FIELDS = ("pick", "predicted_gain_s", "required_gain_s", "regret_s", "quantile", "deferred_s")
 FIRST_CONSULT, BACKOFF_MAX, LAUNCH_EXTRA_S, GAP_S = 2, 64, 0.6, 0.05
 
@@ -106,10 +110,22 @@ class Run:
         self.transitions = {r["segment"]: r for r in self.events if r.get("event") == "transition"}
         self.decisions = jsonl(auto / "decisions.jsonl")
         self.plan, self.cpu, ceiling, held, null = [], None, None, None, True
+        # the satellites granted in log order ({job, hosts: [(host, slots)]}) and the jobs a
+        # replacement released: the hosts each consult's manager held, and the next grant
+        self.grants, released = [], set()
         for line in (auto / "manager.log").read_text().splitlines():
             m = SEGMENT.match(line)
             if m:
                 seg, self.cpu = int(m.group(1)), m.group(2)
+                continue
+            m = GRANT.match(line)
+            if m:
+                hosts = [part.rsplit(" ", 1) for part in m.group(2).split(", ")]
+                self.grants.append(dict(job=m.group(1), hosts=[(h, int(s)) for h, s in hosts]))
+                continue
+            m = RELEASED.match(line)
+            if m:
+                released |= {job.strip() for job in m.group(1).split(",")}
                 continue
             m = GRID.match(line)
             if m:
@@ -121,7 +137,8 @@ class Run:
                 # acquisition, and the consult's line (its stop) after it
                 text = m.group(3)
                 self.plan.append(dict(seg=seg, window=int(m.group(1)), cycle=int(m.group(2)), text=text,
-                                      ceiling=ceiling, held=held, null=null))
+                                      ceiling=ceiling, held=held, null=null, grants=len(self.grants),
+                                      released=frozenset(released)))
                 if text.startswith("null relaunch at the same rank count"):
                     null = False
         self.acc = next(k for k in self.segments[0]["ranks"] if k != self.cpu)
@@ -148,6 +165,41 @@ class Run:
 
     def ranks(self, seg):
         return int(self.segments[seg]["ranks"][self.cpu])
+
+    def nodes_held(self, c, counts, nodes):
+        """{count: node count} as the manager passed it at consult c (Manager.nodes_for): a count the
+        slots held place fills the held hosts in launch order (the first at the slots the first grid
+        line names, the satellites at their own sizes); a count the run's next grant covers adds that
+        grant's nodes (the pool's plan as it was realized); a count beyond, whose plan the log does not
+        record, the segment's nodes plus one per node_slots (the rule before the mapping). None when
+        the grants logged do not add up to the slots held. A growth consult's line follows the
+        acquisition it decided, so its own grant may already be counted."""
+        base = next((p["held"] for p in self.plan if p["held"] is not None), None)
+        held = c["held"]
+        if base is None or held is None:
+            return None
+        for k in (c["grants"], c["grants"] - 1):
+            caps = [base] + [s for g in self.grants[:max(k, 0)] if g["job"] not in c["released"]
+                             for _, s in g["hosts"]]
+            if sum(caps) == held:
+                break
+        else:
+            return None
+        later = self.grants[k]["hosts"] if 0 <= k < len(self.grants) else []
+        out = {}
+        for m in counts:
+            if m <= held:
+                filled, placed = 0, 0
+                for cap in caps:
+                    filled, placed = filled + 1, placed + cap
+                    if placed >= m:
+                        break
+                out[m] = max(filled, 1)
+            elif later and m - held <= sum(s for _, s in later):
+                out[m] = len(caps) + len(later)
+            else:
+                out[m] = nodes + -(-(m - held) // self.node_slots)
+        return out
 
     def windows(self, seg):
         d = self.dir / "auto" / f"seg{seg:02d}"
@@ -177,6 +229,9 @@ class Run:
 def exact(run, C, policy):
     records = run.record_of_consult()
     bound = run.bound_acquisition(C)
+    # the node counts as the manager of the code passed them: per candidate (since 2026-10-20), or the
+    # segment's nodes plus one, a boundary that adds one node's slots
+    mapping = "{count: node count}" in (C.Controller.consult.__doc__ or "")
     compared, decided, numbers = 0, [], []
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp)
@@ -220,16 +275,21 @@ def exact(run, C, policy):
             grants = [g for g in run.events[:revealed] if g.get("event") == "grow" and g.get("gained_slots")]
             acquisition = max((float(g["acquisition_s"]) for g in grants), default=bound)
             move = run.transitions.get(seg)
+            cands = [n] if c["null"] else run.candidates(c["ceiling"], c["held"])
+            nodes = int(run.segments.get(seg, {}).get("nodes") or 1)
+            mapped = run.nodes_held(c, cands, nodes) if mapping else None
             result = ctl.consult(
                 segment_dir=out / f"seg{seg:02d}", current_ranks=n, applied_ranks=n,
                 remaining_cycles=int(rec["remaining_cycles"]) if rec else max(run.exchanges - c["cycle"], 0),
-                held_ceiling=c["held"], reachable_ceiling=c["ceiling"],
-                candidates=[n] if c["null"] else run.candidates(c["ceiling"], c["held"]),
+                held_ceiling=c["held"], reachable_ceiling=c["ceiling"], candidates=cands,
                 transition_cost_s=move["cost_s"] if move else None,
                 transition_cost_source="measured" if move else "prior", segment_index=seg,
                 geometry=dict(run.geometry), node_slots=run.node_slots,
-                new_nodes=int(run.segments.get(seg, {}).get("nodes") or 1) + 1, launch_path="hostfile-ssh",
-                acquisition_s=acquisition)
+                new_nodes=mapped if mapped is not None else nodes + 1,
+                launch_path="hostfile-ssh", acquisition_s=acquisition)
+            if result["action"] == "replace" and "the measurement stands" in c["text"]:
+                # the run's manager could not replace the blamed hosts (replacement_ready)
+                ctl.replacement_refused(out / f"seg{seg:02d}")
             compared += 1
             if rec:
                 got = dict(result["record"], action=result["action"], choice=result["choice"])

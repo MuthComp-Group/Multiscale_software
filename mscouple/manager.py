@@ -2202,9 +2202,10 @@ class Manager:
         (finish_replacement: Pool.blacklist), a spared host with it, unmarked.
         Their slots are acquired anew first, as a growth's are (whole idle
         nodes by best fit, else spare cores; the excluded hosts and classes
-        are not offered), and the run goes on meanwhile. When the boundary
-        added no satellite, or the pool grants fewer slots than the blamed
-        satellites held, the measurement stands
+        are not offered), once the scheduler's once-a-minute spacing after
+        the boundary's own acquisition has passed, and the run goes on
+        meanwhile. When the boundary added no satellite, or the pool grants
+        fewer slots than the blamed satellites held, the measurement stands
         (Controller.replacement_refused) and the marks stay. Once the
         replacement has run, the controller compares it with the blamed
         segment at the same count, and a refuted blame returns the marks
@@ -2272,6 +2273,21 @@ class Manager:
         else:
             hosts = [h for hs in self.blamed.values() for h, _ in hs]
         slots = sum(size for hs in self.blamed.values() for _, size in hs)
+        # The scheduler is called at most once a minute (Pool.acquire), and an excess is often found
+        # within a minute of the boundary's own acquisition: the replacement waits out the rest of it
+        # (the run goes on meanwhile), which acquire would answer with no slots and the measurement
+        # would stand (E3's thirteenth job: blamed 33 s after the growth's acquisition, the EPYC 7713P
+        # node ran the rest of the run)
+        spacing = getattr(self.pool, "spacing_left", None)
+        left = spacing() if callable(spacing) else 0.0
+        if left > 0.0:
+            self.say(f"grow: the replacement of {', '.join(hosts)} waits {left:.0f} s, until a minute has passed "
+                     f"since the last acquisition began (scheduler calls at most once a minute)")
+            while left > 0.0:
+                if stop is not None and stop():
+                    return False
+                self.pool.sleep(min(left, 1.0))
+                left = spacing()
         due = self.growth_deadline()
         if due is not None and time.time() >= due:
             self.say(f"window {windows}, cycle {cycle}: hold (the replacement of {', '.join(hosts)} waits: the job's "

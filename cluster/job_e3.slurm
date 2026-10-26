@@ -25,7 +25,10 @@
 # both slow node kinds, at 1.94x, and the twelfth kept the 7713P node, at
 # 1.73x; since then growth is decided on its expected gain, a step may reach
 # the zero-floor balance estimate, and the pair work tests slower cores
-# (Status 2026-10-25). The satellites are extra
+# (Status 2026-10-25); the thirteenth, the first run of that, went 62 -> 286
+# -> 506 on two whole idle nodes per step at 3.55x, and since then a
+# replacement waits out the scheduler's once-a-minute spacing that dropped
+# its replacement of the 7713P node (Status 2026-10-25). The satellites are extra
 # jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node

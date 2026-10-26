@@ -82,6 +82,13 @@ twelfth's EPYC 7713P node passed the 7% test by 0.003 ms, 1.73x; both held
 242 ranks with the balance point near 700-1,100. The owner then had growth
 decided on its expected gain with steps up to the zero-floor balance
 estimate, and slower cores tested by the pair work (Status 2026-10-25).
+E3's thirteenth job (2026-10-25), the first run of those rules, grew 62 ->
+286 -> 506 in two steps, each onto two whole idle nodes that started within
+16 s, and finished 3.55x faster, the fastest E3 run; at 506 the host check
+blamed the EPYC 7713P node, but the replacement's acquisition came 33 s
+after the growth's, and the pool, which calls the scheduler at most once a
+minute, answered with no slots, read as a refusal; the replacement now
+waits out that minute (Status 2026-10-25, job 13).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -116,6 +123,95 @@ supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
 ## Status 2026-10-25
+
+**E3's thirteenth job, the first run of the expected-gain rules (b1de99fd):
+62 -> 286 -> 506 in two steps, 730 s against 2,591 s static at 62, 3.55x,
+the fastest E3 run. At 506 the host check caught the EPYC 7713P node
+(the rest of the cycle +16.1% of it), but the replacement was dropped: its
+acquisition came 33 s after the growth's, and `Pool.acquire`, which calls
+the scheduler at most once a minute, returned no slots, which
+`replacement_ready` read as the pool's refusal. Fixed the same day (the
+replacement waits out the minute; uncommitted), and the replay tool's
+exact mode now prices multi-node steps as the manager did.**
+- **Job (18165333, commit b1de99fd; waited 30 min 3 s).** node0391 (Xeon
+  8358, one A100 80GB PCIe); results in `cluster/results/e3_18165333/`.
+  Both runs rc 0, no failed or retried segment, atom counts unchanged, no
+  dangerous builds where LAMMPS printed them (seg03, static), DPD on
+  `pair dpd/kk` with a `kokkos_device` list. **Auto 730 s against 2,591 s
+  static at 62 (51.5 ms): 3.55x** (97.1 against 46.1 CPU-hours, +111%).
+  Pool: 59 whole idle nodes, 227 spare-core nodes. 86.0% of the wall time
+  at the final rate, 8.7% at slower counts, 4.1% in transitions.
+
+  | seg | md | hosts | cycle ms | Pair (max) | Comm | outcome |
+  |---|---|---|---|---|---|---|
+  | 00 | 62 | node0391 | 52.4 | 40.4 | 8.2 | null relaunch at exchange 222 |
+  | 01 | 62 | node0391 | 49.8 | 40.7 (43.7) | 6.3 | 62 -> 286 decided at exchange 1,077 after the lazy wait from 393 (41.7 of 42.2 s); whole idle node0441 (Genoa 9654, 192) + nodegbf2 (Xeon 6348G, 56) started 16.2 s after sbatch |
+  | 02 | 286 | + node0441 192, nodegbf2 32 | 14.0 | 8.0 (11.0) | 4.3 | predicted 10.8 ms (zero-floor prior over a 4.6x step), measured 13.8 at the check: no excess (rest 8.74 -> 5.91 ms, pair work -10.1%); 286 -> 506 decided at 7,071 after the lazy wait from 2,287 (20.9 of 21.1 s); whole idle node0422 (EPYC 7713P, 64) + node0442 (Genoa, 192) started 6.1 s after sbatch |
+  | 03 | 506 | + node0422 64, node0442 132, nodegbf2 56 | 12.6 | 4.4 (8.6) | 4.6 | predicted 10.3 ms (fit through 62 and 286: floor 3.7 ms), measured 12.26 at the check: excess at window 9 (rest 5.95 -> 7.92 ms, 16.1% of the cycle; pair work -3.9%, signal rest); node0422 and its class blamed, node0442 spared; replacement predicted 16.0% faster (lower bound 10.0%), expected gain 81.5 s against 16.6 s; dropped (below); held to the end |
+
+  The 23x11x2 grid at 506 holds 81-121 atoms per rank against 3,478 ghosts.
+  Pair max/mean per atom (Pair max/mean over atoms max/mean) was 1.62 at
+  506, against 1.12-1.22 in every clean segment of jobs 1-13 at 126-286
+  ranks (1.29 once, job 4's 242) and 1.26-1.35 in the segments that held
+  node0422: the excess was most likely node0422's slower cores, which the
+  other hosts wait for in Comm and in LAMMPS's untimed "Other" (the
+  per-step neighbor decision's allreduce: Other 0.97 -> 2.13 ms). The pair
+  work fell (-3.9%) because the Genoa cores, 64% of the ranks, are faster
+  than the base node's: the pair-work test cannot see slower cores beside
+  faster ones, the rest test did.
+- **The dropped replacement.** The excess was found at 15:07:31, 33 s
+  after the 286 -> 506 acquisition began (15:06:58). `Pool.acquire`
+  returns 0 without asking Slurm when the last acquisition began less than
+  SLURM_POLL_S = 60 s ago; `replacement_ready` took that as a pool that
+  could not grant the 256 slots, called `replacement_refused`, and the
+  measurement stood (manager.log: "the pool gave 0 of the 256 slots ...
+  the measurement stands"). A growth in the same position is proposed
+  again at the next consult; a replacement was not. Estimated cost: the
+  controller's expected gain, 81.5 s, less the 13.8 s transition and the
+  deferral, about 60 s (about 3.9x instead of 3.55x), if the replacement
+  had restored the predicted 10.3 ms. **Fix (2026-10-25, uncommitted):**
+  `SlurmPool.spacing_left()` (seconds before the next scheduler call is
+  allowed), and `replacement_ready` waits that long before acquiring (the
+  run goes on; `stop()` ends the wait), logging `grow: the replacement of
+  ... waits N s`. Checked in the scratchpad with test_elastic's fake Slurm
+  and a stub manager: the committed code reproduces the run's two log lines
+  and refusal; the fixed code waits 27 s and acquires the replacement. 433
+  unit tests and the acceptance test pass; no new tests.
+- **Growth.** The expected-gain rule made two steps where jobs 1-12 made
+  two or three: the first went straight to 286 (the zero-floor balance
+  estimate 62 x 49.8 / 10.1 = 305, snapped to the grid; the trust region
+  alone allows 124), the second to 506 (twice 286 = 572, the largest
+  admissible count predicted faster). Both acquisitions were whole idle
+  nodes (16.2 and 6.1 s to start; job 7's 7 and 21 s; most satellites of
+  jobs 8-12 took 140-175 s). Predictions: first step 29.5% optimistic (10.8 against 13.8 ms; the
+  zero-floor prior over a 4.6x step), second 19% (10.3 against 12.3,
+  node0422 included). Persistence waits: 684 and 4,784 exchanges.
+- **Hold at 506.** Pick 494 (another grid at nearly the same count,
+  predicted 0.0% faster) to window 136, then 946 predicted 15.7-15.9%
+  faster with lower bound at Z -2.5 to -2.6 ms (se 2.35 ms) and expected
+  gain 52 s against 25 s: the three-count fit (a 2733 +- 385 ms, b 5.9 +-
+  1.9 ms, rollover c 0.28 +- 0.04, through the slow 506 point) extrapolated
+  1.9x; "CPU-bound at any allocation" because that fit's minimum lies above
+  the GPU's 9.0 ms. At 506 md was busy 101% of the cycle, the GPU peer 72%
+  (static: 20%).
+- **Replay tool.** The exact mode passed the segment's node count plus one
+  per node_slots for counts beyond the slots held; the manager (since
+  871708ae) passes a per-count mapping from the pool's plan, here 5 nodes
+  for 506 (two whole nodes of 64 and 192) where the replay assumed 7, so
+  the replay priced the step at 29.6 s instead of 21.1 s and held 286.
+  `e3_replay.py` exact now reads the satellites the log records
+  (`grow: satellite ... running on`, releases at a replacement boundary)
+  and passes the manager's mapping: held hosts at their sizes, the next
+  grant's nodes for a count it covers, the old rule beyond (the plan is
+  not logged); a refused replacement calls `replacement_refused`. Exact
+  replays on each job's own code (decide as run + same with other numbers
+  / decide otherwise): job 13 118+12/0 (was 85+43/2), job 7 154+55/0 (was
+  107+95/7), job 10 97+2/0 (was 96+3/0), jobs 4-6, 8, 9, 11, 12
+  unchanged.
+- **Open.** The next E3 job runs the fix (commit and push first). The
+  paper features run 13 since this revision (manuscript/main.tex; its
+  Sections 4 and 6 now describe the expected-gain rules); scaling at 506
+  is measured once, with node0422.
 
 **E3's eleventh and twelfth jobs, the first runs of the replacement
 comparison (30062198): job 11 caught both slow node kinds and replaced

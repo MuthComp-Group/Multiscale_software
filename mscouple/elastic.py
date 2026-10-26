@@ -426,6 +426,13 @@ class SlurmPool:
     def held_slots(self):
         return sum(n for _, n in self.base) + sum(n for s in self.satellites for _, n in s["hosts"])
 
+    def spacing_left(self):
+        """Seconds before an acquisition may call the scheduler again (acquire: at most once per
+        SLURM_POLL_S), 0.0 when it may now."""
+        if self.last_acquire is None:
+            return 0.0
+        return max(0.0, SLURM_POLL_S - (self.clock() - self.last_acquire))
+
     def mine(self):
         """Hosts the pool never offers: the base job's, its satellites', blacklisted and passed-over ones."""
         return {h for h, _ in self.base} | set(self.satellite_hosts()) | self.blacklisted | self.passed_over
