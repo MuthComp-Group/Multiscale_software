@@ -5,7 +5,8 @@
 # into idle nodes while it pays; then the count -np auto starts at (62) on
 # this node for the whole run as the one-node baseline. Results in
 # cluster/results/e3_<job id>/, report.txt there. The baseline takes about
-# 43 min. The auto run starts at the derived 62 md ranks and may take
+# 21 min (43 min before 2026-10-26, when MD exchanged every 10 steps; it now
+# exchanges every 5, the DPD time step halved to match). The auto run starts at the derived 62 md ranks and may take
 # several nodes in one boundary (since 2026-10-20); replayed on the
 # telemetry of E3's second to fourth jobs (cluster/e3_replay.py --closed,
 # 242 and 434 modelled) it goes 62 -> 126 -> 242 -> 434 in about 920-980 s.

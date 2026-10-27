@@ -38,7 +38,7 @@ variable slab82     equal 160.0/${lratio}
 variable inter      equal 10/${lratio}
 
 variable velo       equal 1.0
-variable step       equal 1.0 / ${tratio}   # shared period every*dt*tscale = 1 fs, as MD's 10*0.1*1
+variable step       equal 0.5 / ${tratio}   # shared period every*dt*tscale = 0.5 fs, as MD's 5*0.1*1
 variable cutr       equal 10.0/${lratio}
 variable wflag      equal 2
 variable nevery     equal 1

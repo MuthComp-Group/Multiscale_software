@@ -301,6 +301,22 @@ measured ran on a slower node.**
     this code, and run 13 blamed its slow node but did not replace it.
     Job 17460600 (749b3dea, 1.33x against a static 60, before the
     pre-flight review) is not counted by any document.
+  - *E3 workload (owner, 2026-10-26: "acquiring almost 1000 cpus is a
+    little too much for the current simulation size").* example_couette's
+    MD now exchanges every 5 steps (in.md `nevery` 10 -> 5, `run` 100000 ->
+    50000), and the DPD time step is halved to keep the shared coupling
+    period equal on both sides (in.dpd `step` 1.0 -> 0.5 / tratio: 0.5 fs
+    = 5 x 0.1 fs x 1 = 1 x 1e-4 x 5000); each script still runs 10,000
+    exchanges, as e3.sh and e1.sh assume, so E3's 50,000 exchanges now
+    simulate 25 ps instead of 50. Expected (from the pooled clean medians
+    at every 10, halved, plus the MD's MUI work per exchange, about 0.3
+    ms, which does not halve): 62 ranks 25.6 ms, 126 14.8, 190 10.1, 242
+    8.6, 286 7.2 ms per exchange, against the GPU application's 8.7-8.9 ms,
+    which does not change (one DPD step per exchange either way): balance
+    near 230 ranks instead of 600-1,000, the static run about 21 min, and a
+    ceiling of about 2.9x (static at 62 against the GPU's step), so the
+    controller should stop growing at the balance point, two to four nodes.
+    Jobs from here on are not comparable with jobs 1-14.
 
 ## Status 2026-10-25
 

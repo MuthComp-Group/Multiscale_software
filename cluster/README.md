@@ -556,7 +556,11 @@ blamed on such evidence are remembered between jobs in
 `~/.cache/mscouple/slow_node_classes.json`, whose nodes later jobs take
 only when nothing else fills a request. The report's `comm excess:` line
 shows the per-host numbers behind a blame, and `replacement check:` a
-replacement's own excess.
+replacement's own excess. From the same day example_couette's MD exchanges
+every 5 steps instead of 10 (the DPD time step halved to keep the coupling
+period), so its balance with the GPU lies near 230 md ranks instead of
+600-1,000, E3's 50,000 exchanges simulate 25 ps, and its static run takes
+about 21 min (REALLOCATION.md, Status 2026-10-26).
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

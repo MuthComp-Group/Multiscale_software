@@ -34,8 +34,9 @@
 #
 # Environment: E1_DIR (default cluster/results/e1_<job id>), E1_COUNTS
 # ("start low high", default "60 32 126"), E1_RUNS (default "fixed grow"),
-# E1_EXCHANGES (default 10000, example_couette's run lines: MD run 100000 at
-# every 10, DPD run 10000 at every 1) and E1_INPUTS (the directory holding
+# E1_EXCHANGES (default 10000, example_couette's run lines: MD run 50000 at
+# every 5, DPD run 10000 at every 1; MD run 100000 at every 10 when E1 ran,
+# before 2026-10-26) and E1_INPUTS (the directory holding
 # in.md and in.dpd, default example_couette; a desktop test points it at a
 # shortened copy). The grow run needs a Slurm job; outside one it is
 # skipped. A run an earlier job with the same E1_DIR finished is kept when

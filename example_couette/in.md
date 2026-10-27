@@ -11,7 +11,7 @@ variable  zlo       equal  0.0
 variable  zhi       equal  40.0
 variable den equal 1.06
 variable npar equal round((${xhi}-${xlo})*(${yhi}-${ylo})*(${zhi}-${zlo})*${den})
-variable nevery   equal 10
+variable nevery   equal 5
 variable cutr    equal 10
 variable dt   equal 0.1
 variable delta equal 0
@@ -112,4 +112,4 @@ thermo 100
 thermo_modify lost warn
 dump mydump all atom 10000 md.lammpstrj
 #restart 10000 md.*restart
-run 100000
+run 50000
