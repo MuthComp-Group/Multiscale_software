@@ -571,6 +571,12 @@ its replacement runs significantly faster than the blamed hosts and is
 refuted only on the whole replacement segment's measurement, and a growth
 waits out the scheduler's minute; the report's `replacement check:` line
 may therefore come at a later consult or at the next segment's start.
+The sixteenth job (18324031), the first run of both, took the same path
+without a defect: node0422 named by its Pair time and replaced after a
+22 s wait for the minute, the replacement check confirming the blame
+(14.24 against 17.87 ms), the growth to 242 ranks waiting 28 s for the
+minute, then held at the balance: 607 s against 1,293 s static, 2.13x
+(REALLOCATION.md, Status 2026-10-27). It is the paper's run.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

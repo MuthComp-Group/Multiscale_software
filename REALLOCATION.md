@@ -104,7 +104,12 @@ made MD exchange every 5 steps so the balance lies near 230 ranks (Status
 per atom (+34%), replaced it with a clean node, grew to 242 ranks, where
 the GPU application set the pace, and held there, 2.18x; the replacement
 check, read during a 20 s burst, refuted the correct blame (Status
-2026-10-27).
+2026-10-27). The owner then had the replacement judged on its whole
+segment and a growth wait out the scheduler's minute; E3's sixteenth job
+(2026-10-27), the first run of both, took the same path without a
+defect: 62 -> 126 onto the EPYC 7713P node, named by its Pair time and
+replaced, the blame confirmed (14.2 against 17.9 ms), then 242 ranks at
+the balance, 2.13x; it is the paper's run (Status 2026-10-27, job 16).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -139,6 +144,62 @@ supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
 ## Status 2026-10-27
+
+**E3's sixteenth job, the first run of the replacement verdict on the whole
+segment and of the growth's wait for the scheduler's minute (7247896c):
+62 -> 126 -> (replacement) 126 -> 242, then held at the balance point to
+the end; 607 s against 1,293 s static at 62, 2.13x (25.66 / 9.06 = 2.83x
+at the final rate). Every rule acted as designed: the per-host Pair time
+named the EPYC 7713P node alone, the replacement waited out the
+scheduler's minute, its check confirmed the blame at the replacement's
+first stationary consult (14.24 against 17.87 ms, gain 3.62 +- 0.37 ms),
+and the growth to 242 waited 28 s for the minute instead of retrying. The
+owner's condition (a clean rerun) is met: it is the paper's featured
+run.**
+- **Job (18324031, commit 7247896c, clean tree; waited 43 min).**
+  node0399 (Xeon 8358, one A100 80GB PCIe); results in
+  `cluster/results/e3_18324031/`. Both runs rc 0, no failed or retried
+  segment, atom counts unchanged, no dangerous builds where printed (seg04,
+  static), 50,000 exchanges on both peers. **Auto 607 s against 1,293 s
+  static at 62 (25.7 ms): 2.13x** (42.4 against 23.0 CPU-hours). Pool: 56
+  whole idle nodes, 179 spare-core nodes; the cross-run record was empty
+  at the start (job 15's refutation had emptied it). 75% of the wall time
+  at the final rate, 6.4% in four transitions (38.6 s). A static run at
+  242 from the start: about 463 s predicted, on four nodes.
+
+  | seg | md | hosts | cycle ms | Pair (max) | Comm | outcome |
+  |---|---|---|---|---|---|---|
+  | 00 | 62 | node0399 | 26.4 | 20.0 (22.6) | 4.0 | null relaunch at exchange 242 |
+  | 01 | 62 | node0399 | 25.1 | 20.2 (22.0) | 3.4 | 62 -> 126 decided at exchange 2,218 (window 52) after the lazy wait from window 11 (25.5 of the 25.9 s transition at window 51); expected gain 558 s against 194 s required (168 s of it the saving the 360 s acquisition bound defers); balance pick 197, the step 126 (trust region); whole idle node0422 (EPYC 7713P, 64) started 13.2 s after sbatch |
+  | 02 | 126 | + node0422 64 | 18.2 | 11.3 (15.6) | 5.0 | predicted 13.33 ms, measured 17.87 at the check (window 9, exchange 3,541): rest 4.78 -> 6.66 ms (10.5% of the cycle), pair work +11.4%; Pair per 1,000 atoms node0399 23.5, node0422 31.6 ms (+35%): node0422 named alone (`attribution: pair`), its class blamed and remembered; the replacement waited 22 s for the scheduler's minute, node0427 (Xeon 8358) started 14.2 s after sbatch |
+  | 03 | 126 | node0422 -> node0427 64 | 14.3 | 9.6 (11.8) | 3.5 | Pair per host 9.74 (base) and 9.44 ms: clean; replacement check at window 9 (exchange 6,222): 14.24 against 17.87 ms, gain 3.62 +- 0.37 ms -> blame stands (no burst this time); the same consult decided 126 -> 242 (expected gain 236 s against 19 s required); the acquisition waited 28 s for the minute, whole idle node0452 (EPYC 9654, 192) started 10.1 s after sbatch |
+  | 04 | 242 | + node0452 116 | 9.06 | 4.9 (6.3) | 2.4 | predicted 8.86 ms (2.3% optimistic); MD busy 7.99 ms against the GPU's 8.59: the GPU sets the pace; held to the end (442 predicted 15-18 s of gain against 25-26 s required, less as the run ends) |
+
+- **What it shows.** The three behaviours the owner wants a user to see,
+  in one run without a defect: growth into whole idle nodes that started
+  in 10-14 s; a slower node named by its own ranks' Pair time, released at
+  the next boundary for a clean one, and the blame confirmed against it;
+  and growth stopping at the balance point, the CPU application no longer
+  the slower one. Timer-split prediction errors: 62 -> 126 +34% onto the
+  slow node (+6.8% against its clean replacement), 126 -> 242 +2.3%.
+- **Same path as job 15.** node0422 again for the first step (the first
+  64-slot whole idle node; job 15's refutation had emptied the record that
+  would have passed it over), node0427 again as its replacement, and a
+  whole EPYC 9654 node for 242. The record kept the 7713P class to the end
+  of this run (no `forget`), so the cluster's
+  `~/.cache/mscouple/slow_node_classes.json` should now hold it, and a next
+  job takes that class only when nothing else fills a request.
+- **Replay.** Exact replay with the run's code: 93 consults, 76 as run, 17
+  the same with other numbers (at 242 the replay prices the 442 candidate's
+  transition beyond the slots held at 31.2 s against the run's 24.9 s),
+  none otherwise.
+- **Paper (owner 2026-10-27).** Job 16 replaces run 13 as the featured
+  run; the paper now describes the code it ran (the timer split, the
+  per-host blame, the cross-run record, the verdict on the whole segment).
+  Queue context: the owner chose to reuse the two queue samples of
+  2026-10-21/22 with a caveat, since their probes asked for 53-57 min (one
+  node) and 25-26 min (four nodes), sized for the earlier cadence, where
+  this workload's static arms would ask about 32 and 18 min.
 
 **E3's fifteenth job, the first run of the slow-host rules (e7770fe2) and of
 the new cadence (MD every 5 steps, 7156bc37): 62 -> 126 -> (replacement)

@@ -39,7 +39,9 @@
 # 2026-10-26); the fifteenth, the first run of these, replaced the 7713P node
 # named by its own Pair time and stopped at the balance, 242 ranks, at 2.18x
 # (Status 2026-10-27), and since then a replacement is judged on its whole
-# segment and a growth waits out the scheduler's minute. The satellites are extra
+# segment and a growth waits out the scheduler's minute; the sixteenth, the
+# first run of these, took the same path with the blame confirmed, at 2.13x
+# (Status 2026-10-27, job 16). The satellites are extra
 # jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node
