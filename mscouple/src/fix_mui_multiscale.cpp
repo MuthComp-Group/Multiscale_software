@@ -57,6 +57,13 @@ enum MonitorStat {
   NSTAT = STAT_TIMER + 4
 };
 
+// indices of the Pair and Comm categories in TIMER_KINDS
+constexpr int TIMER_PAIR = 0;
+constexpr int TIMER_COMM = 2;
+
+// values each rank sends rank zero for solver_by_host, in gather order
+enum HostValue { HOST_SOLVER, HOST_ATOMS, HOST_PAIR, HOST_COMM, HOST_VALUES };
+
 constexpr double NO_SAMPLE = std::numeric_limits<double>::infinity();
 
 }    // namespace
@@ -624,12 +631,21 @@ void FixMUIMultiscale::flush_monitor_window()
   MPI_Reduce(local, vmin, NSTAT, MPI_DOUBLE, MPI_MIN, 0, world);
   MPI_Reduce(local, vsum, NSTAT, MPI_DOUBLE, MPI_SUM, 0, world);
 
-  // Per-host solver time: every rank's solver mean and group atom count go
-  // to rank zero, which groups them by processor name (solver_by_host).
+  // Per-host solver time: every rank's solver mean, group atom count and
+  // Pair and Comm timer means go to rank zero, which groups them by
+  // processor name (solver_by_host). The ranks synchronize every step, so
+  // their solver times agree; a slower node shows in its ranks' Pair time
+  // per atom or in their Comm time.
   if (!host_map_ready) build_host_map();
-  const double mine[2] = {solver_ms, static_cast<double>(local_atoms)};
-  std::vector<double> per_rank(comm->me == 0 ? 2 * static_cast<size_t>(comm->nprocs) : 0);
-  MPI_Gather(mine, 2, MPI_DOUBLE, per_rank.data(), 2, MPI_DOUBLE, 0, world);
+  const bool rank_timers = timer->has_normal() && window_timer_samples > 0;
+  double mine[HOST_VALUES];
+  mine[HOST_SOLVER] = solver_ms;
+  mine[HOST_ATOMS] = static_cast<double>(local_atoms);
+  mine[HOST_PAIR] = rank_timers ? local[STAT_TIMER + TIMER_PAIR] : NO_SAMPLE;
+  mine[HOST_COMM] = rank_timers ? local[STAT_TIMER + TIMER_COMM] : NO_SAMPLE;
+  std::vector<double> per_rank(comm->me == 0 ? HOST_VALUES * static_cast<size_t>(comm->nprocs)
+                                             : 0);
+  MPI_Gather(mine, HOST_VALUES, MPI_DOUBLE, per_rank.data(), HOST_VALUES, MPI_DOUBLE, 0, world);
 
   if (monitor_file) {
     const int nprocs = comm->nprocs;
@@ -727,23 +743,32 @@ void FixMUIMultiscale::build_host_map()
 }
 
 /* ----------------------------------------------------------------------
-   rank 0 writes solver_by_host from the gathered (solver_ms, atoms) pairs:
-   per host its ranks, the mean and maximum over those ranks of each rank's
-   window solver mean, and its group atoms
+   rank 0 writes solver_by_host from the gathered per-rank values: per host
+   its ranks, the mean and maximum over those ranks of each rank's window
+   solver mean, its group atoms, and the mean and maximum of its ranks'
+   Pair and Comm timer means when every rank has them
 ------------------------------------------------------------------------- */
 
 void FixMUIMultiscale::write_hosts(const std::vector<double> &per_rank)
 {
   const size_t nhosts = host_names.size();
+  const double lowest = -std::numeric_limits<double>::infinity();
   std::vector<int> ranks(nhosts, 0);
-  std::vector<double> sum(nhosts, 0.0), atoms(nhosts, 0.0);
-  std::vector<double> most(nhosts, -std::numeric_limits<double>::infinity());
+  std::vector<double> sum(nhosts, 0.0), atoms(nhosts, 0.0), most(nhosts, lowest);
+  std::vector<double> pair_sum(nhosts, 0.0), pair_most(nhosts, lowest);
+  std::vector<double> comm_sum(nhosts, 0.0), comm_most(nhosts, lowest);
   for (int r = 0; r < comm->nprocs; r++) {
     const int h = host_of_rank[r];
+    const double *value = per_rank.data() + static_cast<size_t>(HOST_VALUES) * r;
     ranks[h]++;
-    sum[h] += per_rank[2 * r];
-    most[h] = std::max(most[h], per_rank[2 * r]);
-    atoms[h] += per_rank[2 * r + 1];
+    sum[h] += value[HOST_SOLVER];
+    most[h] = std::max(most[h], value[HOST_SOLVER]);
+    atoms[h] += value[HOST_ATOMS];
+    // a rank without timer samples sends NO_SAMPLE, which keeps the host's sums non-finite
+    pair_sum[h] += value[HOST_PAIR];
+    pair_most[h] = std::max(pair_most[h], value[HOST_PAIR]);
+    comm_sum[h] += value[HOST_COMM];
+    comm_most[h] = std::max(comm_most[h], value[HOST_COMM]);
   }
   std::fputs(",\"solver_by_host\":{", monitor_file);
   for (size_t h = 0; h < nhosts; h++) {
@@ -755,8 +780,14 @@ void FixMUIMultiscale::write_hosts(const std::vector<double> &per_rank)
     }
     std::fprintf(monitor_file,
                  "\":{\"ranks\":%d,\"solver_ms_mean\":%.6g,\"solver_ms_max\":%.6g,"
-                 "\"atoms\":%.0f}",
+                 "\"atoms\":%.0f",
                  ranks[h], sum[h] / ranks[h], most[h], atoms[h]);
+    if (std::isfinite(pair_sum[h]) && std::isfinite(comm_sum[h]))
+      std::fprintf(monitor_file,
+                   ",\"pair_ms_mean\":%.6g,\"pair_ms_max\":%.6g,"
+                   "\"comm_ms_mean\":%.6g,\"comm_ms_max\":%.6g",
+                   pair_sum[h] / ranks[h], pair_most[h], comm_sum[h] / ranks[h], comm_most[h]);
+    std::fputc('}', monitor_file);
   }
   std::fputc('}', monitor_file);
 }

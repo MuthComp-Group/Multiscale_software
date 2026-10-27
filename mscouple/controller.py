@@ -403,7 +403,12 @@ change left (``revert_home``), measured faster; a replacement lying
 between those two counts bans its own count alone, since its region
 would cover the count it returns to. A revert record carries
 ``reverted_from``, is never verified itself and never returns a banned
-count. A count the acceptance test rejected is banned exactly. The
+count. A relaunch on replacement hosts (a comm excess) that measures
+slower than the count the growth left and than the blamed hosts at the
+same count, with an excess of its own (_replacement_excess), is reverted
+without a ban and its measurement set aside (``replacement_excess``,
+``tainted_dir``): its hosts slowed it, not the count, and the manager
+blames them. A count the acceptance test rejected is banned exactly. The
 manager's start snap (a derived start moved onto the candidate set once
 the box is known, record key ``start_snap``) and its probe (``probe``)
 are not changes predicted faster and are neither verified nor reverted.
@@ -629,7 +634,8 @@ RECORD_STATE_KEYS = ("segment_dir", "current_ranks", "applied_ranks", "choice", 
                      "needs_slots")
 RECORD_EVENT_KEYS = ("relaunch_pair", "accelerator_pair", "closed_regimes", "regime_change", "verification",
                      "ban_expiry", "rejected", "forced", "reverted_from", "start_snap", "comm_excess",
-                     "comm_excess_again", "replacement_clean", "replacement_check", "tainted_dir")
+                     "comm_excess_again", "replacement_clean", "replacement_check", "replacement_excess",
+                     "tainted_dir")
 
 
 def _compact(value):
@@ -700,6 +706,26 @@ def _timer(record, key):
     """A monitor window's Timer category in ms (fix mui/multiscale, P0.10), None when the build writes none."""
     value = record.get(key)
     return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def blamed_numbers(excess):
+    """The blamed segment's numbers a replacement is compared with, from its comm excess (_comm_excess).
+
+    Its cycle, the rest of the cycle outside the Pair timer and the Pair
+    time, each with its standard error. A record from before 2026-10-26
+    carries no error of the last two; the errors of the rise and of the pair
+    work, both larger, stand in.
+    """
+    out = {"blamed_ms": excess.get("t_measured_ms"), "se_blamed_ms": excess.get("se_measured_ms")}
+    if excess.get("rest_after_ms") is not None:
+        out["blamed_rest_ms"] = excess["rest_after_ms"]
+        out["se_blamed_rest_ms"] = excess.get("se_rest_after_ms", excess.get("se_rise_ms"))
+    if excess.get("pair_after_ms"):
+        se = excess.get("se_pair_after_ms")
+        if se is None and excess.get("se_pair_work") is not None:
+            se = excess["se_pair_work"] / (1.0 + (excess.get("pair_work_rise") or 0.0)) * excess["pair_after_ms"]
+        out["blamed_pair_ms"], out["se_blamed_pair_ms"] = excess["pair_after_ms"], se
+    return out
 
 
 def relative_se(xs):
@@ -2281,8 +2307,7 @@ class Controller:
                                 "predicted_saving": rep.get("predicted_saving"), "before": rep.get("before"),
                                 "t_predicted_ms": rep.get("t_predicted_ms"),
                                 "se_predicted_ms": rep.get("se_predicted_ms"), "replacement": True,
-                                "blamed_ms": (rep.get("excess") or {}).get("t_measured_ms"),
-                                "se_blamed_ms": (rep.get("excess") or {}).get("se_measured_ms")}
+                                **blamed_numbers(rep.get("excess") or {})}
                 older = self._older_regime
                 if older and older[0] == str(rep.get("previous_dir")):
                     self.previous_regime = older
@@ -3106,6 +3131,7 @@ class Controller:
 
         # -- post-transition verification ------------------------------------------------
         failed = None     # (count to return to or None, reason) after a change that slowed the run
+        host_fault = None    # the segment a replacement's own hosts slowed (_replacement_excess)
         refuted_before = self.refuted_above
 
         def to_refit(fit):
@@ -3145,6 +3171,13 @@ class Controller:
             if outcome is not None:
                 failed = outcome
                 state["predicted_ms"] = verification["t_before_ms"]
+                if (verification.get("replacement_excess") or {}).get("excess"):
+                    # the replacement's own hosts slowed it: its measurement is theirs, not the
+                    # count's, and leaves the model as a replaced segment's does (replace_hosts)
+                    host_fault = str(pathlib.Path(segment_dir))
+                    self._tainted_dirs.add(host_fault)
+                    self._failed_dirs.add(host_fault)
+                    record.update(tainted_dir=host_fault, replacement_excess=verification["replacement_excess"])
                 if to_refit(cpu_fit):
                     # the failed growth refutes the prior that predicted it (_fit_cpu)
                     cpu_fit, fit_detail = self._fit_cpu(observed, op["gpu"], shape, quantile)
@@ -3155,6 +3188,11 @@ class Controller:
             if back is None:
                 return finish(n, reason + "holding")
             return finish(back, reason + "reverting", action="revert", reverted_from=n)
+
+        if host_fault is not None:
+            # the fits above hold the replacement's measurement: the count left is known faster, and
+            # the next segment's consults decide from the model without it
+            return revert()
 
         # -- the pick ------------------------------------------------------------------------
         if n not in observed:
@@ -3888,8 +3926,8 @@ class Controller:
         rest = rise > Z * se_rise and rise >= COMM_EXCESS_SHARE * med_a
         out = {"t_predicted_ms": t_pred, "t_measured_ms": med_a, "se_measured_ms": se_a * med_a,
                "miss_ms": miss, "se_miss_ms": se_miss,
-               "rest_before_ms": med_rb, "rest_after_ms": med_ra, "rise_ms": rise, "se_rise_ms": se_rise,
-               "windows": [len(rest_before), len(rest_after)]}
+               "rest_before_ms": med_rb, "rest_after_ms": med_ra, "se_rest_after_ms": se_ra * med_ra,
+               "rise_ms": rise, "se_rise_ms": se_rise, "windows": [len(rest_before), len(rest_after)]}
         # slower cores: the same pair work spread over more ranks takes ranks x Pair time longer
         pair_before = [t[0] for t in before_timers if t[0] is not None]
         pair_after = [w[5] for w in after if w[5] is not None]
@@ -3904,7 +3942,8 @@ class Controller:
                 work = to * med_pa / (ranks_before * med_pb) - 1.0
                 se_work = (1.0 + work) * math.sqrt(se_pa * se_pa + se_pb * se_pb + relaunch_var)
                 cores = work > Z * se_work and work >= PAIR_WORK_RISE
-                out.update(pair_before_ms=med_pb, pair_after_ms=med_pa, pair_work_rise=work, se_pair_work=se_work)
+                out.update(pair_before_ms=med_pb, pair_after_ms=med_pa, se_pair_after_ms=se_pa * med_pa,
+                           pair_work_rise=work, se_pair_work=se_work)
         out["excess"] = bool(missed and (rest or cores))
         if out["excess"]:
             out["signal"] = "rest" if rest else "pair work"
@@ -3913,6 +3952,61 @@ class Controller:
         if comm_before and comm_after:
             out["comm_before_ms"] = statistics.median(comm_before)
             out["comm_after_ms"] = statistics.median(comm_after)
+        return out
+
+    def _replacement_excess(self, p, seg, relaunch_var):
+        """A replacement's own excess over the hosts it replaced, at the same count; None without numbers.
+
+        A replacement runs the blamed segment's count and processor grid on
+        other hosts. When it measures slower than the count the growth left
+        (_verify) and also significantly slower than the blamed segment, by Z
+        standard errors of the difference, with the rest of the cycle
+        outside the Pair timer risen against the blamed segment's by
+        COMM_EXCESS_SHARE of the cycle or more, or the pair work by
+        PAIR_WORK_RISE or more (both significant, as in _comm_excess), its
+        own hosts slowed it: "excess" True. E3's fourteenth job replaced an
+        EPYC 7713P node by two EPYC 7543 nodes, and 506 ranks ran 15.4 ms
+        against the blamed 12.7 ms, the rest of the cycle 8.1 -> 11.1 ms. That
+        refutes neither the count nor the blamed hosts: _verify undoes the
+        growth without the ban a slower count earns, the consult sets the
+        segment's measurement aside, and the manager blames the
+        replacement's hosts (Manager.settle_replacement). None without the
+        blamed segment's cycle and rest (a record from before 2026-10-26
+        lacks the rest's error, for which the rise's stands in) or without
+        Timer categories.
+        """
+        blamed, rest_blamed = p.get("blamed_ms"), p.get("blamed_rest_ms")
+        after = list(seg.regime)
+        rests = [w[0] - w[5] for w in after if w[5] is not None]
+        if not blamed or rest_blamed is None or len(after) < 2 or len(rests) < 2:
+            return None
+        blamed, rest_blamed = float(blamed), float(rest_blamed)
+        med_a, se_a, _, _ = relative_se([w[0] for w in after])
+        med_r, se_r, _, _ = relative_se(rests)
+        slower = med_a - blamed
+        se_slower = math.sqrt((se_a * med_a) ** 2 + float(p.get("se_blamed_ms") or 0.0) ** 2
+                              + relaunch_var * med_a * med_a)
+        rise = med_r - rest_blamed
+        se_rise = math.sqrt((se_r * med_r) ** 2 + float(p.get("se_blamed_rest_ms") or 0.0) ** 2
+                            + relaunch_var * med_r * med_r)
+        rest = rise > Z * se_rise and rise >= COMM_EXCESS_SHARE * med_a
+        out = {"t_measured_ms": med_a, "blamed_ms": blamed, "slower_ms": slower, "se_slower_ms": se_slower,
+               "rest_ms": med_r, "rest_blamed_ms": rest_blamed, "rise_ms": rise, "se_rise_ms": se_rise,
+               "windows": len(after)}
+        cores = False
+        pairs = [w[5] for w in after if w[5] is not None]
+        pair_blamed = p.get("blamed_pair_ms")
+        if pair_blamed and len(pairs) >= 2:
+            med_p, se_p, _, _ = relative_se(pairs)
+            # the same count on both sides: the pair work is the ratio of the Pair times
+            work = med_p / float(pair_blamed) - 1.0
+            se_work = (1.0 + work) * math.sqrt(se_p * se_p + (float(p.get("se_blamed_pair_ms") or 0.0)
+                                                              / float(pair_blamed)) ** 2 + relaunch_var)
+            cores = work > Z * se_work and work >= PAIR_WORK_RISE
+            out.update(pair_ms=med_p, pair_blamed_ms=float(pair_blamed), pair_work_rise=work, se_pair_work=se_work)
+        out["excess"] = bool(slower > Z * se_slower and (rest or cores))
+        if out["excess"]:
+            out["signal"] = "rest" if rest else "pair work"
         return out
 
     def _replacement_check(self, p, verification, relaunch_var):
@@ -4012,7 +4106,18 @@ class Controller:
         # revert never returns a banned count.
         home = p.get("home")
         covers_home = home is not None and (home > to if to > back else home < to)
-        if to > back:
+        # a replacement slower than the count the growth left may owe it to its own hosts: then
+        # neither the count nor the blamed hosts are refuted, and the growth is undone without a ban
+        excess = self._replacement_excess(p, seg, relaunch_var) if p.get("replacement") and to > back else None
+        if excess is not None:
+            verification["replacement_excess"] = excess
+        if excess is not None and excess["excess"]:
+            reason = (f"the replacement at {to} ran {excess['slower_ms']:.2f} ms slower than the hosts it replaced "
+                      f"({excess['t_measured_ms']:.2f} against {excess['blamed_ms']:.2f} ms) with "
+                      + (f"the rest of the cycle {excess['rest_blamed_ms']:.2f} -> {excess['rest_ms']:.2f} ms"
+                         if excess["signal"] == "rest" else f"the pair work {excess['pair_work_rise']:+.1%}")
+                      + f", and {change:+.1%} against {back}: its hosts slowed it, the count is not banned; ")
+        elif to > back:
             if change <= bound:
                 self.ban_counts.add(int(to))
                 reason = (f"growth {back} -> {to} measured {change:+.1%} slower, within the bound "

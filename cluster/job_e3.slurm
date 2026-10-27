@@ -28,7 +28,13 @@
 # (Status 2026-10-25); the thirteenth, the first run of that, went 62 -> 286
 # -> 506 on two whole idle nodes per step at 3.55x, and since then a
 # replacement waits out the scheduler's once-a-minute spacing that dropped
-# its replacement of the 7713P node (Status 2026-10-25). The satellites are extra
+# its replacement of the 7713P node, and the md service is split by the
+# LAMMPS timers (Status 2026-10-25); the fourteenth, the first run of both,
+# went 62 -> 286 -> 506, replaced the 7713P node onto the two 7543 nodes,
+# reverted to 286 and held there, at 3.10x, and since then a blame reads each
+# host's own Pair and Comm times (rebuild with job_build.slurm), a slower
+# replacement is blamed in turn, and slow node classes are remembered
+# between jobs in ~/.cache/mscouple (Status 2026-10-26). The satellites are extra
 # jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node

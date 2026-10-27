@@ -151,15 +151,22 @@ cycle while the rest of the cycle outside the pair compute rose by a
 material share of it, or the pair work (ranks x Pair time) rose as slower
 cores make it (the controller's comm excess, action "replace") has
 the satellites its boundary added
-blamed: a host whose node class the segment before did not run is marked
-in the pool with its class (no node of that kind is offered again), else
-the hosts alone; the blamed satellites' slots are acquired anew while the
-run goes on, and at the boundary the count is relaunched on the
-replacement with the blamed satellites cancelled (replacement_ready,
-finish_replacement); when the boundary added none, or no slots come, the
-measurement stands. The replacement is then compared with the blamed
-segment at the same count: no faster, and the blame is refuted, its hosts
-and classes returning to the pool (settle_replacement). A segment whose
+blamed: the hosts whose ranks' own Pair time per atom or Comm time stands
+out, when the fix writes them per host, else a host whose node class the
+segment before did not run, marked in the pool with its class (no node of
+that kind is offered again), else the hosts alone (lay_blame); the blamed
+satellites' slots are acquired anew while the run goes on, and at the
+boundary the count is relaunched on the replacement with the blamed
+satellites cancelled (replacement_ready, finish_replacement); when the
+boundary added none, or no slots come, the measurement stands. The
+replacement is then compared with the blamed segment at the same count:
+no faster, and the blame is refuted, its hosts and classes returning to
+the pool; slower than the count the growth left and than the blamed
+hosts with an excess of its own, and its own hosts are blamed while the
+controller undoes the growth without a ban (settle_replacement). Classes
+blamed on such specific evidence are remembered as slow between runs on
+the cluster and offered only as a last resort (elastic.SlurmPool.remember,
+plan). A segment whose
 peers reached their stop (or the script's end) before mpirun failed or
 hung at teardown keeps its result. While the
 count holds, a safety boundary every 30 to 60 minutes (the measured
@@ -386,36 +393,93 @@ class HostSolverSum:
             if not isinstance(value, dict) or not (_number(value.get("solver_ms_mean"))
                                                    and _number(value.get("solver_ms_max"))):
                 continue
-            acc = sums.setdefault(host, {"weight": 0.0, "mean": 0.0, "max": 0.0, "windows": 0})
+            acc = sums.setdefault(host, {"weight": 0.0, "mean": 0.0, "max": 0.0, "windows": 0,
+                                         "timed": 0.0, "timers": dict.fromkeys(HOST_TIMERS, 0.0)})
             acc["weight"] += weight
             acc["mean"] += weight * value["solver_ms_mean"]
             acc["max"] += weight * value["solver_ms_max"]
             acc["windows"] += 1
             acc["ranks"], acc["atoms"] = value.get("ranks"), value.get("atoms")
+            if all(_number(value.get(key)) for key in HOST_TIMERS):
+                acc["timed"] += weight
+                for key in HOST_TIMERS:
+                    acc["timers"][key] += weight * value[key]
 
     def result(self):
         sums = self.rest if self.windows > 1 else self.first
-        return {host: {"ranks": acc["ranks"], "solver_ms_mean": round(acc["mean"] / acc["weight"], 4),
-                       "solver_ms_max": round(acc["max"] / acc["weight"], 4), "atoms": acc["atoms"],
-                       "windows": acc["windows"]}
-                for host, acc in sums.items()}
+        out = {}
+        for host, acc in sums.items():
+            out[host] = {"ranks": acc["ranks"], "solver_ms_mean": round(acc["mean"] / acc["weight"], 4),
+                         "solver_ms_max": round(acc["max"] / acc["weight"], 4), "atoms": acc["atoms"],
+                         "windows": acc["windows"]}
+            if acc["timed"] == acc["weight"]:
+                out[host].update({key: round(v / acc["weight"], 4) for key, v in acc["timers"].items()})
+        return out
+
+
+# the per-host Timer means of solver_by_host (fix builds from 2026-10-26 on)
+HOST_TIMERS = ("pair_ms_mean", "pair_ms_max", "comm_ms_mean", "comm_ms_max")
 
 
 def host_solver(rows):
-    """{host: {ranks, solver_ms_mean, solver_ms_max, atoms, windows}} of one peer's segment.
+    """{host: {ranks, solver_ms_mean, solver_ms_max, atoms, windows[, HOST_TIMERS]}} of one peer's segment.
 
     Each monitor window's optional solver_by_host (fix mui/multiscale) holds,
     per host, the mean and maximum over its ranks of each rank's window
-    solver mean. The segment's value is their cycle-weighted mean over the
+    solver mean, and in builds from 2026-10-26 on the same for the Pair and
+    Comm timers. The segment's value is their cycle-weighted mean over the
     steady windows; the first, post-launch window is dropped when others
-    exist, as in summarize. ranks and atoms are the last window's. {} when
-    the fix writes no hosts (an older build). The manager keeps the running
-    form (HostSolverSum) in each MonitorTail.
+    exist, as in summarize. ranks and atoms are the last window's; the timer
+    means only when every window carried them. {} when the fix writes no
+    hosts (an older build). The manager keeps the running form
+    (HostSolverSum) in each MonitorTail.
     """
     sums = HostSolverSum()
     for row in rows:
         sums.add(row)
     return sums.result()
+
+
+def slow_hosts(by_host, suspects, reference, cycle_ms):
+    """(hosts, test, numbers): the suspects a segment's per-host Timer means name, else ([], None, numbers).
+
+    by_host: host_solver of the CPU peer's segment; suspects: the hosts a
+    boundary added; reference: hosts measured before it that the segment
+    also ran on (names short or full). The ranks synchronize every step, so
+    the hosts' solver times agree and cannot name a slower node, but their
+    ranks' Timer means can. The Pair timer holds no waiting: a suspect
+    whose Pair time per atom (pair_ms_mean x ranks / atoms) lies at least
+    PAIR_WORK_RISE above every reference host's has slower cores (test
+    "pair"; E3: an EPYC 7713P node beside Xeon 8358 and EPYC 9654 nodes,
+    its cores about a third slower). Otherwise a suspect whose ranks' mean
+    Comm time lies at least COMM_EXCESS_SHARE of the cycle above every
+    reference host's sits on a slower network path (test "comm"; E3: two
+    EPYC 7543 nodes, 2-5 ms more Comm per cycle); the other hosts' ranks
+    wait for slower cores in their own Comm time, so slower cores never
+    raise their host's Comm above the rest. numbers: per host its Pair time
+    per 1,000 atoms and its ranks' mean Comm time. None is named without
+    those numbers for every suspect and one reference host (a fix build
+    before 2026-10-26 writes no host timers), or without the cycle.
+    """
+    from .controller import COMM_EXCESS_SHARE, PAIR_WORK_RISE
+    numbers = {}
+    for host, v in (by_host or {}).items():
+        if isinstance(v, dict) and all(_number(v.get(k)) for k in ("pair_ms_mean", "comm_ms_mean", "ranks", "atoms")) \
+                and v["atoms"] > 0:
+            numbers[str(host).split(".", 1)[0]] = {
+                "pair_ms_per_katom": round(1000.0 * v["pair_ms_mean"] * v["ranks"] / v["atoms"], 4),
+                "comm_ms": round(v["comm_ms_mean"], 4)}
+    suspects = [str(h).split(".", 1)[0] for h in suspects]
+    reference = [h for h in (str(r).split(".", 1)[0] for r in reference) if h in numbers and h not in suspects]
+    if not reference or not suspects or any(h not in numbers for h in suspects) or not _number(cycle_ms):
+        return [], None, numbers
+    bar = (1.0 + PAIR_WORK_RISE) * max(numbers[h]["pair_ms_per_katom"] for h in reference)
+    named = [h for h in suspects if numbers[h]["pair_ms_per_katom"] >= bar]
+    if named:
+        return named, "pair", numbers
+    bar = max(numbers[h]["comm_ms"] for h in reference) + COMM_EXCESS_SHARE * cycle_ms
+    named = [h for h in suspects if numbers[h]["comm_ms"] >= bar]
+    return named, ("comm" if named else None), numbers
 
 
 def nodes_filled(total, slots):
@@ -2189,15 +2253,9 @@ class Manager:
         same count on other hosts (action "replace") while that repays the
         transition. The suspects are the hosts of the satellites this
         boundary added (the hosts held before were measured in the segment
-        before). Of those, a host whose class (Pool.host_class: core layout
-        and features) no host of the segment before carries is blamed with
-        its class: no node of the class is offered again (Pool.mark_class),
-        since a replacement of the same kind shows the same excess (E3's
-        eighth job: node0612 for node0611, two EPYC 7543 nodes of one
-        purchase). A suspect whose class ran in the segment before is spared
-        (the excess came with the new class) unless no suspect brings a new
-        class, when every suspect is blamed as a host. Blamed hosts are
-        marked in the pool at once (never offered again), and every
+        before), and lay_blame blames among them: by their ranks' own Pair
+        and Comm times when the fix writes them, else by node class. Blamed
+        hosts are marked in the pool at once (never offered again), and every
         satellite holding one is released at the boundary
         (finish_replacement: Pool.blacklist), a spared host with it, unmarked.
         Their slots are acquired anew first, as a growth's are (whole idle
@@ -2225,48 +2283,17 @@ class Manager:
                 refuse(str(self.seg_dir(segment)))
             return False
         if not self.blamed:
-            host_class = getattr(self.pool, "host_class", None)
-            mark_class = getattr(self.pool, "mark_class", None)
-            classes = ({h: host_class(h) for h in hosts} if callable(host_class) and callable(mark_class)
-                       else {})
             before = [h for h, _ in getattr(self.pool, "base", [])] + \
                 [h for s in getattr(self.pool, "satellites", []) if s["job"] in self.previous_launched_on
                  for h, _ in s["hosts"]]
-            measured = {host_class(h) for h in before} - {None} if classes else set()
-            new = [h for h in hosts if classes.get(h) and classes[h] not in measured]
-            self.blamed_hosts = new or list(hosts)
-            spared = [h for h in hosts if h not in self.blamed_hosts]
+            blame = self.lay_blame(segment, windows, cycle, added, before, excess)
+            self.blamed_hosts = blame["hosts"]
             self.blamed = {s["job"]: list(s["hosts"]) for s in added
                            if any(h in self.blamed_hosts for h, _ in s["hosts"])}
-            mark = getattr(self.pool, "mark", None)
-            for host in self.blamed_hosts:
-                if callable(mark):
-                    mark(host)
-            blamed_classes, siblings = [], []
-            for host in new:
-                if classes[host] not in blamed_classes:
-                    blamed_classes.append(classes[host])
-                    siblings += mark_class(classes[host])
             released = [h for hs in self.blamed.values() for h, _ in hs]
-            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blamed_classes))
-            self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
-                        satellites=list(self.blamed), hosts=released, blamed_hosts=self.blamed_hosts,
-                        spared_hosts=spared, classes=blamed_classes, class_nodes=siblings,
-                        **{k: excess.get(k) for k in ("t_predicted_ms", "t_measured_ms", "miss_ms", "se_miss_ms",
-                                                      "rest_before_ms", "rest_after_ms", "rise_ms", "se_rise_ms",
-                                                      "comm_before_ms", "comm_after_ms", "pair_before_ms",
-                                                      "pair_after_ms", "pair_work_rise", "se_pair_work", "signal",
-                                                      "windows")})
-            if blamed_classes:
-                what = "; ".join(self.pool.class_text(c, [host_class(h) for h in before]) for c in blamed_classes)
-                blame = (f"blamed: {', '.join(self.blamed_hosts)} and the class the segment before did not run "
-                         f"({what}), whose nodes are not offered again"
-                         + (f" ({', '.join(siblings)} among them)" if siblings else "")
-                         + (f"; spared: {', '.join(spared)} (its class ran in the segment before)" if spared else ""))
-            else:
-                blame = (f"blamed: {', '.join(self.blamed_hosts)}, the hosts this boundary added (their classes ran "
-                         f"in the segment before), which are not offered again")
-            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; {blame}; satellite "
+            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blame["classes"]),
+                              remembered=blame["remembered"])
+            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; {blame['text']}; satellite "
                      f"{', '.join(self.blamed)} ({', '.join(released)}) is released at the boundary once its slots "
                      f"are acquired elsewhere")
             hosts = released
@@ -2315,6 +2342,94 @@ class Manager:
             return False
         return True
 
+    def lay_blame(self, segment, windows, cycle, added, before, excess, replacement=False):
+        """Blame hosts of the satellites `added` for an excess; returns dict(hosts, classes, remembered, text).
+
+        The suspects are the added satellites' hosts; `before` are the hosts
+        measured before them (the base job's and the satellites kept). With
+        per-host Timer means (a fix build from 2026-10-26 on), the suspects
+        whose ranks' own Pair time per atom or Comm time stands out against
+        the hosts before are blamed and the others spared (slow_hosts).
+        Otherwise a suspect whose class (Pool.host_class: core layout and
+        features) no host before carries is blamed, a suspect of a class
+        that ran before is spared, and every suspect is blamed when none
+        brings a new class. A blamed host's class is blamed with it when no
+        host before carries it: no node of the class is offered again
+        (Pool.mark_class), since a replacement of the same kind shows the
+        same excess (E3's eighth job: node0612 for node0611, two EPYC 7543
+        nodes of one purchase). Blamed hosts are marked at once (Pool.mark).
+        A class blamed on specific evidence, its host's own timers or a
+        replacement slower than the hosts it replaced (replacement True), is
+        remembered for later runs on the cluster (Pool.remember); one blamed
+        only for being new to the segment is remembered once a replacement
+        confirms the blame (settle_replacement). Recorded as a comm_excess
+        event of segments.jsonl.
+        """
+        hosts = [h for s in added for h, _ in s["hosts"]]
+        host_class = getattr(self.pool, "host_class", None)
+        mark_class = getattr(self.pool, "mark_class", None)
+        classes = ({h: host_class(h) for h in hosts} if callable(host_class) and callable(mark_class)
+                   else {})
+        measured = {host_class(h) for h in before} - {None} if classes else set()
+        tail = self.tails_of(segment).get(self.cpu)
+        by_host = tail.hosts.result() if tail is not None and getattr(tail, "hosts", None) is not None else {}
+        named, test, numbers = slow_hosts(by_host, hosts, before, excess.get("t_measured_ms"))
+        new = [h for h in hosts if classes.get(h) and classes[h] not in measured]
+        blamed_hosts = named or new or list(hosts)
+        spared = [h for h in hosts if h not in blamed_hosts]
+        mark = getattr(self.pool, "mark", None)
+        for host in blamed_hosts:
+            if callable(mark):
+                mark(host)
+        blamed_classes, siblings = [], []
+        for host in blamed_hosts:
+            cls = classes.get(host)
+            if cls and cls not in measured and cls not in blamed_classes:
+                blamed_classes.append(cls)
+                siblings += mark_class(cls)
+        why = {"pair": "its ranks' Pair time per atom", "comm": "its ranks' Comm time"}.get(test)
+        evidence = why or ("a replacement slower than the hosts it replaced" if replacement else None)
+        remember = getattr(self.pool, "remember", None)
+        remembered = (remember(blamed_classes, blamed_hosts, evidence)
+                      if evidence and blamed_classes and callable(remember) else [])
+        holding = [s for s in added if any(h in blamed_hosts for h, _ in s["hosts"])]
+        extra = dict(attribution=test or "class")
+        if numbers:
+            extra["host_times"] = numbers
+        if replacement:
+            extra["replacement"] = True
+        if remembered:
+            extra["remembered"] = remembered
+        self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
+                    satellites=[s["job"] for s in holding], hosts=[h for s in holding for h, _ in s["hosts"]],
+                    blamed_hosts=blamed_hosts, spared_hosts=spared, classes=blamed_classes, class_nodes=siblings,
+                    **extra,
+                    **{k: excess.get(k) for k in ("t_predicted_ms", "t_measured_ms", "miss_ms", "se_miss_ms",
+                                                  "rest_before_ms", "rest_after_ms", "rise_ms", "se_rise_ms",
+                                                  "comm_before_ms", "comm_after_ms", "pair_before_ms",
+                                                  "pair_after_ms", "pair_work_rise", "se_pair_work", "signal",
+                                                  "windows")})
+        what = "; ".join(self.pool.class_text(c, [host_class(h) for h in before]) for c in blamed_classes)
+        if test:
+            shown = ", ".join(f"{h} {numbers[h]['pair_ms_per_katom']:.1f}" if test == "pair" else
+                              f"{h} {numbers[h]['comm_ms']:.2f}" for h in hosts + [b for b in before if b in numbers])
+            text = (f"blamed: {', '.join(blamed_hosts)}, by {why} against the hosts before "
+                    + (f"(ms per 1,000 atoms: {shown})" if test == "pair" else f"(ms: {shown})")
+                    + (f", with the class the segment before did not run ({what}), whose nodes are not offered "
+                       f"again" + (f" ({', '.join(siblings)} among them)" if siblings else "") if blamed_classes else "")
+                    + (f"; spared: {', '.join(spared)}" if spared else ""))
+        elif blamed_classes:
+            text = (f"blamed: {', '.join(blamed_hosts)} and the class the segment before did not run "
+                    f"({what}), whose nodes are not offered again"
+                    + (f" ({', '.join(siblings)} among them)" if siblings else "")
+                    + (f"; spared: {', '.join(spared)} (its class ran in the segment before)" if spared else ""))
+        else:
+            text = (f"blamed: {', '.join(blamed_hosts)}, the hosts this boundary added (their classes ran "
+                    f"in the segment before), which are not offered again")
+        if remembered:
+            text += f"; {len(remembered)} class(es) remembered as slow for later runs on this cluster"
+        return dict(hosts=blamed_hosts, classes=blamed_classes, remembered=remembered, text=text)
+
     def finish_replacement(self, segment):
         """At the boundary a replace decision placed: release the blamed satellites and tell the controller."""
         hosts = [h for hs in self.blamed.values() for h, _ in hs]
@@ -2333,24 +2448,72 @@ class Manager:
         self.blamed, self.blamed_hosts, self.replacing = {}, [], False
 
     def settle_replacement(self, segment, result):
-        """The controller's verdict on a replacement, at the replacement's verification: a blame the
-        replacement refuted (no faster than the blamed hosts at the same count) returns the hosts and
-        classes it marked to the pool (Pool.unmark), so a false alarm costs one relaunch rather than a
-        node class for the rest of the run; a confirmed one keeps them out. Recorded as a
-        replacement_check event of segments.jsonl."""
+        """The controller's verdict on a replacement, at the replacement's verification.
+
+        A blame the replacement refuted (no faster than the blamed hosts at
+        the same count) returns the hosts and classes it marked to the pool
+        (Pool.unmark) and drops the classes from the cluster's record
+        (Pool.forget), so a false alarm costs one relaunch rather than a
+        node class; a confirmed one keeps them out and remembers its classes
+        for later runs (Pool.remember). A replacement slower than the count
+        the growth left and than the blamed hosts, with an excess of its own
+        (the controller's replacement_excess, which undoes the growth without
+        a ban), has its own added hosts blamed (lay_blame, replacement True),
+        and the first blame stands. Recorded as a replacement_check event of
+        segments.jsonl. Every verification of a growth that found no excess
+        also drops the classes of the hosts it added from the record
+        (clear_remembered).
+        """
         rec = result.get("record") or {}
+        self.clear_remembered(segment, rec)
+        own = rec.get("replacement_excess") or {}
+        if self.refutable and own.get("excess"):
+            blame, self.refutable = self.refutable, None
+            added = [s for s in getattr(self.pool, "satellites", []) if s["job"] in self.launched_on - self.previous_launched_on]
+            before = [h for h, _ in getattr(self.pool, "base", [])] + \
+                [h for s in getattr(self.pool, "satellites", []) if s["job"] in self.previous_launched_on
+                 for h, _ in s["hosts"]]
+            self.record(event="replacement_check", segment=segment, blamed_segment=blame.get("segment"),
+                        refuted=False, own_excess=True, hosts=blame.get("hosts") or [],
+                        classes=blame.get("classes") or [], blamed_ms=own.get("blamed_ms"),
+                        replacement_ms=own.get("t_measured_ms"), gain_ms=-own.get("slower_ms", 0.0),
+                        se_gain_ms=own.get("se_slower_ms"))
+            if not added:
+                self.say(f"segment {segment}: the replacement ran slower than the blamed hosts with an excess of its "
+                         f"own, but added no satellite to blame; the first blame stands")
+                return
+            excess = {"t_measured_ms": own.get("t_measured_ms"), "rest_before_ms": own.get("rest_blamed_ms"),
+                      "rest_after_ms": own.get("rest_ms"), "rise_ms": own.get("rise_ms"),
+                      "se_rise_ms": own.get("se_rise_ms"), "pair_before_ms": own.get("pair_blamed_ms"),
+                      "pair_after_ms": own.get("pair_ms"), "pair_work_rise": own.get("pair_work_rise"),
+                      "se_pair_work": own.get("se_pair_work"), "signal": own.get("signal"),
+                      "windows": own.get("windows")}
+            laid = self.lay_blame(segment, rec.get("windows"), None, added, before, excess, replacement=True)
+            self.say(f"segment {segment}: the replacement ran {own['t_measured_ms']:.2f} ms against "
+                     f"{own['blamed_ms']:.2f} ms on the hosts it replaced, with an excess of its own; the first blame "
+                     f"stands, and {laid['text']}")
+            return
         if not self.refutable or not (rec.get("comm_excess_again") or rec.get("replacement_clean")):
             return
         blame, self.refutable = self.refutable, None
         check = rec.get("replacement_check") or {}
         refuted = bool(rec.get("comm_excess_again"))
         hosts, classes = blame.get("hosts") or [], blame.get("classes") or []
+        remembered = []
         if refuted:
             unmark = getattr(self.pool, "unmark", None)
             if callable(unmark):
                 unmark(hosts, classes)
+            forget = getattr(self.pool, "forget", None)
+            if callable(forget):
+                forget(classes)
+        else:
+            remember = getattr(self.pool, "remember", None)
+            if callable(remember) and classes:
+                remembered = remember(classes, hosts, "a replacement faster than the blamed hosts")
         self.record(event="replacement_check", segment=segment, blamed_segment=blame.get("segment"),
                     refuted=refuted, hosts=hosts, classes=classes,
+                    **({"remembered": remembered} if remembered else {}),
                     **{k: check.get(k) for k in ("blamed_ms", "replacement_ms", "gain_ms", "se_gain_ms")})
         numbers = (f"{check['replacement_ms']:.2f} ms on the replacement against {check['blamed_ms']:.2f} ms on "
                    f"the blamed hosts" if check.get("blamed_ms") is not None and check.get("replacement_ms") is not None
@@ -2362,7 +2525,25 @@ class Manager:
                      + " return to the pool, and no further host is blamed this run")
         else:
             self.say(f"segment {segment}: the replacement is faster than the blamed hosts ({numbers}); the blame "
-                     f"stands")
+                     f"stands" + (f", and {len(remembered)} class(es) are remembered as slow for later runs on this "
+                                  f"cluster" if remembered else ""))
+
+    def clear_remembered(self, segment, rec):
+        """A growth's verification that found no excess clears the classes of the hosts the boundary added
+        from the cluster's record of slow classes (Pool.forget): a remembered class is a last resort
+        (Pool.plan), and the run that had to take one measured it clean."""
+        excess = ((rec.get("verification") or {}).get("comm_excess") or {})
+        forget = getattr(self.pool, "forget", None)
+        host_class = getattr(self.pool, "host_class", None)
+        if excess.get("excess") is not False or not callable(forget) or not callable(host_class):
+            return
+        added = [h for s in getattr(self.pool, "satellites", []) if s["job"] in self.launched_on - self.previous_launched_on
+                 for h, _ in s["hosts"]]
+        cleared = forget([host_class(h) for h in added if host_class(h)])
+        if cleared:
+            self.record(event="slow_classes_cleared", segment=segment, classes=cleared, hosts=added)
+            self.say(f"segment {segment}: the growth onto {', '.join(added)} showed no excess; "
+                     f"{len(cleared)} node class(es) earlier runs found slow are dropped from the record")
 
     def satellite_need_s(self, horizon):
         """Seconds of a satellite the run in progress can use at most, else None (no cycle time yet).
@@ -2670,8 +2851,9 @@ class Manager:
         for name, hosts in by_peer.items():
             if len(hosts) > 1:
                 self.say(f"segment {segment} {name} solver time by host: " + "; ".join(
-                    f"{h} {v['solver_ms_mean']:.2f} ms mean, {v['solver_ms_max']:.2f} ms max ({v['ranks']} ranks)"
-                    for h, v in hosts.items()))
+                    f"{h} {v['solver_ms_mean']:.2f} ms mean, {v['solver_ms_max']:.2f} ms max ({v['ranks']} ranks"
+                    + (f"; Pair {v['pair_ms_mean']:.2f}, Comm {v['comm_ms_mean']:.2f} ms" if "pair_ms_mean" in v else "")
+                    + ")" for h, v in hosts.items()))
         return by_peer
 
     def next_window(self, segment, next_count, planned):

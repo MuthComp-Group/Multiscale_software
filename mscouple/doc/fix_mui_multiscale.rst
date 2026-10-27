@@ -393,12 +393,18 @@ before them are unchanged.
   (``MPI_Get_processor_name``) with, for each host, ``ranks``,
   ``solver_ms_mean`` and ``solver_ms_max`` (the mean and maximum over that
   host's ranks of each rank's window solver mean, the statistic behind
-  ``solver_ms_mean/max``) and ``atoms`` (its group atoms). It attributes
-  rank imbalance to a node, for example a slower or differently loaded
-  node in a multi-node run. Written last.
+  ``solver_ms_mean/max``) and ``atoms`` (its group atoms), and, when the
+  LAMMPS timers are on (``timer normal`` or ``full``, the default),
+  ``pair_ms_mean``, ``pair_ms_max``, ``comm_ms_mean`` and ``comm_ms_max``
+  (the mean and maximum over that host's ranks of each rank's window Pair
+  and Comm timer means). It attributes rank imbalance to a node, for
+  example a slower or differently loaded node in a multi-node run: the
+  ranks synchronize every step, so their solver times agree, while a node
+  with slower cores spends more Pair time per atom and one with a slower
+  network more Comm time. Written last.
 
 The calibration values are reduced in the same three reductions as the
-original fields. ``solver_by_host`` adds one gather of two values per rank
+original fields. ``solver_by_host`` adds one gather of four values per rank
 to rank 0 per window, and one gather of the processor names at the first
 window.
 

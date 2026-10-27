@@ -538,6 +538,25 @@ replacement's acquisition came 33 s after the growth's, inside the
 minute the pool leaves between scheduler calls, and was dropped as if the
 pool had no slots; since then the replacement waits out that minute, and
 the report shows the wait as a `grow: the replacement of ... waits` line.
+Since then (owner, 2026-10-25) the md service at a count not measured is
+split by the LAMMPS timers (Pair + Neigh as 1/n, Comm as n^(-2/3), the rest
+held) instead of a/n + b. The fourteenth job (18204268), the first run of
+that, predicted its first step within 2% (13.56 against 13.8 ms) and grew
+62 -> 286 -> 506; at 506 the check blamed the EPYC 7713P node with the
+8360Y and 8358 classes that joined it, the replacement waited 18 s for the
+scheduler's minute and drew the two EPYC 7543 nodes, which raised Comm
+again, and the run reverted to 286 and held there, 3.10x (REALLOCATION.md,
+Status 2026-10-26). Since then (owner, 2026-10-26) the fix writes each
+host's Pair and Comm times in `solver_by_host` (rebuild both targets with
+`job_build.slurm` first), and a blame names the hosts whose ranks' Pair
+time per atom or Comm time stands out (the class rule only without them);
+a replacement slower than the hosts it replaced, with an excess of its
+own, is blamed in turn and the growth undone without a ban; and classes
+blamed on such evidence are remembered between jobs in
+`~/.cache/mscouple/slow_node_classes.json`, whose nodes later jobs take
+only when nothing else fills a request. The report's `comm excess:` line
+shows the per-host numbers behind a blame, and `replacement check:` a
+replacement's own excess.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

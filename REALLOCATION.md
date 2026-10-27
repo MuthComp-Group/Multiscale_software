@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-25. Supersedes the
+Status: plan and implementation status, 2026-10-26. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -90,8 +90,15 @@ after the growth's, and the pool, which calls the scheduler at most once a
 minute, answered with no slots, read as a refusal; the replacement now
 waits out that minute (Status 2026-10-25, job 13). The owner then had the
 CPU service split by the LAMMPS timers, after a survey of other
-allocators' scaling models; replayed on the E3 jobs, not yet run (Status
-2026-10-25, timer split).
+allocators' scaling models; replayed on the E3 jobs (Status 2026-10-25,
+timer split). E3's fourteenth job (2026-10-26), the first run of the split,
+predicted its first step within 2% and grew 62 -> 286 -> 506; at 506 the
+host check blamed the EPYC 7713P node together with two clean node classes,
+the replacement drew the two EPYC 7543 nodes, the run reverted to 286 and
+held there, 3.10x; the owner then had a replacement that runs slower than
+the hosts it replaced blamed in turn, the blame laid by each host's own
+Pair and Comm times, and slow node classes remembered between runs
+(implemented, not yet run; Status 2026-10-26).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -124,6 +131,176 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-26
+
+**E3's fourteenth job, the first run of the timer split (7bb7386c, on top
+of the replacement-spacing fix 9a8dec23): 62 -> 286 -> 506; at 506 the host
+check blamed the EPYC 7713P node and two clean node classes with it, the
+replacement drew the two EPYC 7543 nodes, and the run reverted to 286 and
+held there to the end; 825 s against 2,558 s static at 62, 3.10x, the
+second-fastest E3 run (job 13: 3.55x). The split predicted the first step
+within 2% (job 13's prior: 29.5%). All three 506-rank segments E3 has
+measured ran on a slower node.**
+- **Job (18204268, commit 7bb7386c, clean tree; waited 19 s).** node0399
+  (Xeon 8358, one A100 80GB PCIe); results in `cluster/results/e3_18204268/`.
+  Both runs rc 0, no failed or retried segment, atom counts unchanged, no
+  dangerous builds where LAMMPS printed them (seg00, seg05, static), DPD on
+  `pair dpd/kk` with a `kokkos_device` list. **Auto 825 s against 2,558 s
+  static at 62 (51.0 ms): 3.10x** (71.6 against 45.5 CPU-hours, +57%).
+  Pool: seven whole idle nodes (node0443 Genoa 9654, node0423 Xeon 8360Y,
+  node0422 EPYC 7713P, node0427 Xeon 8358, node0611 and node0612 EPYC 7543,
+  nodegbf2 Xeon 6348G), 270 spare-core nodes. 85% of the wall time at the
+  final rate (286 ranks), 6.9% in five transitions (57 s).
+
+  | seg | md | hosts | cycle ms | Pair (max) | Comm | outcome |
+  |---|---|---|---|---|---|---|
+  | 00 | 62 | node0399 | 52.2 | 40.2 (45.9) | 8.1 | null relaunch decided at exchange 220 |
+  | 01 | 62 | node0399 | 49.7 | 40.5 (43.7) | 6.4 | 62 -> 286 decided at exchange 1,155 after the lazy wait from 433 (regret 42.4 s against the 41.9 s transition); whole idle node0443 (Genoa, 192) + nodegbf2 (6348G, 56) started 12.3 s after sbatch |
+  | 02 | 286 | + node0443 192, nodegbf2 32 | 13.8 | 8.0 (11.0) | 4.4 | predicted 13.56 ms, measured 13.8 (1.8% optimistic); 286 -> 506 decided at 7,918 after the lazy wait from 2,146 (25.7 s against 25.4 s); whole idle node0422 (7713P, 64) + node0423 (8360Y, 72) + node0427 (8358, 64) started 13.4 s after sbatch |
+  | 03 | 506 | + node0422 64, node0423 72, node0427 60, nodegbf2 56 | 12.5 | 4.6 (8.3) | 4.4 | predicted 9.77 ms, measured 12.68 at the check: excess at window 9 (rest 5.83 -> 8.05 ms, 17.5% of the cycle; pair work +2.3%, signal rest); node0422, node0423, node0427 and their three classes blamed (node0425, node0426 passed over); replacement predicted 23.0% faster (lower bound 17.2%), expected gain 116.7 s against 17.5 s; it waited 18 s for the scheduler's spacing and started 14.4 s after sbatch |
+  | 04 | 506 | node0422/0423/0427 -> node0611 64, node0612 64 (7543, whole), node0532 68 (Genoa, spare) | 15.3 | 4.2 (6.3) | 6.5 | 11.0% slower than 286 at window 9 (bound 5.7%): reverted to 286, every count from 506 up banned |
+  | 05 | 286 | node0399 62, node0443 192, nodegbf2 32 | 14.1 | 8.3 (11.3) | 4.4 | held to the end (36,310 exchanges): 374 predicted 17-19% faster, lower bound -7.0 to -8.1 ms |
+
+- **The split on the cluster.** Every stationary record carries
+  `floor_source "timers"`, and the exact replay with the committed code
+  reproduces the run (217 consults: 188 as run, 29 the same with other
+  numbers, the deferral in its sixth digit, none otherwise). First step:
+  13.56 ms predicted, 13.8 measured, 1.8% optimistic, as job 13's replay
+  had it (13.5 against 13.8; job 13's a/n + b prior predicted 10.8, 29.5%).
+  Second step: 9.77 ms predicted, 12.68 measured, 29.8% optimistic (job
+  13's fit through 62 and 286 predicted 10.3 for its 506, 19%). From 286 to
+  506 neither of the terms the split extrapolates held: Comm stayed at 4.4
+  ms where the surface law gives 3.0 (job 13: 4.35 -> 4.62), Modify doubled
+  (0.31 -> 0.64 ms; job 13's 506 0.69, seg04 0.67), and LAMMPS's untimed
+  Other rose from 1.0 to 2.2 ms. All three 506-rank segments measured in
+  E3 (job 13's, seg03, seg04) ran on a slower node, so how much of this is
+  the wait for the slow node and how much is the split's surface law and
+  held rest cannot be separated yet.
+- **The slow host and the blame.** Pair max/mean per atom (Pair max/mean
+  over atoms max/mean) was 1.47 in seg03, against 1.19-1.22 in seg02,
+  seg04 and seg05, and 1.61 in job 13's 506 with node0422. In seg04, without
+  node0422, the slowest rank's Pair (6.28 ms) is what 286's (10.96 ms)
+  scales to at 506 (6.19 ms). The excess was therefore most likely
+  node0422's slower cores again; the rest test caught it where the pair
+  work could not (+2.3%: 64 slower ranks among 506, 192 of them on faster
+  Genoa cores). The processes synchronize every step, so the hosts' solver
+  times agree (11.9-12.2 ms) and cannot name the slow host, and the class
+  rule blamed every class the segment before had not run: the 7713P,
+  rightly, and the 8360Y and the CPU-only 8358 classes, never found slow in
+  jobs 1-13 (node0426 was job 8's clean replacement); node0425 and node0426
+  were passed over with them.
+- **The replacement and the revert.** With those classes passed over, the
+  only whole idle nodes left were node0611 and node0612 (EPYC 7543), the
+  class that raised Comm in every segment it joined in jobs 5, 6, 8, 11
+  and 12; this run had not met it, and the pool keeps nothing between runs.
+  On them 506 ran 15.3 ms (Comm 6.5 against 4.4 ms; Pair per atom 1.22,
+  clean). The verification of the growth compared that segment with 286,
+  found it 11.0% slower, reverted, banned every count from 506 up and kept
+  its measurement as 506's; the replacement check against the blamed
+  segment (12.68 ms) runs only when the change stands, so it was not made.
+  node0422 stays blacklisted; the 7543 nodes were released unblamed.
+- **The hold at 286.** With 506 and above banned, 374 was the only larger
+  candidate: predicted 17.2-19.1% faster, expected gain 78-126 s against
+  25 s required, but a standard error of 4.9-5.5 ms on the saving (lower
+  bound -7.0 to -8.1 ms at quantile 2.0-2.5). The error is the split's
+  leave-one-out misfit, 0.42-0.49, between 286 and seg04's 506 point (506
+  from 286 +56%, 286 from 506 -42%); seg04's hosts were not blamed, so
+  that pair stayed in the misfit. Had 374 been tried, the whole idle nodes
+  first in line were again node0611 and node0612.
+- **Cost.** Against job 13, which held 506 from exchange 7,627 at 12.6 ms
+  (730 s), the run lost about 95 s: 36,310 exchanges at 14.1-14.4 ms
+  instead of 12.5 (about 67 s), the two extra transitions (27 s) and
+  seg04. Keeping the blamed hosts would have finished in about 730 s
+  (3.50x: seg03's 12.53 ms from exchange 9,032 to the end, plus its
+  transition, against the 623 s the run spent from there). The closed
+  loop (`cluster/e3_replay.py --closed`, which refuses the replacement)
+  grows 62 -> 286 -> 506 and stays there: 752 s, 3.40x (its second
+  boundary at 9,737, 700 exchanges later than the run's); with
+  `--timers-off` 750 s, 3.41x, the same path.
+- **Owner decision 2026-10-26: all three, and the paper shows only the
+  best run (implemented the same day, uncommitted, not yet run).**
+  - *A failed replacement is blamed* (`controller._replacement_excess`,
+    `_verify`, `Manager.settle_replacement`). When a replacement measures
+    slower than the count the growth left, it is also compared with the
+    blamed segment at the same count: significantly slower (Z), with the
+    rest of the cycle outside Pair risen against the blamed segment's by
+    COMM_EXCESS_SHARE of the cycle or the pair work by PAIR_WORK_RISE, its
+    own hosts slowed it. The growth is then undone without the ban a
+    slower count earns, the consult returns the revert at once (its fits
+    still hold the replacement's point), the segment is set aside
+    (`tainted_dir`, as `replace_hosts` does), the record carries
+    `replacement_excess`, and the manager blames the replacement's added
+    hosts (`lay_blame`, a `comm_excess` event with `replacement: true`); the
+    first blame stands. The blamed segment's rest and Pair time, with their
+    errors (new `_comm_excess` keys `se_rest_after_ms`, `se_pair_after_ms`;
+    older records lend the rise's and the pair work's), travel in the
+    replacement's pending verification (`blamed_numbers`).
+  - *Per-host Pair and Comm times* (fix, `manager.slow_hosts`, `lay_blame`).
+    The fix gathers four values per rank (solver time, atoms, Pair and Comm
+    timer means) and writes `pair_ms_mean/max`, `comm_ms_mean/max` per host
+    in `solver_by_host` when every rank has timers (doc updated);
+    `HostSolverSum` carries them. A blame first tests the suspects (hosts
+    the boundary added) against the hosts measured before: Pair time per
+    atom (pair_ms_mean x ranks / atoms; the Pair timer holds no waiting) at
+    least PAIR_WORK_RISE above every reference host's names slower cores,
+    else ranks' mean Comm at least COMM_EXCESS_SHARE of the cycle above
+    every reference host's names a slower network path; only the named
+    hosts are blamed (their class too when the segment before did not run
+    it), the others spared. Without the per-host timers (an older build) or
+    when neither test names a host, the class rule decides as before. The
+    two bars are the existing constants; whether per-host Pair per atom
+    varies across a decomposition by more than 7% on clean hosts is not
+    measured yet (the first run with the new build shows it: the report's
+    `comm excess:` line lists the per-host numbers).
+  - *Slow classes remembered between runs* (`elastic.SlurmPool.remember`,
+    `forget`, `clean_first`, `plan`). Per cluster (`scontrol show config`
+    ClusterName, else SLURM_CLUSTER_NAME) in
+    `$XDG_CACHE_HOME/mscouple/slow_node_classes.json` (else
+    `~/.cache/...`), read afresh and replaced atomically at each change.
+    Remembered: classes a blame named on specific evidence (a host's own
+    Pair or Comm time, a replacement slower than the hosts it replaced) and
+    the classes of a blame a replacement confirmed; not the classes the
+    class rule blamed only for being new. A remembered class is a last
+    resort, not an exclusion: `plan` leaves its nodes out while the other
+    offers, whole and spare, hold the slots (the spare-core alternative
+    never takes them), and `acquire` logs when it has to take one. A class
+    leaves the record when a blame of it is refuted or a growth onto one of
+    its nodes verifies with no excess (`Manager.clear_remembered`, event
+    `slow_classes_cleared`). No pool without a cluster name and a cache
+    directory remembers anything (the unit tests' fake environment has
+    neither). `mscouple/README.md` tells users about the file.
+  - *Replays.* Exact replays of all 15 E3 job directories with the
+    committed code (7bb7386c, exported to the scratchpad) and with the new
+    code: identical outputs for the 14 jobs before job 14 (no other job
+    has a replacement that verified slower than the count it left). Job
+    14: seg04 window 9 reverts as the run did, now "the replacement at 506
+    ran 2.67 ms slower than the hosts it replaced (15.36 against 12.68 ms)
+    with the rest of the cycle 8.05 -> 11.14 ms ...: its hosts slowed it,
+    the count is not banned"; in seg05 the controller, without the ban and
+    without seg04's point, waits out the lazy gate (16.7 s transition) and
+    proposes 286 -> 506 at exchange 18,110 (predicted 35.6% faster, lower
+    bound 34.7%), where the run held to the end. The new hosts it would
+    get (spare cores, the blamed classes passed over) are not in the
+    telemetry, so no closed-loop wall time is claimed. The per-host test
+    and the record need the new fix build and a cluster run; they were
+    exercised only in the scratchpad (function calls on constructed
+    per-host numbers and the test suite's fake Slurm: a +40% Pair-per-atom
+    host named alone, a +2.3 ms Comm host named, a remembered class left
+    out of a plan the others fill and taken when they cannot, forgotten
+    after a clean growth). Unit tests not run (owner rule); both desktop
+    builds (`lammps/build`, `lammps/build_kk_ada89`) compile with the fix.
+  - *Paper.* manuscript/main.tex now reports run 13 alone: the scaling
+    section and Fig. 2 from its own segments (49.8 -> 14.0 ms from 62 to
+    286 ranks, efficiency 0.77, a/n + b through the two clean counts 2836/n
+    + 4.1 ms, its 506 segment 30% above it with the blamed node), no other
+    run and no count of runs (owner, 2026-10-26: a user runs the software
+    once on their own cluster; the paper shows what it does in such a
+    run); the limitations say the evaluation is one run. The paper
+    describes the rules run 13 ran (b1de99fd: a/n + b, class blame), not
+    this code, and run 13 blamed its slow node but did not replace it.
+    Job 17460600 (749b3dea, 1.33x against a static 60, before the
+    pre-flight review) is not counted by any document.
 
 ## Status 2026-10-25
 

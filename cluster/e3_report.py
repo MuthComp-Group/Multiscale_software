@@ -360,14 +360,22 @@ def main(argv):
         if name == "auto":
             print_decisions(run, rows)
             records = sr.jsonl(run / "segments.jsonl")
-            for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced", "replacement_check")):
+            for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced", "replacement_check",
+                                                               "slow_classes_cleared")):
+                if r.get("event") == "slow_classes_cleared":
+                    print(f"  slow classes cleared: seg{r.get('segment', 0):02d}: {len(r.get('classes') or [])} "
+                          f"class(es) earlier runs found slow ran clean on {', '.join(r.get('hosts') or [])}")
+                    continue
                 if r.get("event") == "replacement_check":
                     print(f"  replacement check: seg{r.get('segment', 0):02d}: "
                           f"{sr.fmt(r.get('replacement_ms'))} ms on the replacement against "
                           f"{sr.fmt(r.get('blamed_ms'))} ms on the blamed hosts (gain {sr.fmt(r.get('gain_ms'))} "
                           f"+- {sr.fmt(r.get('se_gain_ms'))} ms): "
                           + ("blame refuted, " + (', '.join(r.get('hosts') or []) or 'its hosts')
-                             + " returned to the pool" if r.get("refuted") else "blame stands"))
+                             + " returned to the pool" if r.get("refuted") else
+                             "slower with an excess of its own: blame stands, the replacement's hosts blamed too"
+                             if r.get("own_excess") else "blame stands")
+                          + (f"; {len(r['remembered'])} class(es) remembered" if r.get("remembered") else ""))
                     continue
                 if r.get("event") == "comm_excess":
                     print(f"  comm excess: seg{r.get('segment', 0):02d} window {r.get('window')}, cycle {r.get('cycle')}: "
@@ -383,7 +391,13 @@ def main(argv):
                           + (f" and {len(r['classes'])} node class(es), passing over "
                              f"{', '.join(r.get('class_nodes') or []) or 'no other node'}" if r.get("classes") else "")
                           + (f"; spared {', '.join(r['spared_hosts'])}" if r.get("spared_hosts") else "")
-                          + f" (satellite {', '.join(r.get('satellites') or [])})")
+                          + f" (satellite {', '.join(r.get('satellites') or [])})"
+                          + (f"; by {'Pair time per 1,000 atoms' if r['attribution'] == 'pair' else 'Comm time'} per "
+                             f"host: " + ", ".join(f"{h} {v['pair_ms_per_katom' if r['attribution'] == 'pair' else 'comm_ms']}"
+                                                   for h, v in sorted((r.get('host_times') or {}).items()))
+                             if r.get("attribution") in ("pair", "comm") else "")
+                          + ("; the replacement's own hosts" if r.get("replacement") else "")
+                          + (f"; {len(r['remembered'])} class(es) remembered for later runs" if r.get("remembered") else ""))
                     continue
                 if r.get("event") == "replaced":
                     print(f"  replaced: seg{r.get('segment', 0):02d} boundary released satellite "
