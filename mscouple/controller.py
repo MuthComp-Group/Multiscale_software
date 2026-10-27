@@ -1971,6 +1971,12 @@ class Controller:
         self._replace = None
         self._tainted_dirs = set()
         self._blame_refuted = False
+        # a replacement not yet confirmed faster than the blamed segment at its verification:
+        # judged again over the replacement segment's later windows, and on all of them once that
+        # segment ends (_replacement_due_check); the verdict of a segment left, written into the
+        # next consult's record
+        self._replacement_due = None
+        self._due_verdict = None
         # the hosts the manager blamed for a comm excess (its comm_excess events in segments.jsonl,
         # short names): a pair of counts one of which ran on them and one not measures those hosts
         # rather than the model's form (_fit_timers); none once a replacement refuted the blame
@@ -2069,6 +2075,9 @@ class Controller:
             self._failed_dirs.add(str(record["tainted_dir"]))
         if record.get("comm_excess_again"):
             self._blame_refuted = True
+        if "banned" in record:
+            # a controller record carries the replacement comparison still pending, if any
+            self._replacement_due = record.get("replacement_due")
         self.pending = record.get("pending_verification")
         self.last = {key: record.get(key) for key in
                      ("segment", "segment_dir", "current_ranks", "applied_ranks", "choice",
@@ -2217,6 +2226,9 @@ class Controller:
             if self.telemetry is not None:
                 self.telemetry.drain()        # the windows written after its last consult
                 left = str(self.telemetry.directory)
+                if self._replacement_due is not None and self._replacement_due["segment_dir"] == left:
+                    # the replacement segment ended before its comparison resolved: all its windows decide
+                    self._due_verdict = self._replacement_due_check(self.telemetry, final=True)
                 if left in self._tainted_dirs:
                     # measured on hosts a comm excess blamed, which the manager replaced at the
                     # boundary (replace_hosts): not a measurement of the count
@@ -2300,7 +2312,8 @@ class Controller:
                 # the hosts a comm excess blamed were replaced at the boundary (replace_hosts): the
                 # count is measured again, verified against the segment before the change as the
                 # change itself was, and compared with the blamed segment at the same count: a
-                # replacement no faster than the blamed hosts refutes the blame (_replacement_check)
+                # replacement no faster than the blamed hosts refutes the blame (_replacement_check; an
+                # inconclusive comparison is made again over later windows, _replacement_due_check)
                 self.pending = {"from": int(rep["from"]), "to": int(applied),
                                 "wanted": int(rep.get("wanted") or applied),
                                 "previous_dir": rep.get("previous_dir"),
@@ -2969,6 +2982,8 @@ class Controller:
             record.update(self._bans())
             if self.pending is not None:
                 record["pending_verification"] = self.pending
+            if self._replacement_due is not None:
+                record["replacement_due"] = self._replacement_due
             record["stationary"] = state["stationary"]
             record["choice"] = choice
             record["action"] = action
@@ -2985,6 +3000,19 @@ class Controller:
 
         self._segment_records()      # the manager's retries, before the boundary is read
         seg = self._segment(segment_dir, n)
+        if self._due_verdict is not None:
+            self._replacement_verdict(self._due_verdict, record)
+            self._due_verdict = None
+        elif self._replacement_due is not None and self._replacement_due["segment_dir"] != str(segment_dir):
+            # a reloaded history whose replacement segment ended unjudged: its monitor files decide
+            left = SegmentTelemetry(self._replacement_due["segment_dir"], self.cpu_peer, self.acc_peer)
+            if left.exists():
+                left.update()
+                self._replacement_verdict(self._replacement_due_check(left, final=True), record)
+            else:
+                first = dict(self._replacement_due["first"], final=True)
+                first["faster"] = first["gain_ms"] > 0.0
+                self._replacement_verdict(first, record)
         self._note_transition(segment_dir, applied)
         if not seg.exists():
             return finish(n, "no monitor telemetry in the segment; holding")
@@ -3132,6 +3160,7 @@ class Controller:
         # -- post-transition verification ------------------------------------------------
         failed = None     # (count to return to or None, reason) after a change that slowed the run
         host_fault = None    # the segment a replacement's own hosts slowed (_replacement_excess)
+        due_now = False      # a replacement comparison found inconclusive at this consult
         refuted_before = self.refuted_above
 
         def to_refit(fit):
@@ -3145,14 +3174,13 @@ class Controller:
                 record["verification"] = verification
             if outcome is None and verification is not None and verified.get("replacement"):
                 check = self._replacement_check(verified, verification, self._relaunch_variance())
-                if check is not None:
-                    record["replacement_check"] = check
                 if check is not None and not check["faster"]:
-                    # the replacement is no faster than the blamed hosts at the same count: the hosts
-                    # were not the cause (the count, the path or the fabric is), the manager returns
-                    # them to the pool, and no further blame is laid this run
-                    self._blame_refuted = True
-                    record["comm_excess_again"] = check
+                    # judged again over the segment's later windows; the consult decides meanwhile
+                    self._replacement_due = {"segment_dir": str(segment_dir), "blamed_ms": check["blamed_ms"],
+                                             "se_blamed_ms": verified.get("se_blamed_ms"), "first": check}
+                    due_now = True
+                elif check is not None:
+                    self._replacement_verdict(check, record)
                 else:
                     record["replacement_clean"] = True
             elif outcome is None and (verification or {}).get("comm_excess", {}).get("excess") \
@@ -3182,6 +3210,12 @@ class Controller:
                     # the failed growth refutes the prior that predicted it (_fit_cpu)
                     cpu_fit, fit_detail = self._fit_cpu(observed, op["gpu"], shape, quantile)
                     record.update(floor_ms=cpu_fit["b"], floor_source=cpu_fit["source"], floor_fit=fit_detail)
+
+        if self._replacement_due is not None and self._replacement_due["segment_dir"] == str(segment_dir) \
+                and not due_now:
+            check = self._replacement_due_check(seg, final=False)
+            if check is not None:
+                self._replacement_verdict(check, record)
 
         def revert():
             back, reason = failed
@@ -4016,7 +4050,18 @@ class Controller:
         hosts (and the time between them) differ: the blame stands when the
         replacement is significantly faster than the blamed segment, by Z
         standard errors of the difference (each median's own error and the
-        drift between relaunches), and is refuted otherwise. Re-running the
+        drift between relaunches); otherwise the comparison is made again over
+        the replacement segment's later windows, and a blame not confirmed
+        by the end of that segment is refuted on its point estimate
+        (_replacement_due_check). A refutation returns a slower node to the
+        pool and ends blaming for the run, so it rests on the whole
+        replacement segment: E3's fifteenth job checked its replacement at
+        the segment's first stationary consult, inside a burst of about 20 s
+        that raised Comm and Modify on every host (21.4 +- 5.1 ms against the
+        blamed 18.0 ms, and 21.8 +- 2.0 ms five windows later), and the rule
+        then in force refuted the blame of a node whose ranks ran the pair
+        interactions 34% slower per atom; the replacement ran 15.0 ms over the
+        segment. Re-running the
         excess test against the segment before the change could not tell:
         a clean replacement onto a second node may raise the rest of the
         cycle by a few percent of it (E3's tenth job: 9.2% against a 7%
@@ -4036,6 +4081,58 @@ class Controller:
         gain = blamed - after
         return {"blamed_ms": blamed, "replacement_ms": after, "gain_ms": gain, "se_gain_ms": se,
                 "faster": bool(gain > Z * se)}
+
+    def _replacement_due_check(self, seg, final):
+        """The verdict on a replacement not yet confirmed faster, over the windows of `seg`.
+
+        The replacement segment's regime (its cycle median and error) against
+        the blamed segment's cycle, as _replacement_check compares them: the
+        blame stands as soon as the replacement is significantly faster;
+        otherwise the comparison waits for more windows, and once the segment
+        ends (final) or its windows fill the statistics span, the point
+        estimate decides, the blame standing when the replacement measured
+        faster and refuted when not. None while it waits.
+        """
+        due = self._replacement_due
+        cycles = [w[0] for w in seg.regime]
+        if len(cycles) < 2:
+            if not final:
+                return None
+            check = dict(due["first"], final=True)     # nothing more measured: the first comparison's estimate
+            check["faster"] = check["gain_ms"] > 0.0
+            return check
+        med, se_med, _, _ = relative_se(cycles)
+        relaunch_var = self._relaunch_variance()
+        blamed = float(due["blamed_ms"])
+        se = math.sqrt(float(due.get("se_blamed_ms") or 0.0) ** 2 + (se_med * med) ** 2
+                       + relaunch_var * med * med)
+        gain = blamed - med
+        check = {"blamed_ms": blamed, "replacement_ms": med, "gain_ms": gain, "se_gain_ms": se,
+                 "windows": len(cycles)}
+        if gain > Z * se:
+            check["faster"] = True
+        elif final or seg.steady_count() >= STATS_SPAN:
+            check["faster"] = bool(gain > 0.0)
+            check["point_estimate"] = True
+        else:
+            return None
+        if final:
+            check["final"] = True
+        return check
+
+    def _replacement_verdict(self, check, record):
+        """Write a replacement's verdict into a consult's record: the blame stands (replacement_clean) or is
+        refuted for the run (comm_excess_again), which the manager settles (Manager.settle_replacement)."""
+        self._replacement_due = None
+        record["replacement_check"] = check
+        if check["faster"]:
+            record["replacement_clean"] = True
+        else:
+            # the replacement is no faster than the blamed hosts at the same count: the hosts were
+            # not the cause (the count, the path or the fabric is), the manager returns them to the
+            # pool, and no further blame is laid this run
+            self._blame_refuted = True
+            record["comm_excess_again"] = check
 
     def _verify(self, seg, relaunch_var, reachable):
         """Compare the count launched with the one left, over matched window counts.

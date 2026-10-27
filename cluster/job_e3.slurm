@@ -35,7 +35,11 @@
 # reverted to 286 and held there, at 3.10x, and since then a blame reads each
 # host's own Pair and Comm times (rebuild with job_build.slurm), a slower
 # replacement is blamed in turn, and slow node classes are remembered
-# between jobs in ~/.cache/mscouple (Status 2026-10-26). The satellites are extra
+# between jobs in ~/.cache/mscouple, and MD exchanges every 5 steps (Status
+# 2026-10-26); the fifteenth, the first run of these, replaced the 7713P node
+# named by its own Pair time and stopped at the balance, 242 ranks, at 2.18x
+# (Status 2026-10-27), and since then a replacement is judged on its whole
+# segment and a growth waits out the scheduler's minute. The satellites are extra
 # jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node

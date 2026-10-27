@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-26. Supersedes the
+Status: plan and implementation status, 2026-10-27. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -97,8 +97,14 @@ host check blamed the EPYC 7713P node together with two clean node classes,
 the replacement drew the two EPYC 7543 nodes, the run reverted to 286 and
 held there, 3.10x; the owner then had a replacement that runs slower than
 the hosts it replaced blamed in turn, the blame laid by each host's own
-Pair and Comm times, and slow node classes remembered between runs
-(implemented, not yet run; Status 2026-10-26).
+Pair and Comm times, and slow node classes remembered between runs, and
+made MD exchange every 5 steps so the balance lies near 230 ranks (Status
+2026-10-26). E3's fifteenth job (2026-10-27), the first run of both, grew
+62 -> 126 onto the EPYC 7713P node, named it alone by its ranks' Pair time
+per atom (+34%), replaced it with a clean node, grew to 242 ranks, where
+the GPU application set the pace, and held there, 2.18x; the replacement
+check, read during a 20 s burst, refuted the correct blame (Status
+2026-10-27).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -131,6 +137,102 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-27
+
+**E3's fifteenth job, the first run of the slow-host rules (e7770fe2) and of
+the new cadence (MD every 5 steps, 7156bc37): 62 -> 126 -> (replacement)
+126 -> 242, then held at the balance point to the end; 597 s against 1,301
+s static at 62, 2.18x (ceiling about 2.9x). The per-host Pair time named
+the EPYC 7713P node alone and its replacement ran clean, but the
+replacement check, taken during a 20 s burst, read the replacement as no
+faster and refuted the blame, which also dropped the class from the
+cross-run record.**
+- **Job (18303645, commit 7156bc37, clean tree; waited 2 h 37 min).**
+  node0370 (Xeon 8358, one A100 80GB PCIe); results in
+  `cluster/results/e3_18303645/`. Both runs rc 0, no failed or retried
+  segment, atom counts unchanged, no dangerous builds where printed (seg04,
+  static), 50,000 exchanges on both peers (MD 250,000 steps, DPD 50,000 at
+  the halved step). **Auto 597 s against 1,301 s static at 62 (25.7 ms):
+  2.18x** (41.2 against 23.1 CPU-hours). Pool: 58 whole idle nodes, 203
+  spare-core nodes. 75% of the wall time at the final rate, 6.4% in four
+  transitions (38 s). A static run at 242 from the start: about 469 s
+  predicted, on four nodes.
+
+  | seg | md | hosts | cycle ms | Pair (max) | Comm | outcome |
+  |---|---|---|---|---|---|---|
+  | 00 | 62 | node0370 | 26.1 | 20.1 (22.7) | 4.0 | null relaunch at exchange 220 |
+  | 01 | 62 | node0370 | 24.9 | 20.3 (21.8) | 3.1 | 62 -> 126 decided at exchange 2,238 after the lazy wait from 566 (26.1 s against 25.9 s); whole idle node0422 (EPYC 7713P, 64) started 14.2 s after sbatch |
+  | 02 | 126 | + node0422 64 | 18.3 | 11.3 (15.8) | 5.1 | predicted 13.35 ms, measured 17.99 at the check: excess at window 9 (rest 4.14 -> 6.82 ms, 14.9% of the cycle; pair work +11.4%); Pair per 1,000 atoms node0370 23.7, node0422 31.6 ms (+34%): node0422 named alone (`attribution: pair`), its class blamed and remembered; replacement waited 23 s for the scheduler's minute, node0427 (Xeon 8358) started 15.2 s after sbatch |
+  | 03 | 126 | node0422 -> node0427 64 | 15.0 | 9.7 (13.8) | 4.2 | Pair per host equal (9.45 against 9.78 ms on the base node): clean; windows 5-14 burst to 21-40 ms (Comm and Modify on both hosts, Pair unchanged; the DPD peer waiting for MD up to 31 ms); the replacement check at window 9: 21.41 ms against 17.99 (gain -3.4 +- 5.1 ms) -> blame refuted, node0422 and the 7713P class returned to the pool and forgotten; 126 -> 242 decided at 7,579 after the acquisition spacing (18 consults found the pool within its minute); whole idle node0449 (EPYC 9654, 192) started 12.2 s after sbatch |
+  | 04 | 242 | + node0449 116 | 9.0 | 4.9 (6.4) | 2.4 | predicted 8.8 ms (2% optimistic); MD busy 8.0 ms against the GPU's 8.6: the GPU sets the pace; held to the end (442 predicted 1.8 s of gain against 24 s) |
+
+- **What it shows.** The three behaviours the owner wants a user to see in
+  one run: growth into whole idle nodes that started in 12-15 s; a slower
+  node identified by its own ranks' timers (the first such attribution;
+  the class rule would have blamed the same node here, the only one added)
+  and released at the next boundary for a clean one; and growth stopping
+  at the balance point, the CPU application no longer the slower one. The
+  timer split predicted the step onto the balance within 2%; onto the
+  slow node it missed by 35% (13.35 against 17.99), onto its clean
+  replacement by 12% (15.0).
+- **The refutation.** The replacement ran 15.0 ms over its 48 windows,
+  17% faster than the blamed 18.0 ms, but the check came at the segment's
+  first stationary consult, window 9, inside a burst of about 20 s that
+  raised Comm and Modify on both hosts while Pair stayed flat (cause not
+  identified; it began 5 windows after the launch). The rule (owner,
+  2026-10-23) refutes a blame unless the replacement is significantly
+  faster, so an inconclusive comparison (-3.4 +- 5.1 ms) refuted it.
+  Consequences: node0422 and its class returned to the pool (not taken
+  again: the 242 step took node0449), and `forget` emptied the cross-run
+  record (`~/.cache/mscouple/slow_node_classes.json` on the cluster is
+  `{"clusters": {}}`), so the next job starts without the 7713P class.
+- **Smaller defect.** A growth decided within a minute of the last
+  acquisition found the pool refusing (`Pool.acquire` returns 0 inside its
+  minute): 18 consults logged `grow: ... gained 0 slots` and the step waited
+  the 21 s until the minute passed. The replacement waits out that minute
+  (`spacing_left`); a growth does not.
+- **Replay.** Exact replay with the run's code: 111 consults, 81 as run, 30
+  the same with other numbers, none otherwise.
+- **Owner decision 2026-10-27 ("do as you recommend"): (1) and (2), then
+  one more E3 run, featured in the paper if clean (implemented the same
+  day, uncommitted, not yet run).**
+  - *Replacement verdict on the whole segment* (`controller._replacement_check`,
+    `_replacement_due_check`, `_replacement_verdict`). The blame stands as
+    soon as the replacement is significantly faster than the blamed segment
+    (unchanged). Otherwise the comparison stays pending
+    (`replacement_due`, carried in every controller record so a reload
+    restores it) and is made again at each later consult of the
+    replacement segment over its current regime, without holding the
+    consult's decision; once that segment ends (its drained windows, or its
+    monitor files after a reload) or its windows fill the statistics span,
+    the point estimate decides: faster, the blame stands; not, refuted. A
+    refutation returns a slower node to the pool and ends blaming for the
+    run, so it rests on the whole segment; a first version that also
+    refuted at once on a significantly slower replacement still refuted
+    job 15 at window 14 (21.8 +- 2.0 ms inside the burst) and was dropped.
+    The manager needs no change: it settles whichever consult carries the
+    verdict.
+  - *Growth waits out the scheduler's minute* (`Manager.secure_slots`), as
+    the replacement does: one log line (`grow: the acquisition for N md
+    ranks waits S s ...`), the stop condition ends the wait without a grow
+    record.
+  - *Replays.* Exact replays of all 16 job directories with the committed
+    code (7156bc37) and the new code: identical decisions everywhere (the
+    verdict changes records, not counts). Verdicts: job 15 pending at
+    seg03 window 9, confirmed at window 31 (14.68 ms against 17.99, gain
+    3.31 +- 0.38 ms, 12 windows of the regime after the burst), the
+    consult that also decided 126 -> 242, so node0422 stays blacklisted and
+    the 7713P class stays in the cross-run record; job 11 confirmed at its
+    first check as before; job 8's replacement (no faster than the hosts
+    it replaced) pending to the end of its final segment instead of
+    refuted, with the same decisions. The spacing wait was exercised with
+    the test suite's fake Slurm in the scratchpad (waited the 25 s left,
+    then acquired; a stop returns without acquiring). Unit tests not run.
+  - *Next.* Commit and push, `git pull` on the cluster (no rebuild: Python
+    only), `sbatch cluster/job_e3.slurm`. The cross-run record on the
+    cluster is empty (job 15's refutation emptied it), so the next job
+    learns the slow classes again.
 
 ## Status 2026-10-26
 

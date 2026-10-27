@@ -560,7 +560,17 @@ replacement's own excess. From the same day example_couette's MD exchanges
 every 5 steps instead of 10 (the DPD time step halved to keep the coupling
 period), so its balance with the GPU lies near 230 md ranks instead of
 600-1,000, E3's 50,000 exchanges simulate 25 ps, and its static run takes
-about 21 min (REALLOCATION.md, Status 2026-10-26).
+about 21 min (REALLOCATION.md, Status 2026-10-26). The fifteenth job
+(18303645), the first run of both, grew 62 -> 126 onto the EPYC 7713P
+node, named it alone by its ranks' Pair time per atom (+34%), replaced it
+with a clean Xeon 8358 node, grew to 242 ranks, where the GPU set the pace,
+and held there: 597 s against 1,301 s static, 2.18x; its replacement check
+fell in a 20 s burst and refuted the correct blame, which also emptied the
+cross-run record (Status 2026-10-27). Since then a blame stands as soon as
+its replacement runs significantly faster than the blamed hosts and is
+refuted only on the whole replacement segment's measurement, and a growth
+waits out the scheduler's minute; the report's `replacement check:` line
+may therefore come at a later consult or at the next segment's start.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

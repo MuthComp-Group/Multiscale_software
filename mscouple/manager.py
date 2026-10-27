@@ -159,9 +159,10 @@ satellites' slots are acquired anew while the run goes on, and at the
 boundary the count is relaunched on the replacement with the blamed
 satellites cancelled (replacement_ready, finish_replacement); when the
 boundary added none, or no slots come, the measurement stands. The
-replacement is then compared with the blamed segment at the same count:
-no faster, and the blame is refuted, its hosts and classes returning to
-the pool; slower than the count the growth left and than the blamed
+replacement is then compared with the blamed segment at the same count
+(over more of its windows while the comparison is inconclusive, on all of
+them once its segment ends): no faster, and the blame is refuted, its
+hosts and classes returning to the pool; slower than the count the growth left and than the blamed
 hosts with an excess of its own, and its own hosts are blamed while the
 controller undoes the growth without a ban (settle_replacement). Classes
 blamed on such specific evidence are remembered as slow between runs on
@@ -2228,6 +2229,20 @@ class Manager:
         """
         held = self.held_ceiling()
         if choice > held and self.pool:
+            # The scheduler is called at most once a minute (Pool.acquire), and a growth decided
+            # within a minute of the last acquisition began (a replacement's, E3's fifteenth job)
+            # would be answered with no slots at every consult until the minute passed: the
+            # acquisition waits out the rest of it, as a replacement does (replacement_ready)
+            spacing = getattr(self.pool, "spacing_left", None)
+            left = spacing() if callable(spacing) else 0.0
+            if left > 0.0:
+                self.say(f"grow: the acquisition for {choice} {self.cpu} ranks waits {left:.0f} s, until a minute "
+                         f"has passed since the last one began (scheduler calls at most once a minute)")
+                while left > 0.0:
+                    if stop is not None and stop():
+                        return self.best_at_or_below(held)
+                    self.pool.sleep(min(left, 1.0))
+                    left = spacing()
             t_asked = time.time()
             gained = self.pool.acquire(choice - held, wait_s=wait_s, stop=stop, need_s=need_s)
             spent = time.time() - t_asked
@@ -2450,6 +2465,9 @@ class Manager:
     def settle_replacement(self, segment, result):
         """The controller's verdict on a replacement, at the replacement's verification.
 
+        The verdict may come at a later consult than the replacement's
+        verification, or at the next segment's first one, when the
+        comparison was inconclusive at first (Controller._replacement_due_check).
         A blame the replacement refuted (no faster than the blamed hosts at
         the same count) returns the hosts and classes it marked to the pool
         (Pool.unmark) and drops the classes from the cluster's record
