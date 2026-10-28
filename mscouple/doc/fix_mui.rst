@@ -1,14 +1,14 @@
-.. index:: fix mui/multiscale
+.. index:: fix mui
 
-fix mui/multiscale command
-==========================
+fix mui command
+===============
 
 Syntax
 """"""
 
 .. code-block:: LAMMPS
 
-   fix ID group-ID mui/multiscale URI push-region receive-region N &
+   fix ID group-ID mui URI push-region receive-region N &
        keyword values ...
 
 * ID and group-ID follow the standard fix command
@@ -55,14 +55,14 @@ The MD side below uses the default unit scale:
 
 .. code-block:: LAMMPS
 
-   fix c all mui/multiscale mpi://md/interface md_send md_recv 10 &
+   fix c all mui mpi://md/interface md_send md_recv 10 &
        exchange both both x relax 0.1 0.02
 
 The DPD peer uses half as many local steps and one grouped scale:
 
 .. code-block:: LAMMPS
 
-   fix c all mui/multiscale mpi://dpd/interface dpd_send dpd_recv 5 &
+   fix c all mui mpi://dpd/interface dpd_send dpd_recv 5 &
        scale 2.0 2.0 8.0 exchange both both x relax 0.1 0.02
 
 Description
@@ -411,7 +411,7 @@ window.
 Both applications must run in one MPI MPMD launch and use LAMMPS binaries
 built with the bundled MUI headers. The base fix works with Kokkos styles:
 LAMMPS synchronizes the requested atom arrays to the host only on coupling
-steps, so a separate mui/multiscale/kk style is not required.
+steps, so a separate mui/kk style is not required.
 
 Mean mode reduces MUI calls and data volume, but its push and receive paths
 still perform host-side :math:`O(N_{local})` region scans. Atom mode adds

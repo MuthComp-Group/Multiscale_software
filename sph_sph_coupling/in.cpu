@@ -80,7 +80,7 @@ thermo         ${thermo_every}
 thermo_style   custom step atoms ke c_rho_min c_rho_max c_push_vx c_receive_vx
 thermo_modify  norm no
 
-fix            couple cpu_fluid mui/multiscale mpi://cpu/interface &
+fix            couple cpu_fluid mui mpi://cpu/interface &
                cpu_push cpu_receive ${coupling_every} &
                scale 1.0 1.0 1.0 exchange velocity velocity xyz &
                mode ${coupling_mode} radius ${sample_radius} &

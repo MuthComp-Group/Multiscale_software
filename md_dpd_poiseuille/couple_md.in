@@ -1,4 +1,4 @@
-fix couple md_fluid mui/multiscale mpi://md/interface &
+fix couple md_fluid mui mpi://md/interface &
     md_push md_receive ${md_every} &
     scale 1.0 1.0 1.0 exchange velocity velocity x &
     mode ${coupling_mode} radius ${sample_radius} &

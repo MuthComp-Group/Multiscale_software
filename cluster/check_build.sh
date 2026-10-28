@@ -2,9 +2,10 @@
 # Verify one LAMMPS build the way mscouple uses it; run from the repository root.
 #   bash cluster/check_build.sh lammps/build
 #   bash cluster/check_build.sh lammps/build_kk_<arch> -k on g 1 t 1 -sf kk   (on a node of that GPU type)
-# Fails on an unresolved shared library, a fix older than the collective stop,
-# an executable that cannot start, or a library that cannot be opened by path
-# through the lammps module and mpi4py with the styles the example inputs use.
+# Fails on an unresolved shared library, a missing fix mui or one older than the
+# collective stop, an executable that cannot start, or a library that cannot be
+# opened by path through the lammps module and mpi4py with the styles the example
+# inputs use.
 # With -k on g 1 it also initializes the GPU: a driver or architecture mismatch
 # shows here instead of in the first coupled run.
 set -euo pipefail
@@ -17,8 +18,8 @@ if ldd "${dir}/lmp" "${lib}" | grep 'not found'; then
 fi
 ldd "${lib}" | grep -E 'libstdc\+\+|libmpi\.|libcudart|libgomp' | sed 's/ (0x.*//' | sort -u
 # grep -c, not grep -q: under pipefail an early-exiting grep -q makes nm die of SIGPIPE (status 141)
-nm -DC "${lib}" | grep -c 'FixMUIMultiscale::push_stop_request' > /dev/null \
-    || { echo "${lib}: fix mui/multiscale predates the collective stop (python3 mscouple/install.py lammps, rebuild)" >&2; exit 1; }
+nm -DC "${lib}" | grep -c 'FixMUI::push_stop_request' > /dev/null \
+    || { echo "${lib}: no fix mui, or one older than the collective stop (python3 mscouple/install.py lammps, rebuild)" >&2; exit 1; }
 mpirun -np 1 "${dir}/lmp" -h > "${dir}/lmp-help.txt"
 grep -E '^(Compiler:|MPI v|KOKKOS package API|Kokkos library version)' "${dir}/lmp-help.txt"
 # The build and the venv's mpi4py must run on the MPI of the mpirun that launches them
@@ -38,7 +39,7 @@ from mpi4py import MPI
 from mscouple.driver import open_lammps
 want, lib, opts = sys.argv[1], sys.argv[2], sys.argv[3:]
 lmp = open_lammps(lib, ["-log", "none", "-screen", "none"] + opts, MPI.COMM_WORLD)
-need = [("fix", "mui/multiscale"), ("pair", "lj/cut"), ("pair", "dpd"), ("pair", "dpd/tstat"),
+need = [("fix", "mui"), ("pair", "lj/cut"), ("pair", "dpd"), ("pair", "dpd/tstat"),
         ("atom", "full"), ("bond", "harmonic"), ("angle", "harmonic")]
 if "kk" in opts:
     need += [("pair", "dpd/kk"), ("fix", "nve/kk"), ("fix", "setforce/kk"), ("fix", "wall/reflect/kk")]

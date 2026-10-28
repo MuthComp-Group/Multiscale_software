@@ -5,12 +5,12 @@
 
 #ifdef FIX_CLASS
 // clang-format off
-FixStyle(mui/multiscale,FixMUIMultiscale);
+FixStyle(mui,FixMUI);
 // clang-format on
 #else
 
-#ifndef LMP_FIX_MUI_MULTISCALE_H
-#define LMP_FIX_MUI_MULTISCALE_H
+#ifndef LMP_FIX_MUI_H
+#define LMP_FIX_MUI_H
 
 #include "fix.h"
 #include "mui/mui.h"
@@ -24,10 +24,10 @@ namespace LAMMPS_NS {
 
 class Region;
 
-class FixMUIMultiscale : public Fix {
+class FixMUI : public Fix {
  public:
-  FixMUIMultiscale(class LAMMPS *, int, char **);
-  ~FixMUIMultiscale() override;
+  FixMUI(class LAMMPS *, int, char **);
+  ~FixMUI() override;
 
   int setmask() override;
   void init() override;

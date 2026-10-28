@@ -9,7 +9,7 @@ file (or block N, 1-based, of the MD file) is paired by shared time and drawn
 as written by `fix ave/chunk`: no temporal averaging, smoothing or fit.
 
 The DPD bins are mapped into the MD frame (Angstrom, Angstrom/fs) with the
-scripts' own `fix mui/multiscale` scale: z = 9.64 z_dpd, t = 5000 t_dpd,
+scripts' own `fix mui` scale: z = 9.64 z_dpd, t = 5000 t_dpd,
 v = (9.64/5000) v_dpd. The ideal Couette line is drawn separately between the
 fixed MD solid surface (z = 10 A) and the moving DPD wall surface (z = 160 A,
 u = 1.0 DPD units). Standard library only.

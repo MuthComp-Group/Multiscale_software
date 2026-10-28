@@ -112,7 +112,7 @@ OPT.
    * :doc:`momentum/chunk <fix_momentum>`
    * :doc:`move <fix_move>`
    * :doc:`msst <fix_msst>`
-   * :doc:`mui/multiscale <fix_mui_multiscale>`
+   * :doc:`mui <fix_mui>`
    * :doc:`mvv/dpd <fix_mvv_dpd>`
    * :doc:`mvv/edpd <fix_mvv_dpd>`
    * :doc:`mvv/tdpd <fix_mvv_dpd>`

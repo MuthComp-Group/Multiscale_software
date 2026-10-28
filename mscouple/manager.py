@@ -425,7 +425,7 @@ HOST_TIMERS = ("pair_ms_mean", "pair_ms_max", "comm_ms_mean", "comm_ms_max")
 def host_solver(rows):
     """{host: {ranks, solver_ms_mean, solver_ms_max, atoms, windows[, HOST_TIMERS]}} of one peer's segment.
 
-    Each monitor window's optional solver_by_host (fix mui/multiscale) holds,
+    Each monitor window's optional solver_by_host (fix mui) holds,
     per host, the mean and maximum over its ranks of each rank's window
     solver mean, and in builds from 2026-10-26 on the same for the Pair and
     Comm timers. The segment's value is their cycle-weighted mean over the

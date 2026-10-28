@@ -2,7 +2,7 @@
 
 Couple two LAMMPS simulations through MUI and let the software choose the CPU
 peer's rank count while the run is in progress. You write ordinary LAMMPS
-scripts with one `fix mui/multiscale` each and launch them with the mpirun
+scripts with one `fix mui` each and launch them with the mpirun
 line you would type anyway, with `python -m mscouple` in place of `mpirun`
 and `-np auto` for the CPU peer. There is no launcher script, no parameter
 file and nothing to tune.
@@ -63,7 +63,7 @@ Like MUI, mscouple sits next to LAMMPS and adds a command to it.
    as `python path/to/mscouple ...`.
 
 Every rank loads `liblammps.so` from the directory of the executable named
-on the command line, so `lammps/build/lmp` and `lammps/build_kk/lmp` select
+on the command line, so `lammps/build/lmp` and `lammps/build_kk_ampere80/lmp` select
 their own builds, and no library symlinks are needed.
 
 ## The command line
@@ -271,7 +271,7 @@ let a resubmitted job continue the previous one.
 
 - **Driver:** each rank runs `driver.py`, which feeds your script to LAMMPS
   through the library interface one command at a time. It adds telemetry,
-  a manifest and resume keywords to the `fix mui/multiscale` line; your
+  a manifest and resume keywords to the `fix mui` line; your
   physics commands are unchanged. It splits `run` commands into chunks of
   one telemetry window, so the run can stop after any coupling exchange.
 - **Manager:** `manager.py` reads both peers' telemetry files by offset
@@ -550,8 +550,8 @@ the first `-np`:
 
 | Path | Role |
 | --- | --- |
-| `src/fix_mui_multiscale.{h,cpp}` | The `fix mui/multiscale` coupling command (C++), linked into `lammps/src` by `install.py`. |
-| `doc/fix_mui_multiscale.rst` | Its command documentation. |
+| `src/fix_mui.{h,cpp}` | The `fix mui` coupling command (C++), linked into `lammps/src` by `install.py`. |
+| `doc/fix_mui.rst` | Its command documentation. |
 | `launch.py`, `__main__.py` | The `python -m mscouple` command line. |
 | `manager.py` | Segments, boundaries, relaunch, verification, time limits, retries, continuation. |
 | `allocation.py` | Rank slots from SLURM, PBS, or the node topology; the SLURM job's end. |
@@ -568,7 +568,7 @@ the first `-np`:
 cd mscouple/examples/couette
 python -m mscouple --bind-to core --map-by slot \
     -np auto ../../../lammps/build/lmp -in in.md : \
-    -np 1 ../../../lammps/build_kk/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd
+    -np 1 ../../../lammps/build_kk_ampere80/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd
 ```
 
 The scripts contain every physical and coupling setting of the reference

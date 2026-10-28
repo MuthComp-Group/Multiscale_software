@@ -40,7 +40,7 @@ MD z=[25,40] is relaxed toward the analytic stream to prevent its reflecting
 zhi boundary from recirculating false shear through the receive slab. The DPD
 outer overlap z_shared=[10,20] is treated the same way and stops at the DPD MUI
 receive boundary. The launcher validates both reservoir placements and damping
-constants. These controls do not modify `fix mui/multiscale` or any legacy MUI
+constants. These controls do not modify `fix mui` or any legacy MUI
 scaling branch.
 
 ## Scale map
@@ -125,7 +125,7 @@ DPD_DEVICE=cpu WARMUP_CYCLES=0 CYCLES=5 PROFILE_SAMPLES=1 \
 ~~~
 
 For production-geometry performance probes, COUPLING=no omits
-fix mui/multiscale and its timing references. PEERS=md or PEERS=dpd launches
+fix mui and its timing references. PEERS=md or PEERS=dpd launches
 one solver in isolation; PEERS=both co-launches both solvers without MUI.
 Coupled execution still requires PEERS=both. Probe runs should disable profile
 output and normally set zero wall drive:

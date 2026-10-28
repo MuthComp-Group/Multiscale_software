@@ -38,7 +38,7 @@ build_jobs="${BUILD_JOBS:-$(nproc)}"
 cpu_cxx="${CPU_CXX:-mpicxx}"
 
 
-# --- link fix mui/multiscale from mscouple/ into lammps/src (idempotent) ----
+# --- link fix mui from mscouple/ into lammps/src (idempotent) --------------
 python3 mscouple/install.py lammps > /dev/null
 
 # --- resolve the Kokkos GPU architecture -----------------------------------

@@ -1,7 +1,7 @@
 # CPU-SPH/GPU-SPH ideal Couette coupling
 
 This fixed case couples `sph/taitwater` on the CPU to CUDA
-`sph/taitwater/gpu` through `fix mui/multiscale`. The GPU package accelerates
+`sph/taitwater/gpu` through `fix mui`. The GPU package accelerates
 pair forces; `fix sph` integration and MUI run on the host.
 
 The shared map is identity. CPU ownership ends at z=25 and GPU ownership

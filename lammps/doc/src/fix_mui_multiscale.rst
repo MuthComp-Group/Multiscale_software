@@ -1,1 +1,0 @@
-../../../mscouple/doc/fix_mui_multiscale.rst

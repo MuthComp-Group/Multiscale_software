@@ -2,14 +2,14 @@
 
 This workspace couples LAMMPS molecular dynamics (MD), dissipative particle
 dynamics (DPD), and smoothed particle hydrodynamics (SPH) solvers through MUI.
-The local `fix mui/multiscale` exchanges fields between overlapping domains
+The local `fix mui` exchanges fields between overlapping domains
 and maps solver coordinates, time, and physical units into a shared frame.
 
 ## Workflows
 
 | Directory | Purpose |
 | --- | --- |
-| `mscouple/` | The software: `fix mui/multiscale` (C++, linked into `lammps/src`) and the Python runtime that runs two coupled scripts and chooses the CPU ranks. |
+| `mscouple/` | The software: `fix mui` (C++, linked into `lammps/src`) and the Python runtime that runs two coupled scripts and chooses the CPU ranks. |
 | `lammps/` | Bundled LAMMPS source, MUI headers, and local builds. |
 | `md_dpd_couette/` | CPU-MD/GPU-DPD moving-wall channel flow. |
 | `md_dpd_poiseuille/` | CPU-MD/GPU-DPD body-force-driven channel flow. |
@@ -39,7 +39,7 @@ and the physical interpretation of its ideal reference.
 
 ## Running two coupled scripts
 
-Bring two LAMMPS scripts, each with one `fix mui/multiscale` line, and launch
+Bring two LAMMPS scripts, each with one `fix mui` line, and launch
 them with the usual MPMD mpirun line, putting `python -m mscouple` in place of
 `mpirun` and writing `-np auto` for the CPU peer:
 
@@ -47,7 +47,7 @@ them with the usual MPMD mpirun line, putting `python -m mscouple` in place of
 cd mscouple/examples/couette
 ~/wenv/bin/python -m mscouple --bind-to core --map-by slot \
   -np auto ../../../lammps/build/lmp -in in.md : \
-  -np 1 ../../../lammps/build_kk/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd
+  -np 1 ../../../lammps/build_kk_ada89/lmp -k on g 1 t 1 -sf kk -pk kokkos newton on neigh half -in in.dpd
 ```
 
 There is no launcher script, spec file or tuning parameter. The runtime
@@ -75,7 +75,7 @@ coupling fix:
 | --- | --- |
 | `mscouple/launch.py`, `driver.py`, `manager.py` | The software path: mpirun-style command line; unmodified user scripts with cycle-chunked runs, stop/checkpoint at a coupling cycle, script replay on relaunch; topology-derived ceiling, derived window, boundaries placed from telemetry, null relaunch check. |
 | `md_dpd_couette/run.sh` | Experiment launcher: `SEGMENT_CYCLES` splits one run into checkpoint/relaunch segments; `SEGMENT_DECIDER` and `SEGMENT_ACCEPT` hooks close the loop with rollback; `LAUNCHER=driver` runs its template inputs through the driver. |
-| `mscouple/src/fix_mui_multiscale.*` | Windowed telemetry (`monitor`), per-run coupling manifest (`manifest`), and resume verification (`resume`). |
+| `mscouple/src/fix_mui.*` | Windowed telemetry (`monitor`), per-run coupling manifest (`manifest`), and resume verification (`resume`). |
 | `mscouple/controller.py` | Picks the next MD rank count from the run's telemetry; fits the cost-model floor online once two well-separated rank counts have been observed; changes only when the predicted saving repays the measured transition cost; releases one rank per boundary; reverts and bans changes that underperform. |
 | `mscouple/monitor.py` | Per-window inversion of the active-service model, shared by the controller. |
 | `md_dpd_couette/acceptance.py` | Statistical acceptance of a segment's raw velocity blocks against a `SEED` ensemble. |
@@ -115,7 +115,7 @@ DPD_DEVICE=cpu WARMUP_CYCLES=0 CYCLES=20 SEGMENT_CYCLES=10,10 PROFILE_SAMPLES=5 
 ```
 
 These are development commands, not evidence of a production run. After
-C++ edits rebuild both `lammps/build` and `lammps/build_kk`. Inspect peer and
+C++ edits rebuild both `lammps/build` and `lammps/build_kk_ada89`. Inspect peer and
 coupling logs for MUI errors, lost atoms, NaNs, dangerous builds, exchange
 counts, and accelerator selection. Keep raw velocity blocks and logs of
 physical runs in named `results/` directories; top-level workflow logs are
@@ -130,8 +130,8 @@ need CUDA and the relevant LAMMPS accelerator package.
 cmake -S lammps/cmake -B lammps/build -D PKG_MOLECULE=on -D BUILD_SHARED_LIBS=on \
   -D CMAKE_BUILD_TYPE=Release -D CMAKE_CXX_COMPILER=mpicxx
 cmake --build lammps/build -j "$(nproc)"
-cmake --build lammps/build_kk -j "$(nproc)"  # previously configured CUDA build, also shared
-python mscouple/install.py lammps   # link fix mui/multiscale into lammps/src (done here)
+cmake --build lammps/build_kk_ada89 -j "$(nproc)"  # this GPU's CUDA build (SKIP_CPU=1 bash remake_cluster.sh), also shared
+python mscouple/install.py lammps   # link fix mui into lammps/src (done here)
 cmake --build lammps/build --target install-python   # lammps Python module for the runtime
 pip install mpi4py
 ```

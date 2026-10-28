@@ -78,7 +78,7 @@ if want env; then
         lscpu | grep -E '^(Model name|Socket\(s\)|Core\(s\) per socket|Thread\(s\) per core|CPU\(s\)|NUMA node\(s\))'
         python -c "import lammps, mpi4py; mpi4py.rc.initialize = False; mpi4py.rc.finalize = False; from mpi4py import MPI; print('lammps module:', lammps.__file__); print('mpi4py:', MPI.Get_library_version().splitlines()[0])"
     } > "${check_dir}/env.txt" 2>&1 || true
-    md5sum mscouple/*.py mscouple/src/* lammps/src/fix_mui_multiscale.* \
+    md5sum mscouple/*.py mscouple/src/* lammps/src/fix_mui.* \
         remake_cluster.sh cluster/*.sh cluster/*.slurm cluster/*.py > "${check_dir}/code_md5.txt"
     git -C "${repo_root}" diff > "${check_dir}/git_diff.txt" 2>/dev/null || true
     log "env recorded"

@@ -83,7 +83,7 @@ thermo         ${thermo_every}
 thermo_style   custom step atoms ke c_rho_min c_rho_max c_push_vx c_receive_vx
 thermo_modify  norm no
 
-fix            couple gpu_fluid mui/multiscale mpi://gpu/interface &
+fix            couple gpu_fluid mui mpi://gpu/interface &
                gpu_push gpu_receive ${coupling_every} &
                scale 1.0 1.0 1.0 exchange velocity velocity xyz &
                mode ${coupling_mode} radius ${sample_radius} &

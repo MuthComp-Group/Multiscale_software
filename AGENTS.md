@@ -11,8 +11,8 @@ workflow; `sph_sph_coupling/` is the fixed CPU-SPH/CUDA-SPH ideal-line
 preservation workflow; `example_couette/` is an additional MD/DPD input set
 with a cluster launcher. `mscouple/` is the software, a self-contained
 directory that sits next to LAMMPS like MUI: the coupling fix
-(`mscouple/src/fix_mui_multiscale.{h,cpp}`, doc
-`mscouple/doc/fix_mui_multiscale.rst`, symlinked into `lammps/src` and
+(`mscouple/src/fix_mui.{h,cpp}`, doc
+`mscouple/doc/fix_mui.rst`, symlinked into `lammps/src` and
 `lammps/doc/src` by `mscouple/install.py`) and the Python runtime
 (`launch.py` command line, `manager.py`, `driver.py`, `controller.py`,
 `monitor.py`, `allocation.py`, `elastic.py` for growing into idle SLURM
@@ -100,8 +100,8 @@ with `python -m py_compile`.
 
 ## Multiscale Coupling Rules
 
-Do not extend or modify the scaling branches in the legacy `fix_mui_*` files;
-use `fix mui/multiscale`. Keep its public interface compact: one positional
+Do not extend or modify the scaling branches in the legacy `fix_mui_meso`,
+`fix_mui_micro` and `fix_mui_micro_multi` files; use `fix mui`. Keep its public interface compact: one positional
 cadence plus grouped `scale`, `offset`, `exchange`, `mode`, `radius`,
 `relax`, `monitor`, `window`, `manifest`, and `resume` options. Each solver maps local quantities into a shared MUI frame.
 Preserve `x_shared=lscale*x_local+offset`,
@@ -123,7 +123,7 @@ one fixed-point sample.
 LAMMPS SPH has no Kokkos implementation in this tree. The upper SPH peer uses
 the separate CUDA `GPU` package through `pair_style sph/taitwater/gpu`; pair
 force work is accelerated, while `fix sph` integration and
-`fix mui/multiscale` execute on the host. Do not describe this as Kokkos or as a
+`fix mui` execute on the host. Do not describe this as Kokkos or as a
 fully device-resident timestep.
 
 The fixed SPH case uses the identity MUI map, shared ownership split `z=25`,
@@ -201,7 +201,7 @@ intentional reference runs.
 
 For timing, use `PROFILES=no`, sparse thermo output, and zero drive so the
 launcher omits the otherwise inactive `addforce` fix. Compare the slower peer's
-loop time, exchange count, and five cumulative `fix mui/multiscale` phase
+loop time, exchange count, and five cumulative `fix mui` phase
 timers. Treat barrier imbalance as peer waiting rather than MUI compute time.
 Profile output, especially `fix ave/chunk` on large systems, can materially
 perturb timings.

@@ -291,7 +291,7 @@ accelerated styles exist.
 * :doc:`momentum/chunk <fix_momentum>` - zero the linear and/or angular momentum of a chunk of atoms
 * :doc:`move <fix_move>` - move atoms in a prescribed fashion
 * :doc:`msst <fix_msst>` - multi-scale shock technique (MSST) integration
-* :doc:`mui/multiscale <fix_mui_multiscale>` - exchange scaled MD/DPD velocity and force fields through MUI
+* :doc:`mui <fix_mui>` - exchange scaled MD/DPD velocity and force fields through MUI
 * :doc:`mvv/dpd <fix_mvv_dpd>` - DPD using the modified velocity-Verlet integration algorithm
 * :doc:`mvv/edpd <fix_mvv_dpd>` - constant energy DPD using the modified velocity-Verlet algorithm
 * :doc:`mvv/tdpd <fix_mvv_dpd>` - constant temperature DPD using the modified velocity-Verlet algorithm
