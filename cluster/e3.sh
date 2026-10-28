@@ -35,8 +35,10 @@
 # E3_INPUTS (the directory of in.md, in.dpd and their data, default
 # example_couette). A run an earlier job with the same E3_DIR finished is kept
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
-# run is bounded at 75 ms per exchange plus 10 minutes, the static run's
-# time with room to spare.
+# run is bounded at E3_BOUND_MS (default 75) ms per exchange plus 10
+# minutes, the static run's time with room to spare for example_couette;
+# example_couette_large's static run takes about 95 ms per exchange and
+# needs about 120.
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -44,7 +46,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 runs="${E3_RUNS:-auto static}"
 exchanges="${E3_EXCHANGES:-50000}"
 static_ranks="${E3_STATIC:-}"
-for value in "${exchanges}" ${static_ranks:+"${static_ranks}"}; do
+bound_ms="${E3_BOUND_MS:-75}"
+for value in "${exchanges}" "${bound_ms}" ${static_ranks:+"${static_ranks}"}; do
     [[ "${value}" =~ ^[0-9]+$ ]] || { echo "e3.sh: '${value}' is not a whole number (E3_* settings)" >&2; exit 1; }
 done
 stamp="${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}"
@@ -105,7 +108,7 @@ lib_load_sampler
 trap lib_stop_sampler EXIT
 e3_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
 
-bound=$(( exchanges * 75 / 1000 + 600 ))
+bound=$(( exchanges * bound_ms / 1000 + 600 ))
 log "E3: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${runs}; md rank ceiling ${ceiling}," \
     "derived start ${start} on this job; static at ${static_ranks}; each run bounded at ${bound} s"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"

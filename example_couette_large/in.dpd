@@ -1,0 +1,140 @@
+#mui basic try MD couple with DPD
+
+variable  lratio    equal  9.64
+variable  vratio    equal  0.0018
+variable  tratio    equal  5000
+variable  fratio    equal  0.146
+variable  xlo       equal  0.0
+variable  xhi       equal  5*100/${lratio}
+variable  ylo       equal  0.0
+variable  yhi       equal  5*100/${lratio}
+variable  zlo       equal  30.0/${lratio}
+variable  zhi       equal  170.0/${lratio}
+
+variable prhi1       equal 42.0/${lratio}
+variable prlo1       equal 36.0/${lratio}
+variable frhi1       equal 34.0/${lratio}  
+variable frlo1       equal 32.0/${lratio}
+
+variable adlo       equal 160.0/${lratio}
+variable adhi       equal 170.0/${lratio}
+# variable slab11     equal 0.0/${lratio}
+# variable slab12     equal 20.0/${lratio}
+# variable slab21     equal 20.0/${lratio}
+# variable slab22     equal 40.0/${lratio}
+variable slab31     equal 40.0/${lratio}
+variable slab32     equal 60.0/${lratio}
+variable slab41     equal 60.0/${lratio}
+variable slab42     equal 80.0/${lratio}
+variable slab51     equal 80.0/${lratio}
+variable slab52     equal 100.0/${lratio}
+variable slab61     equal 100.0/${lratio}
+variable slab62     equal 120.0/${lratio}
+variable slab71     equal 120.0/${lratio}
+variable slab72     equal 140.0/${lratio}
+variable slab81     equal 140.0/${lratio}
+variable slab82     equal 160.0/${lratio}
+
+variable inter      equal 10/${lratio}
+
+variable velo       equal 1.0
+variable step       equal 0.5 / ${tratio}   # shared period every*dt*tscale = 0.5 fs, as MD's 5*0.1*1
+variable cutr       equal 10.0/${lratio}
+variable wflag      equal 2
+variable nevery     equal 1
+variable delta     equal 0
+variable den equal 3
+variable npar equal round((${xhi}-${xlo})*(${yhi}-${ylo})*(${zhi}-${zlo})*${den})
+
+variable run_style_name     index verlet
+
+dimension 3
+units lj
+boundary p p f
+
+atom_style atomic
+#read_restart dpd.500.restart
+#reset_timestep 0
+
+region    dpd  block ${xlo} ${xhi} ${ylo} ${yhi} ${zlo} ${zhi} units box
+create_box  2 dpd
+create_atoms   1 random ${npar} 32413 dpd
+neighbor 2.0 bin
+neigh_modify delay 0 every 1 check yes page 500000 one 50000
+
+
+comm_modify vel yes
+mass * 1.0  
+
+region pregion block INF INF INF INF ${prlo1} ${prhi1}  
+region fregion block INF INF INF INF ${frlo1} ${frhi1}  
+region add block INF INF INF INF ${adlo} ${adhi}  
+
+# region slab1 block INF INF INF INF ${slab11} ${slab12}
+# region slab2 block INF INF INF INF ${slab21} ${slab22}
+region slab3 block INF INF INF INF ${slab31} ${slab32}
+region slab4 block INF INF INF INF ${slab41} ${slab42}
+region slab5 block INF INF INF INF ${slab51} ${slab52}
+region slab6 block INF INF INF INF ${slab61} ${slab62}
+region slab7 block INF INF INF INF ${slab71} ${slab72}
+region slab8 block INF INF INF INF ${slab81} ${slab82}
+
+# group slab1 dynamic all region slab1 every 10
+# group slab2 dynamic all region slab2 every 10
+group slab3 dynamic all region slab3 every 10
+group slab4 dynamic all region slab4 every 10
+group slab5 dynamic all region slab5 every 10
+group slab6 dynamic all region slab6 every 10
+group slab7 dynamic all region slab7 every 10
+group slab8 dynamic all region slab8 every 10
+
+group addf region add
+group haha subtract all addf
+
+set group addf type ${wflag}
+
+# compute newT1 slab1 temp/partial 0 1 1
+# compute newT2 slab2 temp/partial 0 1 1
+compute newT3 slab3 temp/partial 0 1 1
+compute newT4 slab4 temp/partial 0 1 1
+compute newT5 slab5 temp/partial 0 1 1
+compute newT6 slab6 temp/partial 0 1 1
+compute newT7 slab7 temp/partial 0 1 1
+compute newT8 slab8 temp/partial 0 1 1
+
+velocity haha create 0.42 45216 
+
+
+pair_style dpd 0.42 1.0 64739 
+pair_coeff * * 25.0 12 1.4 
+
+fix 1 all nve 
+
+#variable        gx    equal  0.0005*180/0.146
+#variable        fx atom mass*${gx}
+#fix       pressure haha addforce v_fx 0.0 0.0
+
+velocity addf set ${velo} 0.0 0.0 units box
+#fix 4 all wall/reflect zlo EDGE zhi EDGE units box
+fix 5 haha wall/reflect zlo EDGE zhi ${adlo} units box
+fix 7 addf wall/reflect zlo ${adlo} zhi EDGE units box
+fix 8 addf setforce 0.0 0.0 0.0
+
+fix couple all mui/multiscale mpi://dpd/interface pregion fregion ${nevery} &
+    scale  ${lratio} ${tratio} 16.0 &
+    exchange velocity velocity x mode mean &
+    radius ${cutr} 
+
+compute cc1 all chunk/atom bin/1d z lower ${inter} 
+compute mychunk all vcm/chunk cc1
+# fix density all ave/chunk 100 10 1000 cc1 density/mass density/number norm sample file dpddensity.out
+fix velo all ave/chunk 100 10 1000 cc1 vx norm sample file v_dpd.out 
+# fix temp all ave/time 100 10 1000 c_newT1 c_newT2 c_newT3 c_newT4 c_newT5 c_newT6 c_newT7 c_newT8 file dpdtemp.out
+
+run_style ${run_style_name}
+timestep ${step}
+thermo 100
+thermo_modify lost ignore
+# dump mydump all atom 1000 dpd.lammpstrj
+#restart 1000 dpd.*.restart
+run 10000

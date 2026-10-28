@@ -109,7 +109,13 @@ segment and a growth wait out the scheduler's minute; E3's sixteenth job
 (2026-10-27), the first run of both, took the same path without a
 defect: 62 -> 126 onto the EPYC 7713P node, named by its Pair time and
 replaced, the blame confirmed (14.2 against 17.9 ms), then 242 ranks at
-the balance, 2.13x; it is the paper's run (Status 2026-10-27, job 16).
+the balance, 2.13x; it is the paper's run (Status 2026-10-27, job 16). A third queue
+sample sized for job 16 (2026-10-27) broke the pattern: the four-node probe
+waited 2 h 18 min longer than the one-node probe and started on another
+A100 node, so job 16 finished 1.57x sooner than the predicted four-node
+static job and 1.05x sooner than the one-node static job, queue-inclusive;
+the paper reports all three samples (Status 2026-10-27, third queue
+sample).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -143,7 +149,107 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-10-28
+
+**Owner's question: 3.9x the md ranks gave 2.13x in wall time, against a
+reference LAMMPS-MUI study (`reference/`, same 51,000-atom water MD,
+DPD of 5,693 particles on one CPU rank, MD on 8-256 ranks) that "cut wall
+time half with 2 times cpu ranks". Answer, from both data sets
+(scaling-vs-reference workflow, three skeptic verifications): our md
+scales like the reference's; the reference halves only from 8 to 32 ranks;
+at our counts neither halves.**
+
+| Doubling | Reference wall | Our md busy | Our coupled step |
+|---|---|---|---|
+| 8 -> 16 -> 32 | 1.94x, 1.94x | not run (32 -> 62 within one node: 2.00x across jobs E1 17316682 and E3, 1.73-1.84x within E1) | |
+| 64 -> 128 vs 62 -> 126 | 1.83x | 1.74x (Comm rose: 31x2x1 -> 7x6x3, two nodes) | 1.73x |
+| 128 -> 256 vs 126 -> 242 | 0.91x (slower; its CPU DPD rank's MUI work grew with md ranks and passed md at 256) | 1.74-1.82x | 1.62-1.73x |
+
+- Per md step at matched counts the two md codes take about the same
+  time (5.09 vs 5.41 ms at 62/64, 2.93 vs 2.96 at 126/128, ours lower at
+  242/256); on like-for-like timers (Pair+Neigh+Comm) the 4x speed-up is
+  3.23-3.30 against the reference's 3.25. Over the matched 4x of ranks
+  the reference's wall time fell 1.67x; run 16's 2.13x includes its ramp
+  and relaunches.
+- A constant GPU time does not matter while md is the slower peer (every
+  cadence-10 run, up to 286 clean and 506 with slow hosts, and cadence 5
+  at 62 and 126), and sets the step from the balance on: cadence 5 moved
+  the balance to about 208-236 ranks, and run 16's 242 sat just past it
+  (GPU slower in 95% of windows, 43 s of md waiting).
+- Run 16 decomposed: 3.90x ranks -> 3.21x md busy (the loss booked in
+  LAMMPS Comm; grid change and node crossing, not ghost volume, are the
+  candidates) -> 2.83x step (GPU at 242) -> 2.79x for a static run at 242
+  from the start -> 2.13x wall (89 s at lower counts, 39 s relaunches,
+  start-up and a 16 s transient).
+- Paper: one sentence in 6.2 states the bound (no md count makes the step
+  shorter than the GPU's 8.6 ms; at most about 2.9x from 62; the run
+  reached 2.77). Still 20 pages, audit passed.
+- `example_couette_large/` (new, unrun): `replicate 2 2 1` in in.md
+  (204,000 atoms), in.dpd unchanged; predicted balance about 900 md ranks,
+  baseline about 80 minutes, step ceiling about 11x. `e3.sh` takes
+  `E3_BOUND_MS` (default 75; 120 for this case) and the job needs
+  `--time=03:45:00` (cluster/README.md, E3).
+- Owner (later 2026-10-28): the reference paper is the owner's own
+  unpublished trial (manual allocation; optimum about 128-140 md ranks); the
+  manuscript is to show md's scaling law with a static sweep, on one node
+  (8-62 md ranks) and across nodes as the reference did. Prepared, unrun:
+  `cluster/sweep.sh`, `job_sweep.slurm`, `sweep_report.py` (cluster/README.md,
+  section 9): one static mscouple run per count of example_couette at 2,000
+  exchanges on one A100 node (8, 16, 32, 62), and at 5,000 on four A100 nodes
+  of one type (62, 126, 190, 242; one A100 plus CPU-only nodes would need a
+  heterogeneous job, which mscouple's allocation does not read), mpirun over
+  a hostfile that keeps the manager's core free. The report uses the
+  paper's definitions; replayed on runs 15 and 16's static runs it gives
+  their audited values (25.66 ms step, 25.62 md busy, 9.64 GPU at 62).
+  LAMMPS's grids at 8, 16 and 32 split z in two (2x2x2, 2x4x2, 4x4x2), as
+  E1's 32 did; the report prints atoms max/avg per count.
+- Owner (later 2026-10-28): four A100 nodes are not to be had; the
+  multi-node sweep moves to the 40-core V100 nodes (`job_sweep_v100.slurm`),
+  the whole series on one CPU type: 2, 4, 8, 16, 32 md ranks on one node at
+  2,000 exchanges, then 32, 64, 128 on four at 5,000 (grids 2x1x1 to 8x4x4,
+  no slab). Needs the Volta build (`job_build.slurm` with
+  `KOKKOS_ARCH=VOLTA70`) and one `chip_type_` for both jobs; the A100 node
+  keeps 8-62. The per-count bound is now 75 + 6000/n ms per exchange (the
+  old 2000/n was about 1.1x the expected time at 2 ranks), and the report
+  prints each directory's GPU and CPU and notes mixed hardware. The V100
+  series is other hardware than run 16's node: md's busy time is the scaling
+  law there, its GPU time is not run 16's.
+
 ## Status 2026-10-27
+
+**The third queue sample (sized for job 16): the one-node probe waited
+3 h 50 min, the four-node probe 6 h 08 min, 2 h 18 min longer and on
+another A100 node; queue-inclusive, job 16 finished 1.57x sooner than the
+static four-node job at its final count (predicted) and 1.05x sooner than
+the one-node static job.** In samples 1 and 2 the four-node probe started
+on the one-node probe's A100 node 2.4-2.6 min after it; this time the GPU
+node was not what held the four-node job. `queue_survey.sh` on
+`cluster/results/e3_18324031` from the login node at 13:12 on 2026-10-27,
+with no mscouple job queued (`cluster/results/queue_20261027_131226/`;
+sacct read 23:06). The probes asked what job 16's model gives (1483/n +
+1.97 ms, GPU 8.59 ms), 32 and 18 min, where samples 1 and 2 asked 53-57
+and 25-26 min:
+
+| Probe | md ranks | Limit | Submitted | Started | Wait | Nodes |
+|---|---|---|---|---|---|---|
+| 18376222, one node | 62 | 32 min | 13:14:26 | 17:04:12 | 3:49:46 | node0370 (work1) |
+| 18376242, four nodes, heterogeneous | 254 | 18 min | 13:15:26 | 19:23:37 | 6:08:11 | node0292 + nodegbf3, nodelm[07-08] (work1+interact) |
+
+| Run | Wait | Run | Time to solution | CPU-hours |
+|---|---|---|---|---|
+| auto, job 16 (measured) | 3:49:46 | 607 s | 3:59:53 | 42.4 |
+| static, one node, 62 (measured) | 3:49:46 | 1,293 s | 4:11:19 | 23.0 |
+| static, four nodes, 242 (predicted at job 16's final step, 9.06 ms) | 6:08:11 | 463 s | 6:15:54 | 32.9 |
+
+`queue_report.py` predicts the static four-node job at 254 ranks from the
+model (8.6 ms, 440 s, 6:15:31); the paper and the audit run it at 242, the
+count auto found, at its measured step. Job 16's own wait was 43 min.
+- **Paper (owner's choice, 2026-10-27).** All three samples in Table 2
+  instead of replacing the two old ones with this one: the text gives
+  1.04-1.21x against one node and 1.00-1.57x against four nodes, keeps the
+  time-limit caveat for samples 1 and 2, and the limitations say the
+  samples disagree on the four-node wait. `manuscript/audit_tables.py`
+  SURVEYS holds all three; audit passed, 20 pages.
 
 **E3's sixteenth job, the first run of the replacement verdict on the whole
 segment and of the growth's wait for the scheduler's minute (7247896c):
@@ -199,7 +305,8 @@ run.**
   Queue context: the owner chose to reuse the two queue samples of
   2026-10-21/22 with a caveat, since their probes asked for 53-57 min (one
   node) and 25-26 min (four nodes), sized for the earlier cadence, where
-  this workload's static arms would ask about 32 and 18 min.
+  this workload's static arms would ask about 32 and 18 min. Later that day a third
+  sample sized for this run joined them (third queue sample, above).
 
 **E3's fifteenth job, the first run of the slow-host rules (e7770fe2) and of
 the new cadence (MD every 5 steps, 7156bc37): 62 -> 126 -> (replacement)

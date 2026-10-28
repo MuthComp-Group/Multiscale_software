@@ -64,6 +64,8 @@
 #SBATCH --gpus-per-node=a100:1
 #SBATCH --mem=64G
 # Both runs at their bound (75 ms per exchange plus 10 min each) still fit.
+# example_couette_large (E3_BOUND_MS=120) needs --time=03:45:00 on sbatch's
+# line (cluster/README.md, E3).
 #SBATCH --time=02:45:00
 # Owner jobs preempt work1 jobs, which Slurm requeues by default.
 #SBATCH --no-requeue
