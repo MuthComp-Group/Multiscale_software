@@ -38,10 +38,10 @@ variable slab82     equal 160.0/${lratio}
 variable inter      equal 10/${lratio}
 
 variable velo       equal 1.0
-variable step       equal 0.1 / ${tratio}
+variable step       equal 0.5 / ${tratio}   # shared period every*dt*tscale = 0.5 fs, as MD's 5*0.1*1
 variable cutr       equal 10.0/${lratio}
 variable wflag      equal 2
-variable nevery     equal 10
+variable nevery     equal 1
 variable delta     equal 0
 variable den equal 3
 variable npar equal round((${xhi}-${xlo})*(${yhi}-${ylo})*(${zhi}-${zlo})*${den})
@@ -128,14 +128,13 @@ fix couple all mui/multiscale mpi://dpd/interface pregion fregion ${nevery} &
 compute cc1 all chunk/atom bin/1d z lower ${inter} 
 compute mychunk all vcm/chunk cc1
 # fix density all ave/chunk 100 10 1000 cc1 density/mass density/number norm sample file dpddensity.out
-fix velo all ave/chunk 100 100 10000 cc1 vx norm sample file v_dpd.out 
+fix velo all ave/chunk 100 10 1000 cc1 vx norm sample file v_dpd.out 
 # fix temp all ave/time 100 10 1000 c_newT1 c_newT2 c_newT3 c_newT4 c_newT5 c_newT6 c_newT7 c_newT8 file dpdtemp.out
 
 run_style ${run_style_name}
 timestep ${step}
-thermo 10000
+thermo 100
 thermo_modify lost ignore
 # dump mydump all atom 1000 dpd.lammpstrj
 #restart 1000 dpd.*.restart
-run 5000000
-#run 50000                             
+run 10000

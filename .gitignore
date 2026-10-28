@@ -1,6 +1,5 @@
-# Local build products and generated CMake state.
-lammps/build/
-lammps/build_kk/
+# Build trees: lammps/build and one lammps/build_kk_<arch> per GPU type.
+lammps/build*/
 
 # Python cache files.
 __pycache__/
@@ -8,3 +7,19 @@ __pycache__/
 
 # Local editor settings.
 .vscode/
+
+# Run outputs, never source: mscouple run directories, SLURM job logs,
+# restarts, trajectories, telemetry and LAMMPS logs. Add an intentional
+# reference log with git add -f.
+results/
+results_*
+mscouple-*/
+seg[0-9][0-9]/
+slurm-*.out
+*.restart
+*.lammpstrj
+*.log
+log.lammps
+*.jsonl
+example_couette/*.out
+example_couette/spec_*.json
