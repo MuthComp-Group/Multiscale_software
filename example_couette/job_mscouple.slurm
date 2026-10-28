@@ -35,7 +35,7 @@ cd "${SLURM_SUBMIT_DIR:-.}"
 repo_root="$(cd .. && pwd)"
 export OMP_NUM_THREADS=1
 
-# --- the Kokkos build for this node's GPU (remake_cluster.sh builds one per arch)
+# --- the Kokkos build for this node's GPU, one per arch (mscouple/README.md, Install)
 case "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d ' ')" in
     7.0) arch=volta70 ;;   7.5) arch=turing75 ;;
     8.0) arch=ampere80 ;;  8.6) arch=ampere86 ;;

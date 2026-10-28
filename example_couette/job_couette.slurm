@@ -36,8 +36,8 @@ esac
 
 export KOKKOS_BIN="${repo_root}/lammps/build_kk_${arch}/lmp"
 if [[ ! -x "${KOKKOS_BIN}" ]]; then
-    echo "missing ${KOKKOS_BIN}: build it with" >&2
-    echo "  KOKKOS_ARCH=${arch^^} SKIP_CPU=1 bash ${repo_root}/remake_cluster.sh" >&2
+    echo "missing ${KOKKOS_BIN}: build it as mscouple/README.md (Install) shows," >&2
+    echo "  with -D Kokkos_ARCH_${arch^^}=on into lammps/build_kk_${arch}" >&2
     exit 1
 fi
 

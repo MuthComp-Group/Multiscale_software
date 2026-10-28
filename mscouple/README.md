@@ -35,17 +35,28 @@ Like MUI, mscouple sits next to LAMMPS and adds a command to it.
 
    ```bash
    cmake -S lammps/cmake -B lammps/build -D BUILD_SHARED_LIBS=on -D PKG_MOLECULE=on \
-         -D CMAKE_CXX_COMPILER=mpicxx
+         -D PKG_DPD-BASIC=on -D CMAKE_CXX_COMPILER=mpicxx
    cmake --build lammps/build -j
    cmake --build lammps/build --target install-python   # the lammps Python module
    ```
 
-   For a Kokkos/CUDA build (compiler `nvcc_wrapper`), also pass
-   `-D CMAKE_BUILD_TYPE=Release -D "CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG"`.
-   A cache whose first configure failed keeps the release flags empty, and
-   nvcc_wrapper then compiles all host code, MUI and the fix included, at
-   -O0: the GPU peer's MUI work runs about 16 times slower.
-   `remake_cluster.sh` in the repository root pins the flag.
+   A Kokkos/CUDA build names one GPU architecture, so there is one per GPU
+   type, for example `lammps/build_kk_ampere80` for an A100 (`VOLTA70` for a
+   V100, `HOPPER90` for an H100):
+
+   ```bash
+   cmake -S lammps/cmake -B lammps/build_kk_ampere80 -D BUILD_SHARED_LIBS=on \
+         -D PKG_MOLECULE=on -D PKG_DPD-BASIC=on -D PKG_KOKKOS=on \
+         -D Kokkos_ENABLE_CUDA=on -D Kokkos_ENABLE_OPENMP=on -D Kokkos_ARCH_AMPERE80=on \
+         -D CMAKE_BUILD_TYPE=Release -D "CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG" \
+         -D CMAKE_CXX_COMPILER="$PWD/lammps/lib/kokkos/bin/nvcc_wrapper"
+   cmake --build lammps/build_kk_ampere80 -j
+   ```
+
+   Keep the release flags explicit: a cache whose first configure failed
+   keeps them empty, and nvcc_wrapper then compiles all host code, MUI and
+   the fix included, at -O0: the GPU peer's MUI work runs about 16 times
+   slower.
 
 3. Make mscouple importable: `pip install ./mscouple` (this also provides a
    `mscouple` command and installs `mpi4py`), or run it without installing
@@ -249,11 +260,9 @@ peer's, one the manager's): one whole idle node of 64 cores, or else 8 spare cor
 keep the slots of their allocation.
 
 `example_couette/job_mscouple.slurm` is a complete job script: SBATCH
-resources, site modules, and the one mscouple line. `remake_cluster.sh`
-builds both LAMMPS targets as shared libraries, links the fix, puts the
-`lammps` package (`lammps/python`) on the active venv's path, and checks each
-build; `cluster/README.md` runs it as a batch job and then the cluster
-checks. That script names its run
+resources, site modules, and the one mscouple line. It runs the CPU build,
+`lammps/build`, and the Kokkos build for the node's GPU,
+`lammps/build_kk_<arch>` (Install, step 2). That script names its run
 directory after the job (`--run-dir results_mscouple_${SLURM_JOB_ID}`), so
 every job starts a new run; leave `--run-dir` out, or give a fixed name, to
 let a resubmitted job continue the previous one.
