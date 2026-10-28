@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Analyze windowed MUI telemetry from two coupled peers.
 
-Reads the JSON-lines monitor files that ``fix mui/multiscale ... monitor``
+Reads the JSON-lines monitor files that ``fix mui ... monitor``
 writes (one per peer), aligns their reporting windows by coupling cycle, and
 turns them into per-window allocation signals:
 

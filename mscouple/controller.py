@@ -58,8 +58,8 @@ beyond the windows' own error.
 Model. Each observed rank count keeps its measured operating point. At an
 unobserved count m the CPU peer's active service is predicted from the
 observed count k nearest m (log scale, the current count on a tie). When
-the CPU peer's monitor windows carry the LAMMPS Timer categories (fix
-mui/multiscale writes them unless the input turns the timers off), the
+the CPU peer's monitor windows carry the LAMMPS Timer categories (fix mui
+writes them unless the input turns the timers off), the
 service is split by them (``_fit_timers``; owner, 2026-10-25, after a
 survey of other allocators' models: the richer ones take their terms from
 the code's own phase timers, as CESMTuner and Ding et al. 2019 do, not
@@ -703,7 +703,7 @@ def _without_bursts(xs, med, sd):
 
 
 def _timer(record, key):
-    """A monitor window's Timer category in ms (fix mui/multiscale, P0.10), None when the build writes none."""
+    """A monitor window's Timer category in ms (fix mui, P0.10), None when the build writes none."""
     value = record.get(key)
     return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
 

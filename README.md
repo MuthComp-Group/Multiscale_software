@@ -2,7 +2,7 @@
 
 `mscouple` couples two LAMMPS simulations through MUI, one on CPUs and one on
 a GPU, and chooses the CPU application's rank count while the run is in
-progress. You write the two input scripts with one `fix mui/multiscale` each
+progress. You write the two input scripts with one `fix mui` each
 and launch them with the MPMD line you would give `mpirun`, with
 `python -m mscouple` in place of `mpirun` and `-np auto` for the CPU
 application. mscouple measures both applications, models how the CPU one
@@ -14,7 +14,7 @@ back.
 
 | Path | What it is |
 | --- | --- |
-| `mscouple/` | The software: the `fix mui/multiscale` coupling command (`src/`, documented in `doc/`), the Python runtime, unit tests and a small example. `mscouple/README.md` is the manual. |
+| `mscouple/` | The software: the `fix mui` coupling command (`src/`, documented in `doc/`), the Python runtime, unit tests and a small example. `mscouple/README.md` is the manual. |
 | `example_couette/` | A Couette channel: a 51,000-atom MD system with bonded and Coulomb interactions on CPUs, coupled to a 117,208-particle DPD fluid on one GPU, for 10,000 exchanges. `job_mscouple.slurm` runs it under mscouple; `run.sh` and `job_couette.slurm` run it at fixed rank counts. |
 | `lammps/` | LAMMPS (stable release of 22 Jul 2025) with the MUI headers in `lammps/src/mui`; the fix's files there link to `mscouple/src`. |
 

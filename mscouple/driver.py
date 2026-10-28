@@ -3,7 +3,7 @@
 
 One driver process per MPI rank owns a LAMMPS instance through the library
 interface and feeds it the user's script one command at a time. Only the
-`fix mui/multiscale` line receives extra keywords (telemetry, manifest,
+`fix mui` line receives extra keywords (telemetry, manifest,
 resume), which configure the coupling fix itself, not the user's physics.
 
     mpirun -np N python driver.py [driver options] -- <LAMMPS options> -in SCRIPT
@@ -116,8 +116,8 @@ GROUP_KEEP = {"dynamic", "delete", "clear"}
 FILE_READERS = {"read_data", "read_restart", "read_dump", "molecule", "pair_coeff", "bond_coeff",
                 "angle_coeff", "dihedral_coeff", "improper_coeff", "kspace_modify", "rerun"}
 VARIABLE_FILE_STYLES = {"file", "atomfile"}
-COUPLING_STYLE = "mui/multiscale"
-FIX_ARG_EVERY = 7   # fix ID group mui/multiscale URI push receive EVERY ...
+COUPLING_STYLE = "mui"
+FIX_ARG_EVERY = 7   # fix ID group mui URI push receive EVERY ...
 # Info::command prints Comm::get_comm_cutoff() in single mode, one cutoff per
 # neighbor collection in multi mode and one per atom type in multi/old mode.
 COMM_CUTOFF = re.compile(r"^Communication cutoff(?: for (?:collection|type) \d+)? = (\S+)", re.M)

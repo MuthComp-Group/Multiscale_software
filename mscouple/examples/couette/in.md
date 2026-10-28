@@ -104,7 +104,7 @@ variable       buffer_fx atom "(v_initial_vlo+(z-v_md_zlo)*(v_initial_vhi-v_init
 fix            buffer_reservoir md_outer addforce v_buffer_fx 0.0 0.0
 
 # the coupling: one line; the manager adds its telemetry and manifest keywords
-fix            couple md_fluid mui/multiscale mpi://md/interface &
+fix            couple md_fluid mui mpi://md/interface &
                md_push md_receive ${md_every} &
                scale 1.0 1.0 1.0 exchange velocity velocity x &
                mode ${coupling_mode} radius ${sample_radius} &

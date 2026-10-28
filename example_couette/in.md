@@ -93,7 +93,7 @@ fix 8 solid setforce 0.0 0.0 0.0
 #variable        fx atom mass*${gx}
 #fix             reverce_periodic haha addforce v_fx 0.0 0.0
 
-fix couple all mui/multiscale mpi://md/interface pregion fregion ${nevery} &
+fix couple all mui mpi://md/interface pregion fregion ${nevery} &
     scale 1.0 1.0 1.0 exchange velocity velocity x &
     mode mean radius ${cutr}
 

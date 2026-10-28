@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for monitor.py's reader of fix mui/multiscale telemetry.
+"""Unit tests for monitor.py's reader of fix mui telemetry.
 
 Covers the optional calibration keys newer fix builds append to each
 window record: old records parse unchanged, present keys pass through

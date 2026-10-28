@@ -3,7 +3,7 @@
    https://www.lammps.org/
 ------------------------------------------------------------------------- */
 
-#include "fix_mui_multiscale.h"
+#include "fix_mui.h"
 
 #include "atom.h"
 #include "atom_masks.h"
@@ -98,7 +98,7 @@ constexpr double NO_SAMPLE = std::numeric_limits<double>::infinity();
      MUI's factory with a different mapping would not.
 ------------------------------------------------------------------------- */
 
-class FixMUIMultiscale::TimedComm : public mui::communicator {
+class FixMUI::TimedComm : public mui::communicator {
  public:
   TimedComm(const char *uri, bool quiet) :
       wait_s(0.0), transfer_s(0.0), bytes_sent(0.0), foreign_tags(0),
@@ -155,7 +155,7 @@ class FixMUIMultiscale::TimedComm : public mui::communicator {
 
 /* ---------------------------------------------------------------------- */
 
-FixMUIMultiscale::FixMUIMultiscale(LAMMPS *lmp, int narg, char **arg) :
+FixMUI::FixMUI(LAMMPS *lmp, int narg, char **arg) :
     Fix(lmp, narg, arg),
     interface(nullptr),
     timed_comm(nullptr),
@@ -213,95 +213,95 @@ FixMUIMultiscale::FixMUIMultiscale(LAMMPS *lmp, int narg, char **arg) :
     stop_agreed(0),
     foreign_tag_warned(false)
 {
-  if (narg < 7) error->all(FLERR, "Illegal fix mui/multiscale command");
+  if (narg < 7) error->all(FLERR, "Illegal fix mui command");
 
   push_region = domain->get_region_by_id(arg[4]);
   receive_region = domain->get_region_by_id(arg[5]);
   if (!push_region)
-    error->all(FLERR, "Push region {} for fix mui/multiscale does not exist", arg[4]);
+    error->all(FLERR, "Push region {} for fix mui does not exist", arg[4]);
   if (!receive_region)
-    error->all(FLERR, "Receive region {} for fix mui/multiscale does not exist", arg[5]);
+    error->all(FLERR, "Receive region {} for fix mui does not exist", arg[5]);
 
   nevery = utils::inumeric(FLERR, arg[6], false, lmp);
-  if (nevery <= 0) error->all(FLERR, "Fix mui/multiscale cadence must be positive");
+  if (nevery <= 0) error->all(FLERR, "Fix mui cadence must be positive");
 
   int iarg = 7;
   while (iarg < narg) {
     if (strcmp(arg[iarg], "scale") == 0) {
-      if (iarg + 4 > narg) error->all(FLERR, "Missing fix mui/multiscale scale values");
+      if (iarg + 4 > narg) error->all(FLERR, "Missing fix mui scale values");
       length_scale = utils::numeric(FLERR, arg[iarg + 1], false, lmp);
       time_scale = utils::numeric(FLERR, arg[iarg + 2], false, lmp);
       mass_scale = utils::numeric(FLERR, arg[iarg + 3], false, lmp);
       iarg += 4;
     } else if (strcmp(arg[iarg], "offset") == 0) {
-      if (iarg + 5 > narg) error->all(FLERR, "Missing fix mui/multiscale offset values");
+      if (iarg + 5 > narg) error->all(FLERR, "Missing fix mui offset values");
       for (int dim = 0; dim < 3; dim++)
         coordinate_offset[dim] = utils::numeric(FLERR, arg[iarg + 1 + dim], false, lmp);
       time_offset = utils::numeric(FLERR, arg[iarg + 4], false, lmp);
       iarg += 5;
     } else if (strcmp(arg[iarg], "exchange") == 0) {
-      if (iarg + 4 > narg) error->all(FLERR, "Missing fix mui/multiscale exchange values");
+      if (iarg + 4 > narg) error->all(FLERR, "Missing fix mui exchange values");
       send_fields = parse_fields(arg[iarg + 1]);
       receive_fields = parse_fields(arg[iarg + 2]);
       component_mask = parse_components(arg[iarg + 3]);
       iarg += 4;
     } else if (strcmp(arg[iarg], "mode") == 0) {
-      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui/multiscale mode value");
+      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui mode value");
       if (strcmp(arg[iarg + 1], "atom") == 0)
         exchange_mode = MODE_ATOM;
       else if (strcmp(arg[iarg + 1], "mean") == 0)
         exchange_mode = MODE_MEAN;
       else
-        error->all(FLERR, "Unknown fix mui/multiscale mode {}", arg[iarg + 1]);
+        error->all(FLERR, "Unknown fix mui mode {}", arg[iarg + 1]);
       iarg += 2;
     } else if (strcmp(arg[iarg], "radius") == 0) {
-      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui/multiscale radius value");
+      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui radius value");
       sample_radius = utils::numeric(FLERR, arg[iarg + 1], false, lmp);
       iarg += 2;
     } else if (strcmp(arg[iarg], "relax") == 0) {
-      if (iarg + 3 > narg) error->all(FLERR, "Missing fix mui/multiscale relax values");
+      if (iarg + 3 > narg) error->all(FLERR, "Missing fix mui relax values");
       velocity_relaxation = utils::numeric(FLERR, arg[iarg + 1], false, lmp);
       force_relaxation = utils::numeric(FLERR, arg[iarg + 2], false, lmp);
       iarg += 3;
     } else if (strcmp(arg[iarg], "monitor") == 0) {
       // "monitor none" keeps monitoring off so input scripts can pass the
       // file name through a variable without duplicating the fix command.
-      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui/multiscale monitor file");
+      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui monitor file");
       monitor_filename = arg[iarg + 1];
       monitor_enabled = monitor_filename != "none";
       iarg += 2;
     } else if (strcmp(arg[iarg], "window") == 0) {
-      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui/multiscale window value");
+      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui window value");
       monitor_window = utils::inumeric(FLERR, arg[iarg + 1], false, lmp);
       if (monitor_window <= 0)
-        error->all(FLERR, "Fix mui/multiscale window must be positive");
+        error->all(FLERR, "Fix mui window must be positive");
       iarg += 2;
     } else if (strcmp(arg[iarg], "manifest") == 0) {
       // "manifest none" keeps it off, like monitor, so inputs can pass a variable.
-      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui/multiscale manifest file");
+      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui manifest file");
       manifest_filename = arg[iarg + 1];
       manifest_enabled = manifest_filename != "none";
       iarg += 2;
     } else if (strcmp(arg[iarg], "resume") == 0) {
       // "resume -1" (the default) disables the check.
-      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui/multiscale resume cycle");
+      if (iarg + 2 > narg) error->all(FLERR, "Missing fix mui resume cycle");
       resume_cycle = static_cast<long long>(utils::bnumeric(FLERR, arg[iarg + 1], false, lmp));
       resume_check_pending = resume_cycle >= 0;
       iarg += 2;
     } else {
-      error->all(FLERR, "Unknown fix mui/multiscale keyword {}", arg[iarg]);
+      error->all(FLERR, "Unknown fix mui keyword {}", arg[iarg]);
     }
   }
 
   if (length_scale <= 0.0 || time_scale <= 0.0 || mass_scale <= 0.0)
-    error->all(FLERR, "Fix mui/multiscale scale values must be positive");
+    error->all(FLERR, "Fix mui scale values must be positive");
   if (sample_radius <= 0.0)
-    error->all(FLERR, "Fix mui/multiscale radius must be positive");
+    error->all(FLERR, "Fix mui radius must be positive");
   if (velocity_relaxation < 0.0 || velocity_relaxation > 1.0 || force_relaxation < 0.0 ||
       force_relaxation > 1.0)
-    error->all(FLERR, "Fix mui/multiscale relaxation values must be between 0 and 1");
+    error->all(FLERR, "Fix mui relaxation values must be between 0 and 1");
   if (send_fields == FIELD_NONE && receive_fields == FIELD_NONE)
-    error->all(FLERR, "Fix mui/multiscale must send or receive at least one field");
+    error->all(FLERR, "Fix mui must send or receive at least one field");
 
   velocity_scale = length_scale / time_scale;
   force_scale = mass_scale * length_scale / (time_scale * time_scale);
@@ -329,7 +329,7 @@ FixMUIMultiscale::FixMUIMultiscale(LAMMPS *lmp, int narg, char **arg) :
   if (monitor_enabled && comm->me == 0) {
     monitor_file = std::fopen(monitor_filename.c_str(), "w");
     if (!monitor_file)
-      error->one(FLERR, "Cannot open fix mui/multiscale monitor file {}", monitor_filename);
+      error->one(FLERR, "Cannot open fix mui monitor file {}", monitor_filename);
   }
 
   vector_flag = 1;
@@ -347,7 +347,7 @@ FixMUIMultiscale::FixMUIMultiscale(LAMMPS *lmp, int narg, char **arg) :
 
 /* ---------------------------------------------------------------------- */
 
-FixMUIMultiscale::~FixMUIMultiscale()
+FixMUI::~FixMUI()
 {
   if (monitor_file) std::fclose(monitor_file);
   delete interface;
@@ -355,14 +355,14 @@ FixMUIMultiscale::~FixMUIMultiscale()
 
 /* ---------------------------------------------------------------------- */
 
-int FixMUIMultiscale::setmask()
+int FixMUI::setmask()
 {
   return END_OF_STEP;
 }
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::init()
+void FixMUI::init()
 {
   local_coupling_interval = nevery * update->dt;
   coupling_period = local_coupling_interval * time_scale;
@@ -374,10 +374,10 @@ void FixMUIMultiscale::init()
     // or skipped. Marking the cycle as done guards against a double exchange.
     if (cycle != resume_cycle)
       error->all(FLERR,
-                 "Fix mui/multiscale resumed at shared cycle {} but the manifest expects {}",
+                 "Fix mui resumed at shared cycle {} but the manifest expects {}",
                  cycle, resume_cycle);
     if (update->ntimestep % nevery != 0)
-      error->all(FLERR, "Fix mui/multiscale resume timestep {} is not a multiple of cadence {}",
+      error->all(FLERR, "Fix mui resume timestep {} is not a multiple of cadence {}",
                  update->ntimestep, nevery);
     last_cycle = resume_cycle;
     resume_check_pending = false;
@@ -390,7 +390,7 @@ void FixMUIMultiscale::init()
    after every run, record the shared coupling state for the launcher
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::post_run()
+void FixMUI::post_run()
 {
   if (manifest_enabled) write_manifest();
 }
@@ -403,15 +403,15 @@ void FixMUIMultiscale::post_run()
    peer has agreed to it as well.
 ------------------------------------------------------------------------- */
 
-int FixMUIMultiscale::modify_param(int narg, char **arg)
+int FixMUI::modify_param(int narg, char **arg)
 {
   if (strcmp(arg[0], "stop") != 0) return 0;
   if (narg < 2) utils::missing_cmd_args(FLERR, "fix_modify stop", error);
   const long long request = static_cast<long long>(utils::bnumeric(FLERR, arg[1], false, lmp));
-  if (request < 0) error->all(FLERR, "Fix mui/multiscale stop cycle must not be negative");
+  if (request < 0) error->all(FLERR, "Fix mui stop cycle must not be negative");
   if (stop_agreed > 0 && last_cycle < stop_agreed && request != stop_agreed)
     error->all(FLERR,
-               "Fix mui/multiscale stop at cycle {} is agreed with the peer and cannot become {}",
+               "Fix mui stop at cycle {} is agreed with the peer and cannot become {}",
                stop_agreed, request);
   stop_request = request;
   return 2;
@@ -421,7 +421,7 @@ int FixMUIMultiscale::modify_param(int narg, char **arg)
    one JSON object describing where this peer stopped; overwritten per run
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::write_manifest()
+void FixMUI::write_manifest()
 {
   const long long cycle = coupling_cycle();
   const double shared_time = update->ntimestep * update->dt * time_scale + time_offset;
@@ -440,7 +440,7 @@ void FixMUIMultiscale::write_manifest()
 
   if (comm->me != 0) return;
   std::FILE *fp = std::fopen(manifest_filename.c_str(), "w");
-  if (!fp) error->one(FLERR, "Cannot open fix mui/multiscale manifest file {}", manifest_filename);
+  if (!fp) error->one(FLERR, "Cannot open fix mui manifest file {}", manifest_filename);
 
   const long long last_exchange =
       last_cycle == std::numeric_limits<long long>::min() ? -1 : last_cycle;
@@ -467,7 +467,7 @@ void FixMUIMultiscale::write_manifest()
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::end_of_step()
+void FixMUI::end_of_step()
 {
   const long long cycle = coupling_cycle();
   if (cycle == last_cycle) return;
@@ -508,7 +508,7 @@ void FixMUIMultiscale::end_of_step()
   if (timed_comm && timed_comm->foreign_tags > 0 && !foreign_tag_warned) {
     foreign_tag_warned = true;
     if (comm->me == 0)
-      error->warning(FLERR, "Fix mui/multiscale received a MUI message with a tag other than 0; "
+      error->warning(FLERR, "Fix mui received a MUI message with a tag other than 0; "
                             "recv_ms assumes comm_mpi_smart's single tag-0 stream");
   }
 
@@ -542,9 +542,9 @@ void FixMUIMultiscale::end_of_step()
    accumulate one exchange into the reporting window
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::monitor_cycle(long long cycle, double arrival, double mui_work_s,
-                                     double barrier_s, double recv_s, double recv_mpi_s,
-                                     int peers, double bytes, double departure)
+void FixMUI::monitor_cycle(long long cycle, double arrival, double mui_work_s,
+                           double barrier_s, double recv_s, double recv_mpi_s,
+                           int peers, double bytes, double departure)
 {
   if (window_cycles == 0) window_first_cycle = cycle;
   window_last_cycle = cycle;
@@ -575,7 +575,7 @@ void FixMUIMultiscale::monitor_cycle(long long cycle, double arrival, double mui
    every counted sample spans one full cycle and one callback of this fix.
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::sample_timers()
+void FixMUI::sample_timers()
 {
   const bigint firststep = update->firststep;
   std::array<double, 4> now;
@@ -597,7 +597,7 @@ void FixMUIMultiscale::sample_timers()
    reduce the window across the peer communicator and write one record
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::flush_monitor_window()
+void FixMUI::flush_monitor_window()
 {
   const double reduce_start = MPI_Wtime();
 
@@ -714,7 +714,7 @@ void FixMUIMultiscale::flush_monitor_window()
    collective over the peer communicator, called at the first window
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::build_host_map()
+void FixMUI::build_host_map()
 {
   char name[MPI_MAX_PROCESSOR_NAME];
   std::memset(name, 0, sizeof(name));
@@ -749,7 +749,7 @@ void FixMUIMultiscale::build_host_map()
    Pair and Comm timer means when every rank has them
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::write_hosts(const std::vector<double> &per_rank)
+void FixMUI::write_hosts(const std::vector<double> &per_rank)
 {
   const size_t nhosts = host_names.size();
   const double lowest = -std::numeric_limits<double>::infinity();
@@ -796,7 +796,7 @@ void FixMUIMultiscale::write_hosts(const std::vector<double> &per_rank)
    clear the per-window accumulators; the Timer snapshot spans windows
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::reset_monitor_window()
+void FixMUI::reset_monitor_window()
 {
   window_cycles = 0;
   window_solver_samples = 0;
@@ -816,26 +816,26 @@ void FixMUIMultiscale::reset_monitor_window()
    return cumulative exchange count and local phase times
 ------------------------------------------------------------------------- */
 
-double FixMUIMultiscale::compute_vector(int n)
+double FixMUI::compute_vector(int n)
 {
   return timings[n];
 }
 
 /* ---------------------------------------------------------------------- */
 
-int FixMUIMultiscale::parse_fields(const char *value) const
+int FixMUI::parse_fields(const char *value) const
 {
   if (strcmp(value, "none") == 0) return FIELD_NONE;
   if (strcmp(value, "velocity") == 0) return FIELD_VELOCITY;
   if (strcmp(value, "force") == 0) return FIELD_FORCE;
   if (strcmp(value, "both") == 0) return FIELD_VELOCITY | FIELD_FORCE;
-  error->all(FLERR, "Unknown fix mui/multiscale field selection {}", value);
+  error->all(FLERR, "Unknown fix mui field selection {}", value);
   return FIELD_NONE;
 }
 
 /* ---------------------------------------------------------------------- */
 
-const char *FixMUIMultiscale::field_name(int fields) const
+const char *FixMUI::field_name(int fields) const
 {
   if (fields == FIELD_NONE) return "none";
   if (fields == FIELD_VELOCITY) return "velocity";
@@ -845,7 +845,7 @@ const char *FixMUIMultiscale::field_name(int fields) const
 
 /* ---------------------------------------------------------------------- */
 
-std::string FixMUIMultiscale::component_names() const
+std::string FixMUI::component_names() const
 {
   std::string result;
   for (int dim = 0; dim < 3; dim++)
@@ -855,7 +855,7 @@ std::string FixMUIMultiscale::component_names() const
 
 /* ---------------------------------------------------------------------- */
 
-int FixMUIMultiscale::parse_components(const char *value) const
+int FixMUI::parse_components(const char *value) const
 {
   int result = 0;
   for (const char *letter = value; *letter; letter++) {
@@ -866,29 +866,29 @@ int FixMUIMultiscale::parse_components(const char *value) const
     else if (*letter == 'z')
       result |= COMPONENT_Z;
     else
-      error->all(FLERR, "Unknown fix mui/multiscale component {}", *letter);
+      error->all(FLERR, "Unknown fix mui component {}", *letter);
   }
-  if (result == 0) error->all(FLERR, "Fix mui/multiscale components cannot be empty");
+  if (result == 0) error->all(FLERR, "Fix mui components cannot be empty");
   return result;
 }
 
 /* ---------------------------------------------------------------------- */
 
-long long FixMUIMultiscale::coupling_cycle() const
+long long FixMUI::coupling_cycle() const
 {
   const double shared_time = update->ntimestep * update->dt * time_scale + time_offset;
   const double raw_cycle = shared_time / coupling_period;
   const long long cycle = std::llround(raw_cycle);
   if (std::abs(raw_cycle - cycle) > time_tolerance)
     error->all(FLERR,
-               "Fix mui/multiscale shared time {} is not aligned with interval {}",
+               "Fix mui shared time {} is not aligned with interval {}",
                shared_time, coupling_period);
   return cycle;
 }
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::map_point(const double *local, double *shared) const
+void FixMUI::map_point(const double *local, double *shared) const
 {
   for (int dim = 0; dim < 3; dim++)
     shared[dim] = local[dim] * length_scale + coordinate_offset[dim];
@@ -896,7 +896,7 @@ void FixMUIMultiscale::map_point(const double *local, double *shared) const
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::push_atom_fields()
+void FixMUI::push_atom_fields()
 {
   double **x = atom->x;
   double **v = atom->v;
@@ -927,7 +927,7 @@ void FixMUIMultiscale::push_atom_fields()
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::push_mean_fields()
+void FixMUI::push_mean_fields()
 {
   double **x = atom->x;
   double **v = atom->v;
@@ -970,7 +970,7 @@ void FixMUIMultiscale::push_mean_fields()
    their samples are untouched
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::push_stop_request()
+void FixMUI::push_stop_request()
 {
   if (comm->me != 0) return;
   interface->push(stop_tag, MUIPoint(mean_point.data()), static_cast<MUIReal>(stop_request));
@@ -987,8 +987,8 @@ void FixMUIMultiscale::push_stop_request()
    values at the same cycle.
 ------------------------------------------------------------------------- */
 
-void FixMUIMultiscale::fetch_stop_request(long long cycle, MUIReal time,
-                                          SpatialSampler &spatial, TemporalSampler &temporal)
+void FixMUI::fetch_stop_request(long long cycle, MUIReal time,
+                                SpatialSampler &spatial, TemporalSampler &temporal)
 {
   long long peer = 0;
   if (comm->me == 0) {
@@ -1006,8 +1006,8 @@ void FixMUIMultiscale::fetch_stop_request(long long cycle, MUIReal time,
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::fetch_atom_fields(MUIReal time, SpatialSampler &spatial,
-                                         TemporalSampler &temporal)
+void FixMUI::fetch_atom_fields(MUIReal time, SpatialSampler &spatial,
+                               TemporalSampler &temporal)
 {
   double **x = atom->x;
   int *mask = atom->mask;
@@ -1029,8 +1029,8 @@ void FixMUIMultiscale::fetch_atom_fields(MUIReal time, SpatialSampler &spatial,
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::fetch_mean_fields(MUIReal time, SpatialSampler &spatial,
-                                         TemporalSampler &temporal)
+void FixMUI::fetch_mean_fields(MUIReal time, SpatialSampler &spatial,
+                               TemporalSampler &temporal)
 {
   std::array<double, 3> velocity = {0.0, 0.0, 0.0};
   std::array<double, 3> force = {0.0, 0.0, 0.0};
@@ -1077,10 +1077,10 @@ void FixMUIMultiscale::fetch_mean_fields(MUIReal time, SpatialSampler &spatial,
 
 /* ---------------------------------------------------------------------- */
 
-int FixMUIMultiscale::fetch_values(const double *location, MUIReal time,
-                                   SpatialSampler &spatial, TemporalSampler &temporal,
-                                   std::array<double, 3> &velocity,
-                                   std::array<double, 3> &force)
+int FixMUI::fetch_values(const double *location, MUIReal time,
+                         SpatialSampler &spatial, TemporalSampler &temporal,
+                         std::array<double, 3> &velocity,
+                         std::array<double, 3> &force)
 {
   const MUIPoint point(location);
   int available_fields = FIELD_NONE;
@@ -1103,9 +1103,9 @@ int FixMUIMultiscale::fetch_values(const double *location, MUIReal time,
 
 /* ---------------------------------------------------------------------- */
 
-void FixMUIMultiscale::apply_values(int i, const std::array<double, 3> &velocity,
-                                    const std::array<double, 3> &force,
-                                    int available_fields)
+void FixMUI::apply_values(int i, const std::array<double, 3> &velocity,
+                          const std::array<double, 3> &force,
+                          int available_fields)
 {
   double **v = atom->v;
   const double mass = (available_fields & FIELD_FORCE) ? atom_mass(i) : 1.0;
@@ -1125,9 +1125,9 @@ void FixMUIMultiscale::apply_values(int i, const std::array<double, 3> &velocity
 
 /* ---------------------------------------------------------------------- */
 
-double FixMUIMultiscale::atom_mass(int i) const
+double FixMUI::atom_mass(int i) const
 {
   const double mass = atom->rmass ? atom->rmass[i] : atom->mass[atom->type[i]];
-  if (mass <= 0.0) error->one(FLERR, "Fix mui/multiscale requires positive atom masses");
+  if (mass <= 0.0) error->one(FLERR, "Fix mui requires positive atom masses");
   return mass;
 }

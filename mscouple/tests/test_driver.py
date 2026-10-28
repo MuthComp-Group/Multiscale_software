@@ -114,13 +114,13 @@ class FakeLammps:
         elif word == "fix_modify":
             _, fix_id, key, value = line.split()
             if not self.stop_supported:
-                raise Exception(f"ERROR: Fix couple mui/multiscale does not support fix_modify {key} command")
+                raise Exception(f"ERROR: Fix couple mui does not support fix_modify {key} command")
             if fix_id not in self.fixes:
                 raise Exception(f"ERROR: Could not find fix_modify ID {fix_id}")
             self.stop_request = int(value)
         elif word == "fix":
             self.fixes.add(line.split()[1])
-            if "mui/multiscale" in line:
+            if line.split()[3:4] == ["mui"]:
                 self.coupled = True
                 self.stop_request = self.stop_peer = self.stop_agreed = 0
         elif word == "unfix":
@@ -192,7 +192,7 @@ fix nve fluid nve
 run 2000
 reset_timestep 0
 velocity fluid ramp vx 0 1 z 0 10
-fix couple fluid mui/multiscale mpi://md/interface box box 10 scale 1 1 1
+fix couple fluid mui mpi://md/interface box box 10 scale 1 1 1
 group outer dynamic fluid region box every 10
 run ${n}
 """
@@ -1044,7 +1044,7 @@ class StopTests(unittest.TestCase):
     def test_a_redefined_coupling_fix_is_handed_the_stop_again(self):
         # the fresh fix starts without a request; the stale manifest of the removed one is ignored
         script = SCRIPT.replace("run ${n}", "run 100\nunfix couple\n"
-                                "fix couple fluid mui/multiscale mpi://md/interface box box 10\nrun 100")
+                                "fix couple fluid mui mpi://md/interface box box 10\nrun 100")
         self.control(15)
         d = make_driver(self.root, script_text=script)
         d.execute()
@@ -1090,7 +1090,7 @@ neighbor       0.3 bin
 region         push block INF INF INF INF 1 3 units box
 region         recv block INF INF INF INF 3 5 units box
 fix            nve all nve
-fix            couple all mui/multiscale mpi://${{name}}/stoptest push recv 10 mode {mode} &
+fix            couple all mui mpi://${{name}}/stoptest push recv 10 mode {mode} &
                exchange velocity velocity x relax 0.1 0{extra}
 thermo         50
 """

@@ -3,7 +3,7 @@
 
     python mscouple/install.py /path/to/lammps [--copy]
 
-Links (or with --copy, copies) the `fix mui/multiscale` sources into
+Links (or with --copy, copies) the `fix mui` sources into
 `lammps/src` and its documentation into `lammps/doc/src`, the same way the
 MUI headers sit in `lammps/src/mui`. Rebuild LAMMPS afterwards as a shared
 library (`-D BUILD_SHARED_LIBS=on`) so the runtime can drive it through the
@@ -19,8 +19,8 @@ import shutil
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-FILES = {"src": ["fix_mui_multiscale.h", "fix_mui_multiscale.cpp"],
-         "doc/src": ["fix_mui_multiscale.rst"]}
+FILES = {"src": ["fix_mui.h", "fix_mui.cpp"],
+         "doc/src": ["fix_mui.rst"]}
 SOURCE_DIR = {"src": HERE / "src", "doc/src": HERE / "doc"}
 
 
