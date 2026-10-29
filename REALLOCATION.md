@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-27. Supersedes the
+Status: plan and implementation status, 2026-10-29. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -115,7 +115,21 @@ waited 2 h 18 min longer than the one-node probe and started on another
 A100 node, so job 16 finished 1.57x sooner than the predicted four-node
 static job and 1.05x sooner than the one-node static job, queue-inclusive;
 the paper reports all three samples (Status 2026-10-27, third queue
-sample).
+sample). On 2026-10-28 the owner asked why 3.9x the md ranks gave 2.13x in
+wall time: md scales like the reference study's, and the GPU's 8.6 ms
+bounds the step at about 2.9x from 62 ranks (one sentence in the paper's
+6.2); the 204,000-atom `example_couette_large` and two static scaling
+sweeps (one A100 node at 8-62 md ranks, 40-core V100 nodes at 2-128) were
+prepared and not run, and `fix mui/multiscale` became `fix mui`, which
+builds made before the rename reject (Status 2026-10-28). On 2026-10-29 the
+owner asked for a case that uses many CPUs at high efficiency and dropped
+that enlarged case and the sweeps: with MD exchanging every 5 steps the
+balance lies near 230 atoms per md rank at any system size, so
+`example_couette_wide` spans the DPD box's width with MD (1,275,000
+atoms), exchanges every MD step and keeps one rank layer in z; its balance
+is predicted near 800-875 md ranks at 1,450-1,600 atoms per rank, the
+controller's first growth reaches about 640-830, and a second may take it
+toward 1,300 at lower efficiency; it is unrun (Status 2026-10-29).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -148,6 +162,127 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-10-29
+
+**Owner: "the cpu allocation is not very close to scaling law and the
+parallel efficiency is too low. we need to come out a case that uses many
+cpus with high efficiency"; the enlarged case and the static sweeps of
+2026-10-28 are not needed. Answer, from the timers of E3's fifteenth,
+sixteenth and thirteenth jobs and E1 (17316682), no new run: the coupling
+cadence sets md's efficiency at the balance, and the md atom count sets how
+many CPUs that is. `example_couette_wide/` is set up for E3, unrun; an
+adversarial review (six lenses, a skeptic per finding, 21 findings
+confirmed and 2 refuted) corrected the predictions below.**
+
+| md ranks (grid) | atoms per rank | MD steps per exchange | Pair share of md solver time | Pair max/avg |
+|---|---|---|---|---|
+| 32 (E1, 4x4x2) | 1,594 | 10 | 80% | 1.18 |
+| 62 (31x2x1) | 823 | 5 | 81% | 1.09 |
+| 126 (7x6x3) | 405 | 5 | 68% | 1.23 |
+| 242 (11x11x2) | 211 | 5 | 62% | 1.29 |
+| 506 (job 13, 23x11x2, with node0422) | 101 | 10 | 37% | 1.93 |
+
+- Pair costs about 5 us per atom-step (4.9 at 823 atoms per rank, 5.1 at
+  1,594, 4.6 at 211, where the faster EPYC 9654 ranks pull the mean down).
+  The rest of md's time is mostly Comm, which holds the wait for the
+  slowest rank's Pair: Pair max/avg is 1.09 without a z split and
+  1.18-1.48 with one, rising as atoms per rank fall. The 506 row includes
+  the EPYC 7713P node0422 (Pair per atom about 35% slower, blamed in that
+  segment and not replaced); job 14's 506-rank segment without it gives
+  1.48.
+- The balance is where md's time per exchange meets the GPU's, 8.6 ms (5.8
+  ms DPD on the A100 and 2.8 ms of MUI work on its host core, the latter
+  rising from 2.6 to 3.1 ms between 62 and 506 md ranks). Fitted to runs 15
+  and 16 at 62-242 ranks (within -2% to +6%), md's busy time per exchange is
+  about nevery x (atoms per rank x 5.5 us + 0.5 ms), so at nevery 5 the
+  balance lies near 230 atoms per rank for any system size (run 16: 211 at
+  242), where Pair takes about 62%. The enlarged case (204,000 atoms at
+  nevery 5) would have balanced near 900 ranks at the same load.
+- At nevery 1 (with the MUI callback, 0.1-0.3 ms, now charged every step)
+  the balance lies near 1,450-1,600 atoms per rank, where Pair takes about
+  85-90% on one CPU type. Many CPUs at high efficiency therefore need about
+  1,500 md atoms per CPU; example_couette's 51,000 atoms give about 35.
+
+`example_couette_wide/`: `in.md` and `in.dpd` beside a link to
+example_couette's data file, the scripts otherwise as written:
+- `replicate 5 5 1` after `read_data`: 1,275,000 atoms, 850,000 bonds and
+  425,000 angles in 502.8 x 502.8 x 51 A, the DPD box's whole 500 x 500 A
+  width (the MD patch was 100 x 100 A). Every image flag in the data file is
+  0 and its longest bond 1.41 A, so each molecule is copied whole. Mean mode
+  exchanges one value at a fixed point, so the DPD side and the coupling
+  regions are unchanged.
+- `nevery 1` in `in.md` and `step 0.1/${tratio}` in `in.dpd`: a 0.1 fs
+  shared period on both sides (fix_mui checks it every cycle), the DPD
+  still one step per exchange. Both run lines are 10,000 exchanges (`run
+  10000`), as `e3.sh`'s scaling expects.
+- `processors * * 1` before `read_data`: full-height columns, the same wall
+  and fluid layers on every rank. The driver re-issues it unchanged at
+  every count (Pz = 1 fits any count); `grid.py` keeps the pinned factor,
+  and the candidates above 62 are one per 64-slot band (126, 190, 253, ...,
+  638, 702, 765, 828, 893). Without the pin LAMMPS would split z at 380,
+  510 and most counts from 638 on (765: 17x15x3, ghost/owned 6.50 instead
+  of 4.70).
+
+Predicted, not measured:
+- md about 110-125 ms per exchange at 62 ranks; the static run at 100,000
+  exchanges (10 ps) about 3.1-3.5 h. The balance near 800-875 md ranks.
+- The first growth is one acquisition to about 62 x C/G, the controller's
+  zero-floor reach: about 640-830 md ranks (the GPU's time read at 62 ranks,
+  where it idles most of each cycle, is 9.5-10 ms), likely one satellite job
+  of three or four 192-core EPYC 9654 nodes. There md is still slightly
+  slower than the GPU, Pair takes about 80% (the base node's Xeon 8358
+  ranks are 6-9% slower per atom than the satellites' and set each step),
+  and the step is about 10-12x shorter than at 62 (step efficiency about
+  0.9).
+- After it the controller picks the fastest predicted count within its trust
+  region, not the balance: with the imbalance scatter calibrated, that is
+  the region's edge, twice the count held. It moves there once the saving it
+  predicts over the rest of the run repays the transition, which over about
+  95,000 remaining exchanges it likely does: about 1,280-1,340 md ranks,
+  about 1,000 atoms per rank, step efficiency about 0.6. A move inside held
+  slots to about 830 (four 192-core nodes held for a pick of 765) is close
+  to its gate. Runs 15 and 16 held at 242 only because the step to 442, the
+  edge, did not repay its 25 s over about 40,000 exchanges.
+- The auto run takes about 20-25 min in every branch if its satellites
+  start promptly, about 8-10x against the static run.
+- The first growth's satellites ask for the job's time left, about 305-310
+  min, with a floor (`--time-min`) of the run's time left at 62 ranks, about
+  3-3.5 h (E3's earlier runs asked 11-44 min); such a floor fits a backfill
+  window less easily. About 230,000 CPU-minutes for the first acquisition,
+  about 420,000-480,000 with a second.
+- The slow-host check cannot fire on a step of about 11x: it compares the
+  time outside Pair and the pair work with the segment before, and at 62
+  ranks the time outside Pair (about 4 ms per step) exceeds the whole
+  non-Pair part after the step. A slow host taken in the first acquisition
+  stays for the run (the EPYC 7713P class is remembered and avoided).
+
+Open, for the owner: (1) whether growth should stop near the balance (a
+near-tie rule or a cap at the timer model's balance plus one band once the
+GPU sets the pace) or keep the wall-time objective with tolerance 0, which
+buys the last 10-15% of speed with about twice the CPUs; (2) a per-host
+slow-host test after every growth that added satellites; (3) a floor for
+the satellites' time from the pick's predicted time rather than the time
+left at the count held.
+
+E3 settings (cluster/README.md, section 8): commit and push
+`example_couette_wide/` and the cluster/ changes; on the cluster pull and
+rebuild both targets (the 2026-10-28 rename has no alias), then
+`sbatch --dependency=afterok:<B> --time=05:15:00
+--export=ALL,E3_INPUTS=example_couette_wide,E3_EXCHANGES=100000,E3_BOUND_MS=150
+cluster/job_e3.slurm`. The time covers the auto run and the static run's
+bound (4 h 20 min). The pre-flight runs with `SBATCH_TIMELIMIT=05:15:00`;
+its printed hints are example_couette's, and section 8 adds a hand test of
+the first growth's shape. `e3_report.py` names the inputs directory in its
+first line; the copy-back also leaves out restart files (about 221 MB per
+md.restart).
+
+Removed: `cluster/sweep.sh`, `job_sweep.slurm`, `job_sweep_v100.slurm`,
+`sweep_report.py` and cluster/README.md's section 9. The owner deleted
+`example_couette_large/` (commit 7add12eb); its notes in `e3.sh`,
+`job_e3.slurm` and cluster/README.md now describe the wide case. Also
+corrected in cluster/README.md: the baseline's 21 min (it said 43, the
+cadence-10 figure) and the line on `main`.
 
 ## Status 2026-10-28
 
@@ -184,7 +319,8 @@ at our counts neither halves.**
 - Paper: one sentence in 6.2 states the bound (no md count makes the step
   shorter than the GPU's 8.6 ms; at most about 2.9x from 62; the run
   reached 2.77). Still 20 pages, audit passed.
-- `example_couette_large/` (new, unrun): `replicate 2 2 1` in in.md
+- `example_couette_large/` (new, unrun; dropped and deleted 2026-10-29,
+  Status 2026-10-29): `replicate 2 2 1` in in.md
   (204,000 atoms), in.dpd unchanged; predicted balance about 900 md ranks,
   baseline about 80 minutes, step ceiling about 11x. `e3.sh` takes
   `E3_BOUND_MS` (default 75; 120 for this case) and the job needs
@@ -192,8 +328,8 @@ at our counts neither halves.**
 - Owner (later 2026-10-28): the reference paper is the owner's own
   unpublished trial (manual allocation; optimum about 128-140 md ranks); the
   manuscript is to show md's scaling law with a static sweep, on one node
-  (8-62 md ranks) and across nodes as the reference did. Prepared, unrun:
-  `cluster/sweep.sh`, `job_sweep.slurm`, `sweep_report.py` (cluster/README.md,
+  (8-62 md ranks) and across nodes as the reference did. Prepared, unrun
+  (dropped and deleted 2026-10-29, Status 2026-10-29): `cluster/sweep.sh`, `job_sweep.slurm`, `sweep_report.py` (cluster/README.md,
   section 9): one static mscouple run per count of example_couette at 2,000
   exchanges on one A100 node (8, 16, 32, 62), and at 5,000 on four A100 nodes
   of one type (62, 126, 190, 242; one A100 plus CPU-only nodes would need a
@@ -204,7 +340,8 @@ at our counts neither halves.**
   LAMMPS's grids at 8, 16 and 32 split z in two (2x2x2, 2x4x2, 4x4x2), as
   E1's 32 did; the report prints atoms max/avg per count.
 - Owner (later 2026-10-28): four A100 nodes are not to be had; the
-  multi-node sweep moves to the 40-core V100 nodes (`job_sweep_v100.slurm`),
+  multi-node sweep moves to the 40-core V100 nodes (`job_sweep_v100.slurm`;
+  dropped with the sweep 2026-10-29),
   the whole series on one CPU type: 2, 4, 8, 16, 32 md ranks on one node at
   2,000 exchanges, then 32, 64, 128 on four at 5,000 (grids 2x1x1 to 8x4x4,
   no slab). Needs the Volta build (`job_build.slurm` with

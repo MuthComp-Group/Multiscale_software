@@ -17,9 +17,8 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `job_size.slurm`, `size.sh`, `size_report.py`, `size_dpd.in` | E0 sizing: the example channel widened 10x, 4x and 1x at three md counts derived from the slots, plus lever runs (the DPD peer alone, with and without its host-side styles, on one and two GPUs; mode mean); the balance count per width, its limit, and what each lever does to it, `results/size_<job id>/report.txt`. |
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
 | `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
-| `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then the count `-np auto` starts at (62) on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. |
+| `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then the count `-np auto` starts at (62) on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. `E3_INPUTS=example_couette_wide` with `E3_EXCHANGES=100000`, `E3_BOUND_MS=150` and `--time=05:15:00` runs the wide case (section 8's lines); with the defaults alone its static run ends at the 75 ms bound. |
 | `e3_replay.py` | The controller of an E3 auto run replayed offline: exactly (every recorded consult through a given code, compared with the run's decision) or in a closed loop (the code's own path and wall time on the run's telemetry, counts it never ran modelled). |
-| `job_sweep.slurm`, `job_sweep_v100.slurm`, `sweep.sh`, `sweep_report.py` | The static strong-scaling sweep: `example_couette` at 2,000 exchanges, one static run per md count (8, 16, 32, 62 on one A100 node; 2-32 on one and 32-128 on four 40-core V100 nodes), md's and the GPU's busy time per count and how md scales, `results/sweep_<job id>/`. |
 | `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 
@@ -35,7 +34,7 @@ Palmetto 2 rules behind these steps:
 
 ## 1. Get the code
 
-Branch `cluster-gate-a` holds the code; `main` has an older fix and no mscouple.
+Branch `cluster-gate-a` holds the code. `main` holds only the release (mscouple/, example_couette/ and lammps/) without cluster/, so clone `cluster-gate-a`.
 
 `<repo>` below is the clone's directory, for example `~/Multiscale_software`
 or one under `/project/<group>`. Every script finds its files relative to
@@ -436,8 +435,11 @@ that ran it:
 sbatch --export=ALL,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
 ```
 
-The baseline takes about 43 minutes. The auto run starts at the derived 62
-md ranks (31x2x1) and grows in whole-node steps while a step's predicted
+The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
+sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
+steps, the cadence of the replay and emulation figures below). The auto
+run starts at the derived 62 md ranks (31x2x1) and grows in whole-node
+steps while a step's predicted
 saving over the rest of the run repays its transition plus the saving the
 satellite's wait defers (the run goes on while a satellite starts, so the
 wait costs only that saving; since 2026-10-17). Since 2026-10-20 one
@@ -595,7 +597,7 @@ does not read them, and Palmetto asks that transfers above 100 MB go
 through its data transfer nodes), and the pre-flight output with it:
 
 ```bash
-rsync -a --exclude '*.lammpstrj' <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_<J> cluster/results/   # desktop
+rsync -a --exclude '*.lammpstrj' --exclude '*.restart' <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_<J> cluster/results/   # desktop
 rsync -a '<user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e3_preflight_*.txt' cluster/results/            # desktop
 ```
 
@@ -625,32 +627,100 @@ git worktree add ../mscouple_<commit> <commit>                      # the code t
 python3 cluster/e3_replay.py cluster/results/e3_<J> --code ../mscouple_<commit>
 ```
 
-The enlarged case (2026-10-28). `example_couette_large/` is
-`example_couette` with the MD box replicated 2 x 2 across the flow
-(`replicate 2 2 1` after `read_data`: 204,000 atoms in 201 x 201 x 51 A);
-`in.dpd` and the data file are the same, since mean mode exchanges one
-value at a fixed point, and the data file's bonds carry consistent image
-flags (none crosses a periodic boundary), so `replicate` copies every
-molecule whole. In `example_couette` the GPU's 8.6 ms per exchange sets
-the pace from about 230 md ranks on (E3's sixteenth job ended at 242,
-just past it). With 4x the md work per exchange that point moves to about
-900 md ranks, and the start at 62 has about 3,300 atoms per rank, the
-range where a doubling of md ranks nearly halves md's time (about 1,600
-atoms per rank and more in E3's records and in the reference LAMMPS-MUI
-study of the same water system). Predicted from E3's sixteenth job's fit,
-not measured: md about 93 ms per exchange at 62 ranks, a baseline of
-about 80 minutes, a step at most about 11x shorter than at 62. Each run is
-bounded at `E3_BOUND_MS` ms per exchange plus 10 minutes, so raise the
-bound and the time limit:
+The wide case (2026-10-29). In `example_couette` the balance, where md's
+time per exchange meets the GPU's 8.6 ms, lies near 230 atoms per md rank
+with MD exchanging every 5 steps, whatever the system's size; there md
+spends about 62% of its time in Pair (E3's sixteenth job at 242 ranks;
+80% at 1,600 atoms per rank in E1's 32-rank run). The owner asked for a
+case that uses many CPUs at high efficiency (2026-10-29), and dropped the
+enlarged case of 2026-10-28 (`replicate 2 2 1` at the same cadence, whose
+balance lies at the same 230 atoms per rank). `example_couette_wide/` is
+`example_couette` with three changes:
+
+- the MD box replicated 5 x 5 to the DPD box's whole width (`replicate 5 5
+  1` after `read_data`: 1,275,000 atoms in 503 x 503 x 51 A against the
+  DPD's 500 x 500 A); the data file's bonds carry consistent image flags,
+  none crossing a periodic boundary, so `replicate` copies every molecule
+  whole, and mean mode still exchanges one value at a fixed point;
+- MD exchanging every step (`nevery 1`), `in.dpd`'s time step
+  `0.1/${tratio}` for the same 0.1 fs shared period; both run lines stay at
+  10,000 exchanges, so `E3_EXCHANGES` scales them as before;
+- one rank layer in z (`processors * * 1`): every rank holds a full-height
+  column with the same wall and fluid layers, where a z split leaves the
+  slowest rank's Pair 18-48% above the mean (E1 and E3, rising as atoms per
+  rank fall).
+
+Predicted from the timers of E3's fifteenth and sixteenth jobs and E1, not
+measured (REALLOCATION.md, Status 2026-10-29): md about 110-125 ms per
+exchange at 62 ranks, so the static baseline at 100,000 exchanges (10 ps)
+takes about 3.1-3.5 hours; the balance near 1,450-1,600 atoms per rank,
+about 800-875 md ranks. The auto run's first growth goes in one
+acquisition to about 62 x C/G, the controller's zero-floor reach, about
+640-830 md ranks (the GPU's time read at 62 ranks is 9.5-10 ms), where md
+spends about 80% of its time in Pair beside faster satellite cores and the
+step is about 10-12x shorter than at 62 (step efficiency about 0.9). After
+that the controller either holds, or, when its predicted saving over the
+rest of the run repays a transition, moves toward the edge of its trust
+region, about 1,280-1,340 md ranks (about 1,000 atoms per rank, step
+efficiency about 0.6): it picks the fastest predicted count, not the
+balance. Either way the auto run takes about 20-25 minutes if its
+satellites start promptly (below).
+
+The scripts must reach the cluster and the builds must know `fix mui`
+(the rename of 2026-10-28 has no alias, so a build made before it stops
+at the inputs' fix line): commit and push `example_couette_wide/` and the
+`cluster/` changes from the desktop, then on the cluster pull and rebuild
+both targets, and submit the run behind the build. `E3_BOUND_MS=150` bounds
+each run at 4 h 20 min, and the time limit covers the auto run and the
+static run's bound:
 
 ```bash
-sbatch --time=03:45:00 --export=ALL,E3_INPUTS=example_couette_large,E3_BOUND_MS=120 cluster/job_e3.slurm   # job J
+git pull --ff-only
+sbatch cluster/job_build.slurm   # job B
+sbatch --dependency=afterok:<B> --time=05:15:00 --export=ALL,E3_INPUTS=example_couette_wide,E3_EXCHANGES=100000,E3_BOUND_MS=150 cluster/job_e3.slurm   # job J
 ```
 
-Run the pre-flight first: growth to about 900 md ranks needs about 840
-satellite CPUs in 13-15 running satellite jobs and, since each satellite
-asks for the job's time left, about 170,000 CPU-minutes, which the
-association and QOS limits it prints must allow.
+Run the pre-flight first, with the wide job's time limit:
+`SBATCH_TIMELIMIT=05:15:00 bash cluster/e3_preflight.sh` (sbatch's input
+variable replaces the script's `--time`; the satellite tests give their
+own). Its printed hints describe `example_couette` (growth to 442 md
+ranks, satellites asking `--time=160 --time-min=45`); compare its limits
+with the wide case's instead. The first growth is one acquisition of about
+770 satellite CPUs: the pool puts all whole idle nodes of an acquisition
+into one satellite job (on E3's recent pools three or four 192-core EPYC
+9654 nodes) and submits a spare-core job beside it, keeping the first to
+start. Each satellite asks for the job's time left, about 305-310 minutes,
+with a floor (`--time-min`) of the run's time left at the count held:
+about 3-3.5 hours at the first growth, where E3's earlier runs asked 11-44
+minutes. That is about 230,000 CPU-minutes, and up to about 420,000-480,000
+if a second acquisition follows. Test that shape by hand on whole idle
+nodes the pre-flight lists:
+
+```bash
+sbatch --test-only --partition=work1 --nodes=4 --nodelist=<four idle 192-core nodes> --ntasks=768 --cpus-per-task=1 \
+    --mem-per-cpu=1024 --time=310 --time-min=200 --no-requeue --output=/dev/null --wrap=true
+```
+
+A floor that long fits a backfill window less easily (with about 160
+minutes asked and no floor, E3's first two jobs saw 4 of 4 whole-node
+satellites pending), so read the first `grow:` lines in `auto/manager.log`
+within about 10 minutes of the auto run's start (or `squeue -u $USER` for
+`mscouple-<J>` jobs): a satellite that did not start within the 320 s wait
+keeps the run at 62 ranks longer, and the static run may then need a
+second job. Submitted into job J's directory with the same `E3_INPUTS`
+and `E3_EXCHANGES` (the guard compares `settings.json`: inputs, exchanges,
+the static count and the runs; `E3_BOUND_MS` and the time limit are not in
+it and must be given again), the job keeps a finished auto run and runs
+only the static one; 04:30:00 then suffices:
+
+```bash
+sbatch --time=05:15:00 --export=ALL,E3_INPUTS=example_couette_wide,E3_EXCHANGES=100000,E3_BOUND_MS=150,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
+```
+
+`in.md`'s `dump` writes about 50 MB per frame here, about 0.6 GB per run,
+and an auto run that did not finish keeps the restarts of its last two
+verified boundaries, about 221 MB per `md.restart`; the copy above leaves
+both out.
 
 The other half of the comparison is the queue (owner, 2026-10-18, option
 A: the wait is measured, the run time comes from E3's cycles). A static job
@@ -717,72 +787,3 @@ saved account on the copy:
 rsync -a <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/queue_<date> cluster/results/   # desktop
 python3 cluster/queue_report.py cluster/results/queue_<date> cluster/results/e3_<J>                # desktop
 ```
-
-## 9. The static strong-scaling sweep
-
-The paper's scaling law (owner, 2026-10-28): md's busy time per exchange as
-md's rank count doubles, with the GPU peer fixed, measured outside the
-controller. `sweep.sh` runs `example_couette` as written except its length,
-2,000 exchanges, once per md count as a static run (`--no-grow`, one
-segment, as E3's baseline), and `sweep_report.py` prints per count the step,
-md's and the GPU's busy times and waits, md's Pair and Comm, the grid,
-atoms and ghost atoms per rank, the hosts and their CPU type, then each
-count's speed-up over the smallest and over the count before, a/n + b
-through md's busy times, and the count where that line meets the GPU's
-busy time. The definitions are the paper's (`manuscript/audit_tables.py`),
-so the rows sit beside Fig. 2's.
-
-On one node (8, 16, 32 and 62 md ranks; about 15 minutes, 8 ranks the
-longest at about 6):
-
-```bash
-sbatch --constraint=chip_type_8358 cluster/job_sweep.slurm   # job S1
-```
-
-Past one node: one A100 for the GPU peer and CPU-only nodes would be a
-heterogeneous job, which mscouple's allocation does not read, so every node
-of a multi-node job carries a GPU, the GPU peer on the first and the others
-idle. A100 nodes are seldom free four at a time (owner, 2026-10-28), so the
-multi-node sweep runs on the 40-core V100 nodes instead, the whole series on
-one CPU type: 2, 4, 8, 16 and 32 md ranks on one node (2,000 exchanges, about
-an hour by estimate, half of it at 2 ranks), then 32, 64 and 128 on four
-nodes (5,000 exchanges, about 15 minutes; 32 again to join the two jobs).
-LAMMPS's grids are 2x1x1, 2x2x1, 2x2x2, 4x2x2, 4x4x2, 4x4x4 and 8x4x4. The GPU
-peer needs the Volta build once (no GPU needed to compile), and both sweep
-jobs one CPU type, from the V100 nodes' types (login node: sinfo only reads):
-
-```bash
-sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=VOLTA70 cluster/job_build.slurm   # lammps/build_kk_volta70
-sinfo -p work1 -N -h -o "%c %G %f" | grep -i v100 | sort | uniq -c           # cores, GPUs, features per node kind
-sbatch --constraint=chip_type_<type> cluster/job_sweep_v100.slurm             # job V1
-sbatch --nodes=4 --time=00:45:00 --constraint=chip_type_<type> \
-    --export=ALL,SWEEP_COUNTS="32 64 128",SWEEP_EXCHANGES=5000 cluster/job_sweep_v100.slurm   # job V4
-```
-
-Pick the `chip_type_` with the most 40-core V100 nodes, and check in the
-same line that those nodes have `interconnect_hdr` (InfiniBand): over
-Ethernet alone the 64 and 128 points would measure the network. If sbatch
-refuses the constraint next to the site's interconnect constraint, leave it
-out; `nodes.txt` records each node's type. The V100 series is other hardware
-than run 16's node (a slower GPU and older cores): md's busy time and its
-speed-ups are the scaling law, and the V100 GPU's busy time is not run 16's.
-In the four-node job mpirun places by slot over a hostfile that gives the
-first node one slot fewer, the manager's core, as the elastic runs'
-hostfiles do; the binding report in each run's `coupling.log` shows the
-placement. Copy the jobs back and read each kind of node on its own (the
-report notes it when the directories it is given mix hardware):
-
-```bash
-rsync -a <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/sweep_<S1> cluster/results/   # desktop, likewise V1 and V4
-python3 cluster/sweep_report.py cluster/results/sweep_<S1>                                  # A100 node, 8-62
-python3 cluster/sweep_report.py cluster/results/sweep_<V1> cluster/results/sweep_<V4>       # V100 nodes, 2-128
-```
-
-What to expect, from E3's records (not yet measured as a sweep): within one
-node md's time nearly halves per doubling (E1's 32 ranks against E3's 62:
-2.00x for 1.94x the ranks); from 62 to 126, where the grid splits z and the
-run leaves its node, md gains about 1.74x, and at 242 md's busy time (8.0
-ms) would fall below the A100's (8.6 ms), the step no longer following md.
-On the V100 nodes md is perhaps 1.2x slower per rank and the GPU peer's busy
-time perhaps 12 ms (both guesses), so md stays the slower peer through 128
-ranks and the step follows md's curve.

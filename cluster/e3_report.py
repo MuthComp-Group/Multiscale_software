@@ -287,7 +287,8 @@ def main(argv):
         return 2
     d = pathlib.Path(argv[1])
     settings = sr.load_json(d / "settings.json") or {}
-    print(f"E3: example_couette at {settings.get('exchanges', '?')} exchanges from one node")
+    inputs = pathlib.PurePath(settings.get("inputs") or "example_couette").name
+    print(f"E3: {inputs} at {settings.get('exchanges', '?')} exchanges from one node")
     for env in e0.env_files(d):
         job, host, cpu, gpu, cpus = e0.env_line(env)
         print(f"  job {job}: host {host}; {cpu}; {gpu}; cores {cpus}")

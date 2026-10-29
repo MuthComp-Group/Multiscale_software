@@ -37,8 +37,8 @@
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
 # run is bounded at E3_BOUND_MS (default 75) ms per exchange plus 10
 # minutes, the static run's time with room to spare for example_couette;
-# example_couette_large's static run takes about 95 ms per exchange and
-# needs about 120.
+# example_couette_wide's static run is predicted at 110-125 ms per exchange
+# and needs 150.
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
