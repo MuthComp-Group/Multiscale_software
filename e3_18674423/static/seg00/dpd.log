@@ -1,0 +1,176 @@
+LAMMPS (22 Jul 2025 - Update 2)
+KOKKOS mode with Kokkos version 4.6.2 is enabled
+  will use up to 1 GPU(s) per node
+WARNING: When using a single thread, the Kokkos Serial backend (i.e. Makefile.kokkos_mpi_only) gives better performance than the OpenMP backend (src/KOKKOS/kokkos.cpp:221)
+  using 1 OpenMP thread(s) per MPI task
+package kokkos
+package kokkos newton on neigh half
+variable  lratio    equal  9.64
+variable  vratio    equal  0.0018
+variable  tratio    equal  5000
+variable  fratio    equal  0.146
+variable  xlo       equal  0.0
+variable  xhi       equal  5*100/${lratio}
+variable  xhi       equal  5*100/9.64
+variable  ylo       equal  0.0
+variable  yhi       equal  5*100/${lratio}
+variable  yhi       equal  5*100/9.64
+variable  zlo       equal  30.0/${lratio}
+variable  zlo       equal  30.0/9.64
+variable  zhi       equal  170.0/${lratio}
+variable  zhi       equal  170.0/9.64
+variable prhi1       equal 42.0/${lratio}
+variable prhi1       equal 42.0/9.64
+variable prlo1       equal 36.0/${lratio}
+variable prlo1       equal 36.0/9.64
+variable frhi1       equal 34.0/${lratio}
+variable frhi1       equal 34.0/9.64
+variable frlo1       equal 32.0/${lratio}
+variable frlo1       equal 32.0/9.64
+variable adlo       equal 160.0/${lratio}
+variable adlo       equal 160.0/9.64
+variable adhi       equal 170.0/${lratio}
+variable adhi       equal 170.0/9.64
+variable slab31     equal 40.0/${lratio}
+variable slab31     equal 40.0/9.64
+variable slab32     equal 60.0/${lratio}
+variable slab32     equal 60.0/9.64
+variable slab41     equal 60.0/${lratio}
+variable slab41     equal 60.0/9.64
+variable slab42     equal 80.0/${lratio}
+variable slab42     equal 80.0/9.64
+variable slab51     equal 80.0/${lratio}
+variable slab51     equal 80.0/9.64
+variable slab52     equal 100.0/${lratio}
+variable slab52     equal 100.0/9.64
+variable slab61     equal 100.0/${lratio}
+variable slab61     equal 100.0/9.64
+variable slab62     equal 120.0/${lratio}
+variable slab62     equal 120.0/9.64
+variable slab71     equal 120.0/${lratio}
+variable slab71     equal 120.0/9.64
+variable slab72     equal 140.0/${lratio}
+variable slab72     equal 140.0/9.64
+variable slab81     equal 140.0/${lratio}
+variable slab81     equal 140.0/9.64
+variable slab82     equal 160.0/${lratio}
+variable slab82     equal 160.0/9.64
+variable inter      equal 10/${lratio}
+variable inter      equal 10/9.64
+variable velo       equal 1.0
+variable step       equal 0.1 / ${tratio}
+variable step       equal 0.1 / 5000
+variable cutr       equal 10.0/${lratio}
+variable cutr       equal 10.0/9.64
+variable wflag      equal 2
+variable nevery     equal 1
+variable delta     equal 0
+variable den equal 3
+variable npar equal round((${xhi}-${xlo})*(${yhi}-${ylo})*(${zhi}-${zlo})*${den})
+variable npar equal round((51.8672199170124-${xlo})*(${yhi}-${ylo})*(${zhi}-${zlo})*${den})
+variable npar equal round((51.8672199170124-0)*(${yhi}-${ylo})*(${zhi}-${zlo})*${den})
+variable npar equal round((51.8672199170124-0)*(51.8672199170124-${ylo})*(${zhi}-${zlo})*${den})
+variable npar equal round((51.8672199170124-0)*(51.8672199170124-0)*(${zhi}-${zlo})*${den})
+variable npar equal round((51.8672199170124-0)*(51.8672199170124-0)*(17.6348547717842-${zlo})*${den})
+variable npar equal round((51.8672199170124-0)*(51.8672199170124-0)*(17.6348547717842-3.11203319502075)*${den})
+variable npar equal round((51.8672199170124-0)*(51.8672199170124-0)*(17.6348547717842-3.11203319502075)*3)
+variable run_style_name     index verlet
+dimension 3
+units lj
+boundary p p f
+atom_style atomic
+region    dpd  block ${xlo} ${xhi} ${ylo} ${yhi} ${zlo} ${zhi} units box
+region    dpd  block 0 ${xhi} ${ylo} ${yhi} ${zlo} ${zhi} units box
+region    dpd  block 0 51.8672199170124 ${ylo} ${yhi} ${zlo} ${zhi} units box
+region    dpd  block 0 51.8672199170124 0 ${yhi} ${zlo} ${zhi} units box
+region    dpd  block 0 51.8672199170124 0 51.8672199170124 ${zlo} ${zhi} units box
+region    dpd  block 0 51.8672199170124 0 51.8672199170124 3.11203319502075 ${zhi} units box
+region    dpd  block 0 51.8672199170124 0 51.8672199170124 3.11203319502075 17.6348547717842 units box
+create_box  2 dpd
+Created orthogonal box = (0 0 3.1120332) to (51.86722 51.86722 17.634855)
+  1 by 1 by 1 MPI processor grid
+create_atoms   1 random ${npar} 32413 dpd
+create_atoms   1 random 117208 32413 dpd
+Created 117208 atoms
+  using lattice units in orthogonal box = (0 0 3.1120332) to (51.86722 51.86722 17.634855)
+  create_atoms CPU = 0.873 seconds
+neighbor 2.0 bin
+neigh_modify delay 0 every 1 check yes page 500000 one 50000
+comm_modify vel yes
+mass * 1.0
+region pregion block INF INF INF INF ${prlo1} ${prhi1}
+region pregion block INF INF INF INF 3.7344398340249 ${prhi1}
+region pregion block INF INF INF INF 3.7344398340249 4.35684647302905
+region fregion block INF INF INF INF ${frlo1} ${frhi1}
+region fregion block INF INF INF INF 3.3195020746888 ${frhi1}
+region fregion block INF INF INF INF 3.3195020746888 3.52697095435685
+region add block INF INF INF INF ${adlo} ${adhi}
+region add block INF INF INF INF 16.597510373444 ${adhi}
+region add block INF INF INF INF 16.597510373444 17.6348547717842
+region slab3 block INF INF INF INF ${slab31} ${slab32}
+region slab3 block INF INF INF INF 4.149377593361 ${slab32}
+region slab3 block INF INF INF INF 4.149377593361 6.22406639004149
+region slab4 block INF INF INF INF ${slab41} ${slab42}
+region slab4 block INF INF INF INF 6.22406639004149 ${slab42}
+region slab4 block INF INF INF INF 6.22406639004149 8.29875518672199
+region slab5 block INF INF INF INF ${slab51} ${slab52}
+region slab5 block INF INF INF INF 8.29875518672199 ${slab52}
+region slab5 block INF INF INF INF 8.29875518672199 10.3734439834025
+region slab6 block INF INF INF INF ${slab61} ${slab62}
+region slab6 block INF INF INF INF 10.3734439834025 ${slab62}
+region slab6 block INF INF INF INF 10.3734439834025 12.448132780083
+region slab7 block INF INF INF INF ${slab71} ${slab72}
+region slab7 block INF INF INF INF 12.448132780083 ${slab72}
+region slab7 block INF INF INF INF 12.448132780083 14.5228215767635
+region slab8 block INF INF INF INF ${slab81} ${slab82}
+region slab8 block INF INF INF INF 14.5228215767635 ${slab82}
+region slab8 block INF INF INF INF 14.5228215767635 16.597510373444
+group slab3 dynamic all region slab3 every 10
+dynamic group slab3 defined
+group slab4 dynamic all region slab4 every 10
+dynamic group slab4 defined
+group slab5 dynamic all region slab5 every 10
+dynamic group slab5 defined
+group slab6 dynamic all region slab6 every 10
+dynamic group slab6 defined
+group slab7 dynamic all region slab7 every 10
+dynamic group slab7 defined
+group slab8 dynamic all region slab8 every 10
+dynamic group slab8 defined
+group addf region add
+8358 atoms in group addf
+group haha subtract all addf
+108850 atoms in group haha
+set group addf type ${wflag}
+set group addf type 2
+Setting atom values ...
+  8358 settings made for type
+compute newT3 slab3 temp/partial 0 1 1
+compute newT4 slab4 temp/partial 0 1 1
+compute newT5 slab5 temp/partial 0 1 1
+compute newT6 slab6 temp/partial 0 1 1
+compute newT7 slab7 temp/partial 0 1 1
+compute newT8 slab8 temp/partial 0 1 1
+velocity haha create 0.42 45216
+pair_style dpd 0.42 1.0 64739
+pair_coeff * * 25.0 12 1.4
+fix 1 all nve
+velocity addf set ${velo} 0.0 0.0 units box
+velocity addf set 1 0.0 0.0 units box
+fix 5 haha wall/reflect zlo EDGE zhi ${adlo} units box
+fix 5 haha wall/reflect zlo EDGE zhi 16.597510373444 units box
+fix 7 addf wall/reflect zlo ${adlo} zhi EDGE units box
+fix 7 addf wall/reflect zlo 16.597510373444 zhi EDGE units box
+fix 8 addf setforce 0.0 0.0 0.0
+variable __drv_eval equal ${nevery}
+variable __drv_eval equal 1
+fix couple all mui mpi://dpd/interface pregion fregion ${nevery} scale  ${lratio} ${tratio} 16.0 exchange velocity velocity x mode mean radius ${cutr} monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json
+fix couple all mui mpi://dpd/interface pregion fregion 1 scale  ${lratio} ${tratio} 16.0 exchange velocity velocity x mode mean radius ${cutr} monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json
+fix couple all mui mpi://dpd/interface pregion fregion 1 scale  9.64 ${tratio} 16.0 exchange velocity velocity x mode mean radius ${cutr} monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json
+fix couple all mui mpi://dpd/interface pregion fregion 1 scale  9.64 5000 16.0 exchange velocity velocity x mode mean radius ${cutr} monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json
+fix couple all mui mpi://dpd/interface pregion fregion 1 scale  9.64 5000 16.0 exchange velocity velocity x mode mean radius 1.03734439834025 monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json
+ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+Last input line: fix couple all mui mpi://dpd/interface pregion fregion ${nevery} scale ${lratio} ${tratio} 16.0 exchange velocity velocity x mode mean radius ${cutr} monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json
+--> parsed line: fix couple all mui mpi://dpd/interface pregion fregion 1 scale 9.64 5000 16.0 exchange velocity velocity x mode mean radius 1.03734439834025 monitor /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd_monitor.jsonl window 20 manifest /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/dpd.manifest.json 
+                                ^^^
+Total wall time: 0:00:01

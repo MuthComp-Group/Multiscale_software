@@ -1,0 +1,67 @@
+E3: example_couette_wide at 100000 exchanges from one node
+  job 18674423: host node0293.palmetto.clemson.edu; Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz; NVIDIA A100 80GB PCIe; cores 0-63
+    git:     bfaa94eb10bbaaf0114bf189d48ff1053605c0e6
+    dirty:   0 tracked files modified
+    mpirun:  /software/slurm/spackages/linux-rocky8-x86_64/gcc-12.3.0/openmpi-5.0.1-b4kn5p4eiiw2ohyz6csn5ymemjrflds2/bin/mpirun
+    flags:   /project/zli7/muthcomp/wan/multisolver/Multiscale_software/lammps/build CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+    flags:   /project/zli7/muthcomp/wan/multisolver/Multiscale_software/lammps/build_kk_ampere80 CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+    ulimit -l: unlimited
+  inputs: -run 10000
+  inputs: +run 100000
+  inputs: -run 10000
+  inputs: +run 100000
+  pool before the auto run: active; fabric ['interconnect_25ge', 'interconnect_hdr']; memory per CPU 1024 MB; start allowed 320.0 s; whole idle nodes 53 ['node0463', 'node0464', 'node0465', 'node0466', 'node0467', 'node0468', 'node0469', 'node0470', 'node0471', 'node0472', 'node0473', 'node0474']; spare-core nodes 160 ['node0462 160', 'node0503 144', 'node0502 136', 'node0529 112', 'node0110 87', 'node0437 72', 'node0534 72', 'node0497 62']; reachable md ceiling 14453
+
+auto: state failed, rc 1; segment 1 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg01/coupling.log) and the one relaunch from the start of the run was already used; the run stops; a new start of the same command continues from there; wall 8 s
+  out: [manager 23:12:41] segment 0 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg00/coupling.log); relaunching once from the start of the run as segment 1 with md ranks 62
+  out: [manager 23:12:41] segment 1: md ranks 62, window 20
+  out: segment 1 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg01/coupling.log) and the one relaunch from the start of the run was already used; the run stops; a new start of the same command continues from there
+seg   md steady    cycle   md act  GPU act  GPU MUI  cost s  wall s  md nodes (ranks) | dpd
+  0   62      -     fewer than three steady windows       -       4  ? | ?  FAILED: mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg00/coupling.log
+      mpirun: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: [driver dpd 23:12:41] ERROR: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: MPI_ABORT was invoked on rank 0 in communicator MPI COMM 3 SPLIT FROM 0
+      mpirun:   Errorcode: 1
+      mpirun: NOTE: invoking MPI_ABORT causes Open MPI to kill all MPI processes.
+      mpirun: exactly when Open MPI kills them.
+  1   62      -     fewer than three steady windows       -       4  ? | ?  FAILED: mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg01/coupling.log
+      mpirun: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: [driver dpd 23:12:45] ERROR: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: MPI_ABORT was invoked on rank 0 in communicator MPI COMM 3 SPLIT FROM 0
+      mpirun:   Errorcode: 1
+      mpirun: NOTE: invoking MPI_ABORT causes Open MPI to kill all MPI processes.
+      mpirun: exactly when Open MPI kills them.
+  log: [manager 23:12:37] elastic: may grow into whole idle nodes, else spare cores of partly used nodes without a free GPU, of partition work1 (openmpi launch over ssh once nodes are added)
+  log: [manager 23:12:41] segment 0 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg00/coupling.log); relaunching once from the start of the run as segment 1 with md ranks 62
+
+static: state failed, rc 1; segment 1 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg01/coupling.log) and the one relaunch from the start of the run was already used; the run stops; a new start of the same command continues from there; wall 8 s
+  out: [manager 23:15:49] segment 0 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/coupling.log); relaunching once from the start of the run as segment 1 with md ranks 62
+  out: [manager 23:15:49] segment 1: md ranks 62, window 20
+  out: segment 1 failed (mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg01/coupling.log) and the one relaunch from the start of the run was already used; the run stops; a new start of the same command continues from there
+seg   md steady    cycle   md act  GPU act  GPU MUI  cost s  wall s  md nodes (ranks) | dpd
+  0   62      -     fewer than three steady windows       -       4  ? | ?  FAILED: mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg00/coupling.log
+      mpirun: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: [driver dpd 23:15:49] ERROR: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: MPI_ABORT was invoked on rank 0 in communicator MPI COMM 3 SPLIT FROM 0
+      mpirun:   Errorcode: 1
+      mpirun: NOTE: invoking MPI_ABORT causes Open MPI to kill all MPI processes.
+      mpirun: exactly when Open MPI kills them.
+  1   62      -     fewer than three steady windows       -       4  ? | ?  FAILED: mpirun exited with code 1; see /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/static/seg01/coupling.log
+      mpirun: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: [driver dpd 23:15:52] ERROR: ERROR: Unrecognized fix style 'mui' (src/modify.cpp:929)
+      mpirun: MPI_ABORT was invoked on rank 0 in communicator MPI COMM 3 SPLIT FROM 0
+      mpirun:   Errorcode: 1
+      mpirun: NOTE: invoking MPI_ABORT causes Open MPI to kill all MPI processes.
+      mpirun: exactly when Open MPI kills them.
+
+satellite jobs (sacct):
+  JobID|State|Submit|Start|End|Elapsed|NodeList|AllocCPUS|Reason
+
+comparison:
+  auto: md ranks 62 at the end, at most 62 on None node(s); it stayed on the job's node
+  auto: wall 8 s (state failed, rc 1: not finished); CPU-hours 0.1 (the job's 64 CPUs 0.1, 0 satellite job(s) 0.0), 0.00 node-hours of 64 CPUs
+  static: wall 8 s (state failed, rc 1: not finished); CPU-hours 0.1, 0.00 node-hours of 64 CPUs
+  auto against static: not compared (auto state failed, rc 1; static state failed, rc 1)
+  this job waited 2:03:35 in the queue for 64 CPUs and one GPU (submitted 2026-10-29T21:05:57, started 2026-10-29T23:09:32); the auto run's satellite waits are inside its wall
+
+Health: check auto (rc 1, state failed, 2 failed segment(s), events ['retry'], 0 dangerous builds, 2 error lines); static (rc 1, state failed, 2 failed segment(s), events ['retry'], 0 dangerous builds, 2 error lines). Dangerous builds come from LAMMPS's neighbor summary at the end of a segment's last run, which these did not print (a run stopped at a boundary prints none): auto seg00, seg01; static seg00, seg01 unchecked

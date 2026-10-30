@@ -1,0 +1,36 @@
+JobId=18674423 JobName=mscouple-e3
+   SLUID=sETHM655G8DM00
+   UserId=wan6(494972) GroupId=cuuser(10000) MCS_label=N/A
+   Priority=636993 Nice=0 Account=cuuser_zli7_multiscale_modeling_of_complex_fluids QOS=normal
+   JobState=RUNNING Reason=None Dependency=(null)
+   Requeue=0 Restarts=0 BatchFlag=1 Reboot=0 ExitCode=0:0
+   DerivedExitCode=0:0
+   RunTime=00:01:04 TimeLimit=05:15:00 TimeMin=N/A
+   SubmitTime=2026-10-29T21:05:57 EligibleTime=2026-10-29T21:05:57
+   AccrueTime=2026-10-29T21:05:57
+   StartTime=2026-10-29T23:09:32 EndTime=2026-10-30T04:24:32 Deadline=N/A
+   PreemptEligibleTime=2026-10-29T23:09:32 PreemptTime=None
+   SuspendTime=None SecsPreSuspend=0 LastSchedEval=2026-10-29T23:09:32 Scheduler=Backfill
+   Partition=work1 AllocNode:Sid=vm-slurm-p-login02:419254
+   ReqNodeList=(null) ExcNodeList=node[0497,2087-2120],nodeau[01-02]
+   NodeList=node0293
+   BatchHost=node0293
+   StepMgrEnabled=Yes
+   NumNodes=1 NumCPUs=64 NumTasks=64 CPUs/Task=1 ReqB:S:C:T=0:0:*:*
+   ReqTRES=cpu=64,mem=64G,node=1,billing=82,gres/gpu=1,gres/gpu:a100=1
+   AllocTRES=cpu=64,mem=64G,node=1,billing=82,gres/gpu=1,gres/gpu:a100=1
+   Socks/Node=* NtasksPerN:B:S:C=64:0:*:* CoreSpec=*
+   JOB_GRES=gpu:a100:1
+     Nodes=node0293 CPU_IDs=0-63 Mem=65536 GRES=gpu:a100:1(IDX:0)
+   MinCPUsNode=64 MinMemoryNode=64G MinTmpDiskNode=0
+   Features=[interconnect_10ge|interconnect_25ge|interconnect_fdr|interconnect_hdr|interconnect_ndr] DelayBoot=00:00:00
+   OverSubscribe=NO Exclusive=NO Contiguous=0 Licenses=(null) LicensesAlloc=(null) Network=(null)
+   Command=/project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/job_e3.slurm
+   SubmitLine=sbatch --time=05:15:00 --export=ALL,E3_INPUTS=example_couette_wide,E3_EXCHANGES=100000,E3_BOUND_MS=150 cluster/job_e3.slurm
+   WorkDir=/project/zli7/muthcomp/wan/multisolver/Multiscale_software
+   StdErr=
+   StdIn=/dev/null
+   StdOut=/project/zli7/muthcomp/wan/multisolver/Multiscale_software/e3-18674423.out
+   TresPerNode=gres/gpu:a100:1
+   TresPerTask=cpu=1
+

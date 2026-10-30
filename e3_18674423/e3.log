@@ -1,0 +1,4 @@
+[e3 23:10:37] E3: inputs /project/zli7/muthcomp/wan/multisolver/Multiscale_software/example_couette_wide at 100000 exchanges (inputs.diff); runs auto static; md rank ceiling 62, derived start 62 on this job; static at 62; each run bounded at 15600 s
+[e3 23:10:37] cpu /project/zli7/muthcomp/wan/multisolver/Multiscale_software/lammps/build/lmp; gpu /project/zli7/muthcomp/wan/multisolver/Multiscale_software/lammps/build_kk_ampere80/lmp
+[e3 23:12:45] auto rc 1
+[e3 23:15:53] static rc 1

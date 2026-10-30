@@ -1,0 +1,16 @@
+--- /project/zli7/muthcomp/wan/multisolver/Multiscale_software/example_couette_wide/in.md
++++ /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/inputs/in.md
+@@ -118,4 +118,4 @@
+ thermo_modify lost warn
+ dump mydump all atom 10000 md.lammpstrj
+ #restart 10000 md.*restart
+-run 10000
++run 100000
+--- /project/zli7/muthcomp/wan/multisolver/Multiscale_software/example_couette_wide/in.dpd
++++ /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/inputs/in.dpd
+@@ -139,4 +139,4 @@
+ thermo_modify lost ignore
+ # dump mydump all atom 1000 dpd.lammpstrj
+ #restart 1000 dpd.*.restart
+-run 10000
++run 100000

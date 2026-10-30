@@ -1,0 +1,48 @@
+{
+  "detect": {
+    "source": "slurm",
+    "total": 64,
+    "first_node": 64,
+    "nodes": 1
+  },
+  "variables": {
+    "SLURM_JOB_ID": "18674423",
+    "SLURM_JOB_NODELIST": "node0293",
+    "SLURM_JOB_PARTITION": "work1",
+    "SLURM_NNODES": "1",
+    "SLURM_NTASKS": "64",
+    "SLURM_TASKS_PER_NODE": "64",
+    "SLURM_JOB_CPUS_PER_NODE": "64",
+    "SLURM_CPUS_PER_TASK": "1",
+    "SLURM_CPUS_ON_NODE": "64",
+    "SLURM_JOB_END_TIME": "1793348672"
+  },
+  "node": {
+    "hostname": "node0293.palmetto.clemson.edu",
+    "logical_cpus": 64,
+    "smt_core_ceiling": 64,
+    "allowed_cores": 64
+  },
+  "fixed_ranks": 1,
+  "requested": null,
+  "ceiling": 62,
+  "start": 62,
+  "node_slots": 64,
+  "manager_core": {
+    "reserve": 1,
+    "cpus": [
+      63
+    ]
+  },
+  "job_end": {
+    "end": "2026-10-30T04:24:32",
+    "left_s": 18896,
+    "source": "squeue %L"
+  },
+  "held_ceiling": 62,
+  "reachable_ceiling": 62,
+  "pool": {
+    "active": false,
+    "reason": "growth off (--no-grow)"
+  }
+}
