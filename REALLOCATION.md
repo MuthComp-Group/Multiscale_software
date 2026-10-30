@@ -134,7 +134,10 @@ first candidate at or above it, and none once md is the faster
 (`Controller._balance_cap`). Replayed, the 17 E3 jobs decide as before,
 and in emulation the wide case ends at 828-1,020 md ranks at step
 efficiency 0.84-0.94 instead of about 1,300 at 0.55-0.64, in the same wall
-time; it is unrun (Status 2026-10-29).
+time; it is unrun (Status 2026-10-29). On 2026-10-30 the GPU build was
+made to link on nodes without the NVIDIA driver, and the owner dropped the
+record of slow node classes kept between runs: a blame lasts for its run
+(Status 2026-10-30).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -201,6 +204,42 @@ undefined). A wide-case E3 job submitted with `afterok` on it cannot start
 - Next (owner): commit and push; on the cluster `git pull --ff-only`,
   `sbatch cluster/job_build.slurm` (job B; only `lmp` should relink), then
   `scontrol update JobId=<E3> Dependency=afterok:<B>`.
+
+**Owner, later the same day: "we dont slow_node_classes. the algorithm
+should have the dynamic allocation of cpus. it could release slow node and
+request more nodes again." The record of slow node classes kept between
+runs (Status 2026-10-26) is removed; a blame lasts for its run.**
+
+- Removed: `SlurmPool.remember`, `forget`, `clean_first` and
+  `is_remembered`, the record file's helpers (`cluster_name`,
+  `site_record_path`, `read_site_record`, `write_site_record`), the plan's
+  last-resort ordering and the acquisition's `remembered_slow` field,
+  `Manager.clear_remembered` with its `slow_classes_cleared` event, and the
+  `remembered` field of the `comm_excess` and `replacement_check` events.
+  A run neither reads nor writes `~/.cache/mscouple/slow_node_classes.json`;
+  the cluster's copy (the 7713P class, recorded by job 16) can be deleted.
+  `cluster/e3_report.py` still prints those fields from the retained jobs
+  15 and 16.
+- Unchanged, within a run: a growth that misses its predicted cycle with
+  the rest of the cycle or the pair work risen blames hosts it added (by
+  their ranks' own Pair or Comm times, else the class the segment before
+  did not run), acquires their slots elsewhere while the run goes on, and
+  relaunches the same count without them, releasing their satellite. The
+  blamed class is passed over for the rest of the run; a refuted blame
+  returns it.
+- Consequence for `example_couette_wide`: its first growth no longer
+  passes over the 7713P class, and the slow-host check cannot fire on a
+  step of about 11x (Status 2026-10-29), so a slow node that acquisition
+  takes stays for the run. Open decision (2), a per-host test after every
+  growth that added satellites, would let any growth release a slow node
+  and ask for others.
+- Checked: `py_compile` of `elastic.py` and `manager.py`; no code calls
+  the removed functions, and no unit test used them (none edited, none
+  run: owner rule). `cluster/e3_replay.py` drives the controller from the
+  manager logs and imports neither the manager nor the pool, so its
+  replays are unchanged. The paper's 4.4 no longer says a confirmed class
+  is recorded for later runs; run 16 is unaffected, since the class it
+  recorded was the one the run itself had blamed and passed over.
 
 ## Status 2026-10-29
 
@@ -295,7 +334,8 @@ Predicted, not measured:
   time outside Pair and the pair work with the segment before, and at 62
   ranks the time outside Pair (about 4 ms per step) exceeds the whole
   non-Pair part after the step. A slow host taken in the first acquisition
-  stays for the run (the EPYC 7713P class is remembered and avoided).
+  stays for the run (the EPYC 7713P class is remembered and avoided; not
+  since 2026-10-30, Status 2026-10-30).
 
 Decided (owner, later 2026-10-29: "growth should stop at the balance";
 item (1) of the questions put to the owner). A growth goes no farther than
@@ -528,7 +568,8 @@ run.**
   whole EPYC 9654 node for 242. The record kept the 7713P class to the end
   of this run (no `forget`), so the cluster's
   `~/.cache/mscouple/slow_node_classes.json` should now hold it, and a next
-  job takes that class only when nothing else fills a request.
+  job takes that class only when nothing else fills a request (the record
+  was removed on 2026-10-30: Status 2026-10-30).
 - **Replay.** Exact replay with the run's code: 93 consults, 76 as run, 17
   the same with other numbers (at 242 the replay prices the 442 candidate's
   transition beyond the slots held at 31.2 s against the run's 24.9 s),
@@ -757,7 +798,8 @@ measured ran on a slower node.**
     varies across a decomposition by more than 7% on clean hosts is not
     measured yet (the first run with the new build shows it: the report's
     `comm excess:` line lists the per-host numbers).
-  - *Slow classes remembered between runs* (`elastic.SlurmPool.remember`,
+  - *Slow classes remembered between runs* (removed 2026-10-30, Status
+    2026-10-30; `elastic.SlurmPool.remember`,
     `forget`, `clean_first`, `plan`). Per cluster (`scontrol show config`
     ClusterName, else SLURM_CLUSTER_NAME) in
     `$XDG_CACHE_HOME/mscouple/slow_node_classes.json` (else

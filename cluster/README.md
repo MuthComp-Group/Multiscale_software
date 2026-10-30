@@ -585,7 +585,11 @@ without a defect: node0422 named by its Pair time and replaced after a
 22 s wait for the minute, the replacement check confirming the blame
 (14.24 against 17.87 ms), the growth to 242 ranks waiting 28 s for the
 minute, then held at the balance: 607 s against 1,293 s static, 2.13x
-(REALLOCATION.md, Status 2026-10-27). It is the paper's run.
+(REALLOCATION.md, Status 2026-10-27). It is the paper's run. Since
+2026-10-30 (owner) nothing is remembered between jobs: a blame lasts for
+its run, each run finds its slow nodes anew, and
+`~/.cache/mscouple/slow_node_classes.json` is neither read nor written any
+more (it can be deleted).
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

@@ -249,12 +249,8 @@ check). When its pick needs more slots than the job holds:
   time communicating; without them (an older build) it falls on the node
   class (core layout and `scontrol` features) the segment before did not
   run. A replacement that runs slower than the hosts it replaced is blamed
-  in turn and the growth undone. Classes blamed on such evidence are
-  remembered between runs of the same cluster in
-  `~/.cache/mscouple/slow_node_classes.json` (`$XDG_CACHE_HOME` if set):
-  later runs use their nodes only when no other node can fill a request,
-  and a class leaves the file once a run measures it clean. Delete the file
-  to forget them.
+  in turn and the growth undone. Blames last for the run only: nothing is
+  kept between runs, so every run finds its slow nodes anew.
 
 Segments that fit in the job's own allocation launch exactly as before. A
 pick of 70 ranks in a 64-slot job needs 8 more slots (one is the GPU

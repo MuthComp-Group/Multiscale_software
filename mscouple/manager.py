@@ -164,10 +164,8 @@ replacement is then compared with the blamed segment at the same count
 them once its segment ends): no faster, and the blame is refuted, its
 hosts and classes returning to the pool; slower than the count the growth left and than the blamed
 hosts with an excess of its own, and its own hosts are blamed while the
-controller undoes the growth without a ban (settle_replacement). Classes
-blamed on such specific evidence are remembered as slow between runs on
-the cluster and offered only as a last resort (elastic.SlurmPool.remember,
-plan). A segment whose
+controller undoes the growth without a ban (settle_replacement). Blames
+last for the run only; nothing is kept between runs. A segment whose
 peers reached their stop (or the script's end) before mpirun failed or
 hung at teardown keeps its result. While the
 count holds, a safety boundary every 30 to 60 minutes (the measured
@@ -2306,8 +2304,7 @@ class Manager:
             self.blamed = {s["job"]: list(s["hosts"]) for s in added
                            if any(h in self.blamed_hosts for h, _ in s["hosts"])}
             released = [h for hs in self.blamed.values() for h, _ in hs]
-            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blame["classes"]),
-                              remembered=blame["remembered"])
+            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blame["classes"]))
             self.say(f"window {windows}, cycle {cycle}: {result['reason']}; {blame['text']}; satellite "
                      f"{', '.join(self.blamed)} ({', '.join(released)}) is released at the boundary once its slots "
                      f"are acquired elsewhere")
@@ -2358,7 +2355,7 @@ class Manager:
         return True
 
     def lay_blame(self, segment, windows, cycle, added, before, excess, replacement=False):
-        """Blame hosts of the satellites `added` for an excess; returns dict(hosts, classes, remembered, text).
+        """Blame hosts of the satellites `added` for an excess; returns dict(hosts, classes, text).
 
         The suspects are the added satellites' hosts; `before` are the hosts
         measured before them (the base job's and the satellites kept). With
@@ -2373,12 +2370,8 @@ class Manager:
         (Pool.mark_class), since a replacement of the same kind shows the
         same excess (E3's eighth job: node0612 for node0611, two EPYC 7543
         nodes of one purchase). Blamed hosts are marked at once (Pool.mark).
-        A class blamed on specific evidence, its host's own timers or a
-        replacement slower than the hosts it replaced (replacement True), is
-        remembered for later runs on the cluster (Pool.remember); one blamed
-        only for being new to the segment is remembered once a replacement
-        confirms the blame (settle_replacement). Recorded as a comm_excess
-        event of segments.jsonl.
+        replacement True: the blame of a replacement slower than the hosts it
+        replaced. Recorded as a comm_excess event of segments.jsonl.
         """
         hosts = [h for s in added for h, _ in s["hosts"]]
         host_class = getattr(self.pool, "host_class", None)
@@ -2403,18 +2396,12 @@ class Manager:
                 blamed_classes.append(cls)
                 siblings += mark_class(cls)
         why = {"pair": "its ranks' Pair time per atom", "comm": "its ranks' Comm time"}.get(test)
-        evidence = why or ("a replacement slower than the hosts it replaced" if replacement else None)
-        remember = getattr(self.pool, "remember", None)
-        remembered = (remember(blamed_classes, blamed_hosts, evidence)
-                      if evidence and blamed_classes and callable(remember) else [])
         holding = [s for s in added if any(h in blamed_hosts for h, _ in s["hosts"])]
         extra = dict(attribution=test or "class")
         if numbers:
             extra["host_times"] = numbers
         if replacement:
             extra["replacement"] = True
-        if remembered:
-            extra["remembered"] = remembered
         self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
                     satellites=[s["job"] for s in holding], hosts=[h for s in holding for h, _ in s["hosts"]],
                     blamed_hosts=blamed_hosts, spared_hosts=spared, classes=blamed_classes, class_nodes=siblings,
@@ -2441,9 +2428,7 @@ class Manager:
         else:
             text = (f"blamed: {', '.join(blamed_hosts)}, the hosts this boundary added (their classes ran "
                     f"in the segment before), which are not offered again")
-        if remembered:
-            text += f"; {len(remembered)} class(es) remembered as slow for later runs on this cluster"
-        return dict(hosts=blamed_hosts, classes=blamed_classes, remembered=remembered, text=text)
+        return dict(hosts=blamed_hosts, classes=blamed_classes, text=text)
 
     def finish_replacement(self, segment):
         """At the boundary a replace decision placed: release the blamed satellites and tell the controller."""
@@ -2470,20 +2455,16 @@ class Manager:
         comparison was inconclusive at first (Controller._replacement_due_check).
         A blame the replacement refuted (no faster than the blamed hosts at
         the same count) returns the hosts and classes it marked to the pool
-        (Pool.unmark) and drops the classes from the cluster's record
-        (Pool.forget), so a false alarm costs one relaunch rather than a
-        node class; a confirmed one keeps them out and remembers its classes
-        for later runs (Pool.remember). A replacement slower than the count
-        the growth left and than the blamed hosts, with an excess of its own
-        (the controller's replacement_excess, which undoes the growth without
-        a ban), has its own added hosts blamed (lay_blame, replacement True),
-        and the first blame stands. Recorded as a replacement_check event of
-        segments.jsonl. Every verification of a growth that found no excess
-        also drops the classes of the hosts it added from the record
-        (clear_remembered).
+        (Pool.unmark), so a false alarm costs one relaunch rather than a
+        node class; a confirmed one keeps them out for the rest of the run.
+        A replacement slower than the count the growth left and than the
+        blamed hosts, with an excess of its own (the controller's
+        replacement_excess, which undoes the growth without a ban), has its
+        own added hosts blamed (lay_blame, replacement True), and the first
+        blame stands. Recorded as a replacement_check event of
+        segments.jsonl.
         """
         rec = result.get("record") or {}
-        self.clear_remembered(segment, rec)
         own = rec.get("replacement_excess") or {}
         if self.refutable and own.get("excess"):
             blame, self.refutable = self.refutable, None
@@ -2517,21 +2498,12 @@ class Manager:
         check = rec.get("replacement_check") or {}
         refuted = bool(rec.get("comm_excess_again"))
         hosts, classes = blame.get("hosts") or [], blame.get("classes") or []
-        remembered = []
         if refuted:
             unmark = getattr(self.pool, "unmark", None)
             if callable(unmark):
                 unmark(hosts, classes)
-            forget = getattr(self.pool, "forget", None)
-            if callable(forget):
-                forget(classes)
-        else:
-            remember = getattr(self.pool, "remember", None)
-            if callable(remember) and classes:
-                remembered = remember(classes, hosts, "a replacement faster than the blamed hosts")
         self.record(event="replacement_check", segment=segment, blamed_segment=blame.get("segment"),
                     refuted=refuted, hosts=hosts, classes=classes,
-                    **({"remembered": remembered} if remembered else {}),
                     **{k: check.get(k) for k in ("blamed_ms", "replacement_ms", "gain_ms", "se_gain_ms")})
         numbers = (f"{check['replacement_ms']:.2f} ms on the replacement against {check['blamed_ms']:.2f} ms on "
                    f"the blamed hosts" if check.get("blamed_ms") is not None and check.get("replacement_ms") is not None
@@ -2543,25 +2515,7 @@ class Manager:
                      + " return to the pool, and no further host is blamed this run")
         else:
             self.say(f"segment {segment}: the replacement is faster than the blamed hosts ({numbers}); the blame "
-                     f"stands" + (f", and {len(remembered)} class(es) are remembered as slow for later runs on this "
-                                  f"cluster" if remembered else ""))
-
-    def clear_remembered(self, segment, rec):
-        """A growth's verification that found no excess clears the classes of the hosts the boundary added
-        from the cluster's record of slow classes (Pool.forget): a remembered class is a last resort
-        (Pool.plan), and the run that had to take one measured it clean."""
-        excess = ((rec.get("verification") or {}).get("comm_excess") or {})
-        forget = getattr(self.pool, "forget", None)
-        host_class = getattr(self.pool, "host_class", None)
-        if excess.get("excess") is not False or not callable(forget) or not callable(host_class):
-            return
-        added = [h for s in getattr(self.pool, "satellites", []) if s["job"] in self.launched_on - self.previous_launched_on
-                 for h, _ in s["hosts"]]
-        cleared = forget([host_class(h) for h in added if host_class(h)])
-        if cleared:
-            self.record(event="slow_classes_cleared", segment=segment, classes=cleared, hosts=added)
-            self.say(f"segment {segment}: the growth onto {', '.join(added)} showed no excess; "
-                     f"{len(cleared)} node class(es) earlier runs found slow are dropped from the record")
+                     f"stands")
 
     def satellite_need_s(self, horizon):
         """Seconds of a satellite the run in progress can use at most, else None (no cycle time yet).

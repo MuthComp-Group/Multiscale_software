@@ -365,6 +365,8 @@ def main(argv):
         if name == "auto":
             print_decisions(run, rows)
             records = sr.jsonl(run / "segments.jsonl")
+            # slow_classes_cleared and "remembered" come only from runs before 2026-10-30, when slow node
+            # classes were kept between jobs
             for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced", "replacement_check",
                                                                "slow_classes_cleared")):
                 if r.get("event") == "slow_classes_cleared":
