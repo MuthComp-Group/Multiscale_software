@@ -1,9 +1,0 @@
-{
- "inputs": "/project/zli7/muthcomp/wan/multisolver/Multiscale_software/example_couette_wide",
- "exchanges": 100000,
- "static_ranks": 62,
- "runs": [
-  "auto",
-  "static"
- ]
-}

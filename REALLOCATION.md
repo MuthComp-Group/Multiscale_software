@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-29. Supersedes the
+Status: plan and implementation status, 2026-10-30. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -168,6 +168,40 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-10-30
+
+**Build job 18708275 (on nodeieng) failed at the GPU build's last step:
+`lmp` did not link ("libcuda.so.1, needed by liblammps.so.0, not found",
+with `cuStreamGetCtx`, `cuCtxPushCurrent_v2` and `cuCtxGetDevice`
+undefined). A wide-case E3 job submitted with `afterok` on it cannot start
+(`DependencyNeverSatisfied`).**
+
+- Kokkos 4.6.2 calls the CUDA driver API (`CudaInternal::initialize`), so
+  liblammps.so needs libcuda.so.1, which the NVIDIA driver installs and the
+  CUDA toolkit does not. CMake links liblammps.so against the toolkit's
+  stub (`lib64/stubs/libcuda.so`, soname libcuda.so.1), and the `lmp` link
+  then finds the library only on a node with a driver.
+- Palmetto 2's CPU nodes have none. In the E3 coupling logs Open MPI 5
+  could not load its CUDA component ("libcuda.so.1: cannot open shared
+  object file") on every rank of 21 satellite hosts (node0422-0532,
+  node0611, node0612, nodegbf2), and on none of the 18 A100 hosts of the
+  base jobs (node0275-0414). The build job has asked for no GPU since
+  2026-10-15; the builds before this one linked because they ran on GPU
+  nodes.
+- `remake_cluster.sh` now links the GPU build's `lmp` against the stub
+  under its soname on every node: a `libcuda.so.1` link to the stub in
+  `<build>/cuda_stub` and `CMAKE_EXE_LINKER_FLAGS_RELEASE=-Wl,-rpath-link,`
+  that directory. The flag serves the link only, so at run time the GPU
+  node's driver library loads. On the desktop, a link through
+  `nvcc_wrapper` against a library linked to a stub reproduced the
+  cluster's error without the flag and linked with it. Against the CUDA
+  stub, the flag took precedence over the installed driver at link time,
+  and the loader still took the driver's library. Not yet built on the
+  cluster.
+- Next (owner): commit and push; on the cluster `git pull --ff-only`,
+  `sbatch cluster/job_build.slurm` (job B; only `lmp` should relink), then
+  `scontrol update JobId=<E3> Dependency=afterok:<B>`.
+
 ## Status 2026-10-29
 
 **Owner: "the cpu allocation is not very close to scaling law and the
@@ -309,6 +343,12 @@ stops there"), uncommitted:
 - The Gate B simulator's monotone rows were judged against use-all; where
   use-all lies past the balance the rule now gives up that head room by
   design (a2: 0.62% predicted at 506); the simulator was not re-run.
+- The paper describes the stop since the same day (owner): the abstract,
+  the introduction, 4.3 (n_b), 4.4, Algorithm 1 and 6.4 (replayed under it,
+  run 16 makes the same moves and never weighs 442). Later that day the
+  owner asked for a precise, concise paper led by the software and the
+  visualized performance; it was condensed from 20 to 16 pages, reviewed,
+  and the table audit passes (manuscript/README.txt, History).
 
 Open, for the owner: (2) a per-host slow-host test after every growth that
 added satellites; (3) a floor for the satellites' time from the pick's

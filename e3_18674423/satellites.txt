@@ -1,1 +1,0 @@
-JobID|State|Submit|Start|End|Elapsed|NodeList|AllocCPUS|Reason

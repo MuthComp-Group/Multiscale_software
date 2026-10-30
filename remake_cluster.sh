@@ -80,8 +80,24 @@ if [[ "${SKIP_CPU:-0}" != "1" ]]; then
 fi
 
 # --- Kokkos / CUDA build (runs in.dpd; one directory per GPU arch) ----------
+# Kokkos calls the CUDA driver API, so liblammps.so needs libcuda.so.1, which
+# comes with the NVIDIA driver, not with the toolkit; nodes without a GPU may
+# lack it (Palmetto 2's CPU nodes do: build job 18708275). liblammps.so links
+# against the toolkit's stub, but linking lmp looks the library up by its
+# soname, libcuda.so.1, a name no file in the stub directory has, so that
+# link fails on such a node. lmp therefore links against the stub under that
+# name, on every node (-rpath-link serves the link only); at run time the GPU
+# node's driver library loads.
 if [[ "${SKIP_GPU:-0}" != "1" ]]; then
     echo "=== configuring CUDA build (${KOKKOS_ARCH}) -> ${kk_build} ==="
+    exe_link=""
+    cuda_stubs="$(cd "$(dirname "$(command -v nvcc)")/../lib64/stubs" 2>/dev/null && pwd || true)"
+    if [[ -n "${cuda_stubs}" && -f "${cuda_stubs}/libcuda.so" ]]; then
+        mkdir -p "${kk_build}/cuda_stub"
+        ln -sf "${cuda_stubs}/libcuda.so" "${kk_build}/cuda_stub/libcuda.so.1"
+        exe_link="-Wl,-rpath-link,${repo_root}/${kk_build}/cuda_stub"
+        echo "lmp links libcuda.so.1 against the stub ${cuda_stubs}/libcuda.so"
+    fi
     cmake -S lammps/cmake -B "${kk_build}" \
         -D PKG_KOKKOS=on \
         -D PKG_MOLECULE=on \
@@ -90,6 +106,7 @@ if [[ "${SKIP_GPU:-0}" != "1" ]]; then
         -D BUILD_SHARED_LIBS=on \
         -D CMAKE_BUILD_TYPE=Release \
         -D "CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG" \
+        -D "CMAKE_EXE_LINKER_FLAGS_RELEASE=${exe_link}" \
         -D Kokkos_ENABLE_CUDA=ON \
         -D "Kokkos_ARCH_${KOKKOS_ARCH}=ON" \
         -D Kokkos_ENABLE_OPENMP=ON \

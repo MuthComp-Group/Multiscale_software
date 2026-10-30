@@ -1,3 +1,0 @@
-[driver md 23:12:44] LAMMPS 20250722 lib=/project/zli7/muthcomp/wan/multisolver/Multiscale_software/lammps/build/liblammps.so.0 ranks=62 hosts=1 script=/project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/inputs/in.md resume=no cwd=/project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/auto/seg01
-[driver md 23:12:44] issued 'processors * * 1' for 62 ranks
-[driver md 23:12:44] resolved input file path: read_data /project/zli7/muthcomp/wan/multisolver/Multiscale_software/cluster/results/e3_18674423/inputs/cellnew.data
