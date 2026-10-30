@@ -18,7 +18,12 @@ the log gives). With the code the run ran, every decision matches; with
 later code, the first difference shows where that code would have left the
 run's path. The node counts a candidate beyond the slots held would run on
 are the manager's as far as the log shows them: the hosts held at their own
-sizes plus the nodes of the run's next grant (Run.nodes_held).
+sizes plus the nodes of the run's next grant (Run.nodes_held). With code
+from 2026-10-30 on, each consult also gets the manager's per-host finding
+(slow_cores: the hosts the CPU peer ran on that the segment before did not,
+against those both ran on, from the per-host timers of the windows the
+consult sees); the closed loop passes none (its modelled windows carry no
+host of a count the run never ran).
 
 closed (--closed): a closed loop on the code: the controller decides at the
 manager's consult schedule (from the second window of a segment, backing off
@@ -59,6 +64,7 @@ mscouple package only; nothing is written beside DIR.
 """
 
 import argparse
+import inspect
 import json
 import math
 import pathlib
@@ -73,6 +79,7 @@ GRID = re.compile(STAMP + r"grid candidates for \S+ up to (\d+) ranks: .* (\d+) 
 CONSULT = re.compile(STAMP + r"window (\d+), cycle (\d+): (.*)$")
 GRANT = re.compile(STAMP + r"grow: satellite (\d+) running on \S+ \(\+\d+ slots, [^:]+: ([^)]*)\)")
 RELEASED = re.compile(STAMP + r"segment \d+: satellite ([\d, ]+) \(.*\) released at this boundary")
+LEFT = re.compile(STAMP + r"segment \d+: (\S+(?:, \S+)*) left satellite (\d+) at this boundary")
 FIELDS = ("pick", "predicted_gain_s", "required_gain_s", "regret_s", "quantile", "deferred_s")
 FIRST_CONSULT, BACKOFF_MAX, LAUNCH_EXTRA_S, GAP_S = 2, 64, 0.6, 0.05
 
@@ -119,9 +126,10 @@ class Run:
         self.transitions = {r["segment"]: r for r in self.events if r.get("event") == "transition"}
         self.decisions = jsonl(auto / "decisions.jsonl")
         self.plan, self.cpu, ceiling, held, null = [], None, None, None, True
-        # the satellites granted in log order ({job, hosts: [(host, slots)]}) and the jobs a
-        # replacement released: the hosts each consult's manager held, and the next grant
-        self.grants, released = [], set()
+        # the satellites granted in log order ({job, hosts: [(host, slots)]}), the jobs a replacement
+        # released and the (job, host) pairs one shrank away (from 2026-10-30): the hosts each consult's
+        # manager held, and the next grant
+        self.grants, released, left = [], set(), set()
         for line in (auto / "manager.log").read_text().splitlines():
             m = SEGMENT.match(line)
             if m:
@@ -136,6 +144,10 @@ class Run:
             if m:
                 released |= {job.strip() for job in m.group(1).split(",")}
                 continue
+            m = LEFT.match(line)
+            if m:
+                left |= {(m.group(2), host) for host in m.group(1).split(", ")}
+                continue
             m = GRID.match(line)
             if m:
                 ceiling, held, self.node_slots = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -147,7 +159,7 @@ class Run:
                 text = m.group(3)
                 self.plan.append(dict(seg=seg, window=int(m.group(1)), cycle=int(m.group(2)), text=text,
                                       ceiling=ceiling, held=held, null=null, grants=len(self.grants),
-                                      released=frozenset(released)))
+                                      released=frozenset(released), left=frozenset(left)))
                 if text.startswith("null relaunch at the same rank count"):
                     null = False
         self.acc = next(k for k in self.segments[0]["ranks"] if k != self.cpu)
@@ -189,7 +201,7 @@ class Run:
             return None
         for k in (c["grants"], c["grants"] - 1):
             caps = [base] + [s for g in self.grants[:max(k, 0)] if g["job"] not in c["released"]
-                             for _, s in g["hosts"]]
+                             for h, s in g["hosts"] if (g["job"], h) not in c["left"]]
             if sum(caps) == held:
                 break
         else:
@@ -235,12 +247,19 @@ class Run:
 
 # -- exact ----------------------------------------------------------------------------------------
 
-def exact(run, C, policy):
+def exact(run, C, M, policy):
     records = run.record_of_consult()
     bound = run.bound_acquisition(C)
     # the node counts as the manager of the code passed them: per candidate (since 2026-10-20), or the
     # segment's nodes plus one, a boundary that adds one node's slots
     mapping = "{count: node count}" in (C.Controller.consult.__doc__ or "")
+    # slower cores among the hosts a segment added, as the manager of the code passed them (since
+    # 2026-10-30, Manager.slow_core_finding): the hosts the CPU peer ran on that the segment before did
+    # not, against those both ran on, from the per-host timers of the windows revealed
+    slow_cores = "slow_hosts" in inspect.signature(C.Controller.consult).parameters and hasattr(M, "slow_cores")
+
+    def hosts_of(seg):
+        return {str(h).split(".", 1)[0] for h in ((run.segments.get(seg) or {}).get("hosts") or {}).get(run.cpu, {})}
     compared, decided, numbers = 0, [], []
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp)
@@ -299,6 +318,12 @@ def exact(run, C, policy):
             cands = [n] if c["null"] else run.candidates(c["ceiling"], c["held"])
             nodes = int(run.segments.get(seg, {}).get("nodes") or 1)
             mapped = run.nodes_held(c, cands, nodes) if mapping else None
+            extra = {}
+            if slow_cores and seg > 0:
+                added, both = sorted(hosts_of(seg) - hosts_of(seg - 1)), sorted(hosts_of(seg) & hosts_of(seg - 1))
+                if added:
+                    rows = [a for a, _ in cache[seg][:written[seg]]]
+                    extra["slow_hosts"] = M.slow_cores(M.host_solver(rows), added, both)
             result = ctl.consult(
                 segment_dir=out / f"seg{seg:02d}", current_ranks=n, applied_ranks=n,
                 remaining_cycles=int(rec["remaining_cycles"]) if rec else max(run.exchanges - c["cycle"], 0),
@@ -307,7 +332,7 @@ def exact(run, C, policy):
                 transition_cost_source="measured" if move else "prior", segment_index=seg,
                 geometry=dict(run.geometry), node_slots=run.node_slots,
                 new_nodes=mapped if mapped is not None else nodes + 1,
-                launch_path="hostfile-ssh", acquisition_s=acquisition)
+                launch_path="hostfile-ssh", acquisition_s=acquisition, **extra)
             if result["action"] == "replace" and "the measurement stands" in c["text"]:
                 # the run's manager could not replace the blamed hosts (replacement_ready)
                 ctl.replacement_refused(out / f"seg{seg:02d}")
@@ -663,7 +688,7 @@ def main(argv):
     policy = C.Policy(**switches) if switches else None
     print(f"{args.dir.name}: mscouple from {pathlib.Path(C.__file__).resolve().parent}"
           + (", lazy gate off" if args.lazy_off else "") + (", timer split off" if args.timers_off else ""))
-    return closed(run, C, M, policy, args.no_bursts) if args.closed else exact(run, C, policy)
+    return closed(run, C, M, policy, args.no_bursts) if args.closed else exact(run, C, M, policy)
 
 
 if __name__ == "__main__":

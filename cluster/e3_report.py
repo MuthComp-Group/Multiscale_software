@@ -368,7 +368,11 @@ def main(argv):
             # slow_classes_cleared and "remembered" come only from runs before 2026-10-30, when slow node
             # classes were kept between jobs
             for r in (r for r in records if r.get("event") in ("grow", "comm_excess", "replaced", "replacement_check",
-                                                               "slow_classes_cleared")):
+                                                               "slow_classes_cleared", "replacement_abandoned")):
+                if r.get("event") == "replacement_abandoned":
+                    print(f"  replacement given up: seg{r.get('segment', 0):02d}: satellite {r.get('satellite')} could "
+                          f"not give up {', '.join(r.get('hosts') or [])} alone ({r.get('error')}); they stay")
+                    continue
                 if r.get("event") == "slow_classes_cleared":
                     print(f"  slow classes cleared: seg{r.get('segment', 0):02d}: {len(r.get('classes') or [])} "
                           f"class(es) earlier runs found slow ran clean on {', '.join(r.get('hosts') or [])}")
@@ -385,7 +389,12 @@ def main(argv):
                           + (f"; {len(r['remembered'])} class(es) remembered" if r.get("remembered") else ""))
                     continue
                 if r.get("event") == "comm_excess":
-                    print(f"  comm excess: seg{r.get('segment', 0):02d} window {r.get('window')}, cycle {r.get('cycle')}: "
+                    # the event of every blame; signal "slow cores" (from 2026-10-30): the hosts' own Pair
+                    # time per atom named them at any growth, saving_ms the cycle their replacement saves
+                    label = "slow cores" if r.get("signal") == "slow cores" else "comm excess"
+                    print(f"  {label}: seg{r.get('segment', 0):02d} window {r.get('window')}, cycle {r.get('cycle')}: "
+                          + (f"replacing them saves {sr.fmt(r.get('saving_ms'))} +- {sr.fmt(r.get('se_saving_ms'))} "
+                             f"ms of the cycle; " if r.get("saving_ms") is not None else "") +
                           f"{sr.fmt(r.get('t_measured_ms'))} ms measured against {sr.fmt(r.get('t_predicted_ms'))} ms "
                           f"predicted; the rest of the cycle {sr.fmt(r.get('rest_before_ms'))} -> "
                           f"{sr.fmt(r.get('rest_after_ms'))} ms (comm {sr.fmt(r.get('comm_before_ms'))} -> "
@@ -407,8 +416,11 @@ def main(argv):
                           + (f"; {len(r['remembered'])} class(es) remembered for later runs" if r.get("remembered") else ""))
                     continue
                 if r.get("event") == "replaced":
-                    print(f"  replaced: seg{r.get('segment', 0):02d} boundary released satellite "
-                          f"{', '.join(r.get('satellites') or [])} ({', '.join(r.get('hosts') or [])}); "
+                    gave = (f"{', '.join(r.get('hosts') or [])} left satellite {', '.join(r['kept_satellites'])}, "
+                            f"which kept its other hosts" if r.get("kept_satellites") else
+                            f"released satellite {', '.join(r.get('satellites') or [])} "
+                            f"({', '.join(r.get('hosts') or [])})")
+                    print(f"  replaced: seg{r.get('segment', 0):02d} boundary: {gave}; "
                           f"{r.get('ranks')} md ranks relaunched on the replacement slots")
                     continue
                 took = r.get("acquisition_s", r.get("blocked_s"))

@@ -248,9 +248,19 @@ check). When its pick needs more slots than the job holds:
   whose ranks compute the pair interactions slower per atom or spend more
   time communicating; without them (an older build) it falls on the node
   class (core layout and `scontrol` features) the segment before did not
-  run. A replacement that runs slower than the hosts it replaced is blamed
-  in turn and the growth undone. Blames last for the run only: nothing is
-  kept between runs, so every run finds its slow nodes anew.
+  run. After every growth the hosts it added are also checked on their own:
+  a host whose ranks take at least 7% longer per atom for the pair
+  interactions than those of every host held before is replaced whenever
+  that pays, also after a growth of many times the ranks, whose cycle
+  cannot show one slow node. The slow host alone leaves its satellite job
+  (`scontrol update` shrinks the job to its other nodes) and only its slots
+  are acquired anew, unless it is the job's first node, which runs the
+  job's script: then the whole satellite goes, as before. Where the site
+  refuses that shrink, the replacement is given up and satellites leave
+  whole from then on. A replacement that
+  runs slower than the hosts it replaced is blamed in turn and the growth
+  undone. Blames last for the run only: nothing is kept between runs, so
+  every run finds its slow nodes anew.
 
 Segments that fit in the job's own allocation launch exactly as before. A
 pick of 70 ranks in a 64-slot job needs 8 more slots (one is the GPU

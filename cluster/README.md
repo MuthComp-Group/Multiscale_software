@@ -589,7 +589,17 @@ minute, then held at the balance: 607 s against 1,293 s static, 2.13x
 2026-10-30 (owner) nothing is remembered between jobs: a blame lasts for
 its run, each run finds its slow nodes anew, and
 `~/.cache/mscouple/slow_node_classes.json` is neither read nor written any
-more (it can be deleted).
+more (it can be deleted). From the same day every growth checks the hosts
+it added by their ranks' Pair time per atom (7% above every host held
+before names one), so a slow node is replaced also after a step of many
+times the ranks (example_couette_wide's first growth), and a slow node
+leaves its satellite alone (`scontrol update` to the satellite's other
+nodes) instead of taking the whole satellite with it, unless it is the
+satellite's first node, which runs the satellite's script (Slurm puts it on
+the lowest-numbered node: node0422 beside EPYC 9654 nodes such as node0449
+still takes its satellite with it). The report shows such
+a blame as `slow cores:`, a shrink as `... left satellite ...` in its
+`replaced:` line, and a shrink the site refused as `replacement given up:`.
 
 `cluster/results/e3_<J>/report.txt` gives the run lengths as scaled, the pool
 before the auto run, each run's segments (md ranks, nodes, cycle, each

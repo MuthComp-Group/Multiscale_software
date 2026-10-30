@@ -42,7 +42,9 @@
 # segment and a growth waits out the scheduler's minute; the sixteenth, the
 # first run of these, took the same path with the blame confirmed, at 2.13x
 # (Status 2026-10-27, job 16). Since 2026-10-30 nothing is remembered
-# between jobs: each run finds its slow nodes anew. The satellites are extra
+# between jobs: each run finds its slow nodes anew, every growth checks the
+# hosts it added by their Pair time per atom, and a slow node leaves its
+# satellite alone unless it runs the satellite's script. The satellites are extra
 # jobs the run submits and cancels itself. Needs the
 # builds of job_build.slurm (Open MPI 5.0.1) and ssh into the nodes of one's
 # own jobs (pam_slurm_adopt). cluster/e3_preflight.sh on the login node

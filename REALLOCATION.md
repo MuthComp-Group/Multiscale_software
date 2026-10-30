@@ -136,8 +136,9 @@ and in emulation the wide case ends at 828-1,020 md ranks at step
 efficiency 0.84-0.94 instead of about 1,300 at 0.55-0.64, in the same wall
 time; it is unrun (Status 2026-10-29). On 2026-10-30 the GPU build was
 made to link on nodes without the NVIDIA driver, and the owner dropped the
-record of slow node classes kept between runs: a blame lasts for its run
-(Status 2026-10-30).
+record of slow node classes kept between runs: a blame lasts for its run;
+instead every growth checks the hosts it added by their Pair time per atom,
+and a slow node leaves its satellite alone (Status 2026-10-30).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -232,7 +233,7 @@ runs (Status 2026-10-26) is removed; a blame lasts for its run.**
   step of about 11x (Status 2026-10-29), so a slow node that acquisition
   takes stays for the run. Open decision (2), a per-host test after every
   growth that added satellites, would let any growth release a slow node
-  and ask for others.
+  and ask for others (done the same day, below).
 - Checked: `py_compile` of `elastic.py` and `manager.py`; no code calls
   the removed functions, and no unit test used them (none edited, none
   run: owner rule). `cluster/e3_replay.py` drives the controller from the
@@ -240,6 +241,60 @@ runs (Status 2026-10-26) is removed; a blame lasts for its run.**
   replays are unchanged. The paper's 4.4 no longer says a confirmed class
   is recorded for later runs; run 16 is unaffected, since the class it
   recorded was the one the run itself had blamed and passed over.
+
+**Owner, then: "yes go ahead" to open decision (2). Every growth now
+checks the hosts it added by their ranks' Pair time per atom, and a slow
+node leaves its satellite alone.**
+
+- Rule (`manager.slow_cores`, `Manager.slow_core_finding`,
+  `Controller._slow_core_excess`): every consult, the manager passes the
+  controller (`slow_hosts`) the hosts the segment's launch added whose
+  ranks take at least `PAIR_WORK_RISE` (7%) longer per atom for the pair
+  interactions than those of every host held before (the Pair test of
+  `slow_hosts` alone; a host that ran no rank is left out), with the cycle
+  their replacement saves: the named hosts' longest mean Pair time per
+  cycle less the longest of the other hosts', its error from the
+  window-to-window scatter (`pair_ms_se`, new in `HostSolverSum`). At the
+  verification of the growth that added them, when the cycle shows no comm
+  excess, the controller weighs that saving with the gate a comm excess
+  uses (lower bound positive, expected gain over the exchanges left above
+  the transition plus the saving the acquisition defers) and decides
+  `replace` ("slow cores: ..."); the manager's blame then names the same
+  hosts. The Comm test stays with a comm excess: after a growth that met
+  its prediction, the faster hosts' ranks wait for the slower ones in their
+  own Comm time and would be named.
+- Node-level release (`SlurmPool.can_release`, `release_hosts`,
+  `batch_host`; `Manager.finish_replacement`, `abandon_replacement`): one
+  blamed satellite that holds other hosts gives up the blamed ones alone,
+  `scontrol update JobId=<job> NodeList=<hosts kept>` at the boundary, so
+  only their slots are acquired anew; its batch host must stay (written
+  into the start file from `SLURMD_NODENAME`, else its first node). Slurm
+  runs the batch script on the allocation's first node, the lowest-numbered,
+  so a slow node that is its satellite's first node still takes the whole
+  satellite with it, as before (node0422 beside EPYC 9654 nodes such as
+  node0449 would). A
+  refused shrink gives the replacement up: its new slots go back, the
+  blamed hosts stay, the measurement stands (event `replacement_abandoned`),
+  and satellites go whole from then on. Slurm lets a job's owner shrink a
+  running job; whether Palmetto 2 allows it is not known. The resize
+  scripts scontrol writes into the working directory are removed.
+- Evidence for the 7% bar, from the per-host timers of every segment of
+  jobs 15 and 16: clean hosts within 3% of the base node's Pair time per
+  atom (23.3-24.7 ms per 1,000 atoms), the EPYC 9654 nodes 6-8% below it,
+  the EPYC 7713P node 34% above.
+- Checked: `py_compile`; exact replays of all 17 E3 jobs
+  (`cluster/e3_replay.py`, which now passes the same finding, from the
+  windows' per-host timers) identical to the code before (3d67a594). With
+  `_comm_excess` switched off in a scratch replay of jobs 15 and 16, the
+  new rule names node0422 at the same consult and decides the replacement
+  (predicted saving 3.31 and 3.23 ms; the replacements saved about 3.6 and
+  3.0 ms), every later decision as the run. Scratch calls covered the
+  shrink (the scontrol command, the hosts kept, the slots, the resize
+  scripts removed), a refused shrink, the given-up replacement and a whole
+  release. No unit test edited or run (owner rule); the start-file test
+  still holds, since the new field is written only when Slurm sets
+  `SLURMD_NODENAME`. Not run on the cluster: the first wide E3 job is the
+  first test of both, and of a shrink on Palmetto 2.
 
 ## Status 2026-10-29
 
@@ -334,8 +389,9 @@ Predicted, not measured:
   time outside Pair and the pair work with the segment before, and at 62
   ranks the time outside Pair (about 4 ms per step) exceeds the whole
   non-Pair part after the step. A slow host taken in the first acquisition
-  stays for the run (the EPYC 7713P class is remembered and avoided; not
-  since 2026-10-30, Status 2026-10-30).
+  stays for the run (the EPYC 7713P class is remembered and avoided; since
+  2026-10-30 nothing is remembered, and the per-host check after every
+  growth names such a host by its Pair time per atom: Status 2026-10-30).
 
 Decided (owner, later 2026-10-29: "growth should stop at the balance";
 item (1) of the questions put to the owner). A growth goes no farther than
@@ -391,8 +447,9 @@ stops there"), uncommitted:
   and the table audit passes (manuscript/README.txt, History).
 
 Open, for the owner: (2) a per-host slow-host test after every growth that
-added satellites; (3) a floor for the satellites' time from the pick's
-predicted time rather than the time left at the count held.
+added satellites (done 2026-10-30, Status 2026-10-30); (3) a floor for the
+satellites' time from the pick's predicted time rather than the time left
+at the count held.
 
 E3 settings (cluster/README.md, section 8): commit and push
 `example_couette_wide/` and the cluster/ changes; on the cluster pull and

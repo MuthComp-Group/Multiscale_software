@@ -427,7 +427,12 @@ change left (``revert_home``), measured faster; a replacement lying
 between those two counts bans its own count alone, since its region
 would cover the count it returns to. A revert record carries
 ``reverted_from``, is never verified itself and never returns a banned
-count. A relaunch on replacement hosts (a comm excess) that measures
+count. A growth that stands is relaunched at its count on other hosts
+(action ``replace``) when the hosts it added slow it, and that repays the
+transition: a comm excess (the cycle missed its prediction, with the rest
+of the cycle or the pair work risen), or, after any growth, slower cores
+the manager's per-host Pair test names (consult's slow_hosts,
+_slow_core_excess). A relaunch on replacement hosts that measures
 slower than the count the growth left and than the blamed hosts at the
 same count, with an excess of its own (_replacement_excess), is reverted
 without a ban and its measurement set aside (``replacement_excess``,
@@ -1988,7 +1993,8 @@ class Controller:
         # when the failed segment died before the controller read it
         self._unpaired = False
         # a comm excess (verification of a growth: the cycle missed its prediction and the rest
-        # of the cycle outside the pair compute rose, _comm_excess) awaiting the manager's replacement
+        # of the cycle outside the pair compute rose, _comm_excess), or slower cores the manager's
+        # per-host test found among the hosts it added (_slow_core_excess), awaiting the manager's replacement
         # of the hosts the boundary added: the change verified, the segment, the prediction; the
         # segments whose measurement that replacement set aside (replace_hosts); and whether a
         # replacement ran no faster than the blamed hosts, which refutes the blame for the run
@@ -2941,7 +2947,8 @@ class Controller:
     def consult(self, segment_dir, current_ranks, applied_ranks, remaining_cycles, held_ceiling,
                 reachable_ceiling, candidates=None, transition_cost_s=None,
                 transition_cost_source="prior", segment_index=0, planned_ranks=None, geometry=None,
-                node_slots=None, new_nodes=None, launch_path=None, acquisition_s=None, probe=True):
+                node_slots=None, new_nodes=None, launch_path=None, acquisition_s=None, slow_hosts=None,
+                probe=True):
         """Decide the rank count for the next segment from the telemetry so far.
 
         current_ranks: the malleable peer's count in the segment consulted;
@@ -2964,7 +2971,12 @@ class Controller:
         of a boundary that adds one node's slots (a further node per
         node_slots beyond), or a {count: node count} mapping of the counts a
         boundary may reach, which also places a count inside the slots held
-        on the held nodes at their own sizes; probe: name a probe of the
+        on the held nodes at their own sizes; slow_hosts: optional, the
+        manager's per-host Pair test of the hosts the segment's launch added
+        (Manager.slow_core_finding: hosts, saving_ms, se_saving_ms,
+        host_times), which the verification of the growth that added them
+        weighs for a replacement when the cycle shows no comm excess
+        (_slow_core_excess); probe: name a probe of the
         release direction in a converged hold (O1) for a manager's safety
         boundary to act on; the Couette harness's command line, which has no
         safety boundaries, passes False.
@@ -3207,15 +3219,20 @@ class Controller:
                     self._replacement_verdict(check, record)
                 else:
                     record["replacement_clean"] = True
-            elif outcome is None and (verification or {}).get("comm_excess", {}).get("excess") \
-                    and not self._blame_refuted:
+            elif outcome is None and verification is not None and not self._blame_refuted and (
+                    (verification.get("comm_excess") or {}).get("excess")
+                    or ((slow_hosts or {}).get("hosts") and verified["to"] > verified["from"])):
+                # a comm excess, else slower cores among the hosts the growth added that the cycle
+                # cannot show (a step of many times the ranks): their replacement is weighed below
+                excess = (verification["comm_excess"] if (verification.get("comm_excess") or {}).get("excess")
+                          else self._slow_core_excess(verification, slow_hosts))
                 self._replace = {"segment_dir": str(segment_dir), "from": verified["from"], "to": verified["to"],
                                  "wanted": verified.get("wanted"), "previous_dir": verified.get("previous_dir"),
                                  "predicted_saving": verified.get("predicted_saving"),
                                  "before": verified.get("before"),
                                  "t_predicted_ms": verified.get("t_predicted_ms"),
                                  "se_predicted_ms": verified.get("se_predicted_ms"),
-                                 "excess": verification["comm_excess"]}
+                                 "excess": excess}
             if outcome == "wait":
                 return finish(n, f"verifying {verification['from']} -> {verification['to']}: "
                                  f"{verification['change']:+.1%} (bound {verification['bound']:.1%}) over "
@@ -3576,43 +3593,59 @@ class Controller:
             # repays the transition and the saving the acquisition defers (the gain gate; no lazy
             # wait: the windows the verification matched were run at the slow cycle already). The
             # manager blames and replaces the hosts (replacement_ready) or refuses
-            # (replacement_refused), after which the measurement stands.
+            # (replacement_refused), after which the measurement stands. Slower cores among the hosts
+            # the growth added (_slow_core_excess) take the same gate with the cycle their ranks hold
+            # every step back by in place of the miss.
             # The relaunch is judged like a growth (owner, 2026-10-25): its outcome is measured
             # against the blamed segment and a refuted blame is undone (_replacement_check), so the
             # miss is resolved at Z and its expected value over the exchanges left must repay the
             # transition and the saving the acquisition defers.
             rep = self._replace
             ex = rep["excess"]
-            saving = float(ex["miss_ms"])
-            lcb = saving - Z * float(ex["se_miss_ms"])
-            expected = expected_positive(saving, float(ex["se_miss_ms"]))
+            # a comm excess saves its miss (the cycle returns to its prediction); slower cores save what
+            # their ranks hold every step back by (_slow_core_excess)
+            slow = ex.get("signal") == "slow cores"
+            saving = float(ex["saving_ms"] if slow else ex["miss_ms"])
+            se_saving = float(ex["se_saving_ms"] if slow else ex["se_miss_ms"])
+            t_after = float(ex["t_replaced_ms"] if slow else ex["t_predicted_ms"])
+            lcb = saving - Z * se_saving
+            expected = expected_positive(saving, se_saving)
             c = cost_for(n)[0]
             acq, acq_source = acquisition_cost(records, acquisition_s)
             deferred = acq * expected / op["cycle"] if acq and op["cycle"] > 0.0 else 0.0
             gain_s = remaining * expected / 1000.0
-            detail = dict(comm_excess=ex, pick=n, t_pick_ms=float(ex["t_predicted_ms"]), saving_ms=saving,
-                          se_saving_ms=float(ex["se_miss_ms"]), lcb_saving_ms=lcb,
+            detail = dict(comm_excess=ex, pick=n, t_pick_ms=t_after, saving_ms=saving,
+                          se_saving_ms=se_saving, lcb_saving_ms=lcb,
                           relative_saving=saving / op["cycle"] if op["cycle"] else 0.0,
                           predicted_gain_s=gain_s, required_gain_s=c + deferred, transition_cost_s=c,
                           acquisition_s=acq, acquisition_source=acq_source)
             if acq:
                 detail["deferred_s"] = deferred
             if lcb > 0.0 and gain_s > c + deferred:
-                state["predicted_ms"] = float(ex["t_predicted_ms"])
-                if ex.get("signal") == "pair work":
-                    where = (f"the pair work (ranks x Pair time) rose {ex['pair_work_rise']:.1%} "
-                             f"({ex['pair_before_ms']:.2f} ms at {rep['from']} -> {ex['pair_after_ms']:.2f} ms at {n})")
+                state["predicted_ms"] = t_after
+                if slow:
+                    head = (f"slow cores: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms, and the "
+                            f"ranks on {', '.join(ex['hosts'])} take {ex['pair_rise']:.0%} longer per atom for the "
+                            f"pair interactions than those of every host held before ({ex['per_katom']:.1f} "
+                            f"against {ex['reference_per_katom']:.1f} ms per 1,000 atoms), which every cycle "
+                            f"waits {saving:.2f} ms for")
                 else:
-                    where = (f"the rest of the cycle outside the pair compute rose {ex['rise_ms']:.2f} ms "
-                             f"({ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms, "
-                             f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle)")
+                    if ex.get("signal") == "pair work":
+                        where = (f"the pair work (ranks x Pair time) rose {ex['pair_work_rise']:.1%} "
+                                 f"({ex['pair_before_ms']:.2f} ms at {rep['from']} -> {ex['pair_after_ms']:.2f} ms "
+                                 f"at {n})")
+                    else:
+                        where = (f"the rest of the cycle outside the pair compute rose {ex['rise_ms']:.2f} ms "
+                                 f"({ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms, "
+                                 f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle)")
+                    head = (f"comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms against "
+                            f"{ex['t_predicted_ms']:.2f} ms predicted, and {where}")
                 cost_text = f"{c:.2f} s" + (f" plus the {deferred:.2f} s of saving its {acq:.0f} s acquisition "
                                             f"defers" if acq else "")
-                return finish(n, f"{prefix}comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms "
-                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and {where}; a relaunch "
-                                 f"at {n} on other hosts, predicted saving {detail['relative_saving']:.1%} (lower "
-                                 f"bound {lcb / op['cycle']:.1%}), expected gain {gain_s:.2f} s over {remaining} "
-                                 f"exchanges exceeds the transition cost {cost_text}",
+                return finish(n, f"{prefix}{head}; a relaunch at {n} on other hosts, predicted saving "
+                                 f"{detail['relative_saving']:.1%} (lower bound {lcb / op['cycle']:.1%}), expected "
+                                 f"gain {gain_s:.2f} s over {remaining} exchanges exceeds the transition cost "
+                                 f"{cost_text}",
                               action="replace", **detail)
             self._replace = None
             record["comm_excess"] = dict(ex, replacement="does not pay", predicted_gain_s=gain_s,
@@ -4041,6 +4074,35 @@ class Controller:
             out["comm_before_ms"] = statistics.median(comm_before)
             out["comm_after_ms"] = statistics.median(comm_after)
         return out
+
+    @staticmethod
+    def _slow_core_excess(verification, slow):
+        """Slower cores among the hosts a growth added, as the excess their replacement is weighed on.
+
+        slow: the manager's per-host Pair test of the hosts the growth added
+        (Manager.slow_core_finding, consult's slow_hosts): the hosts whose
+        ranks take at least PAIR_WORK_RISE longer per atom for the pair
+        interactions than those of every host held before, and the cycle
+        that replacing them saves (the ranks synchronize every step, so the
+        step waits for the slowest ranks' Pair time). It names them after
+        any growth, also where _comm_excess cannot: a step of many times the
+        ranks lowers the rest of the cycle, and one slow node among many
+        raises the pair work by a few percent only (the wide case's first
+        step, about 11x; owner, 2026-10-30). The cycle, rest and Pair time
+        measured come from _comm_excess when it ran (blamed_numbers: the
+        replacement is compared with this segment), with the saving
+        (saving_ms, its error) and the cycle predicted without the named
+        hosts (t_replaced_ms).
+        """
+        ex = dict(verification.get("comm_excess") or {})
+        t_measured = ex.get("t_measured_ms", verification.get("t_after_ms"))
+        saving = float(slow["saving_ms"])
+        ex.update(excess=True, signal="slow cores", t_measured_ms=t_measured, saving_ms=saving,
+                  se_saving_ms=float(slow.get("se_saving_ms") or 0.0), t_replaced_ms=float(t_measured) - saving,
+                  hosts=list(slow["hosts"]), host_times=slow.get("host_times") or {},
+                  per_katom=slow.get("per_katom"), reference_per_katom=slow.get("reference_per_katom"),
+                  pair_rise=slow.get("pair_rise"))
+        return ex
 
     def _replacement_excess(self, p, seg, relaunch_var):
         """A replacement's own excess over the hosts it replaced, at the same count; None without numbers.

@@ -130,7 +130,13 @@ replaced node0611 by node0612, a node of the same purchase and CPU model,
 which showed the same excess. A blame the replacement refutes (it ran no
 faster than the blamed hosts) returns its hosts and class (unmark). Blames
 last for the run only: every run finds its slow nodes anew, with no record
-kept between runs (owner, 2026-10-30).
+kept between runs (owner, 2026-10-30). The blamed hosts leave at the
+replacement's boundary: a satellite whose hosts all go is cancelled
+(blacklist), and one that holds other hosts too gives up the blamed ones
+alone (release_hosts: `scontrol update` to the hosts it keeps, its batch
+host among them, can_release), so a growth's satellite of several nodes
+loses only its slow node; after a site refused such a shrink, satellites
+go whole.
 
 When the manager keeps a core of the first node for itself (a single-node
 base job whose cores all carry slots), the hostfile lists the first node
@@ -409,6 +415,7 @@ class SlurmPool:
         self.passed_over = set()  # nodes a satellite did not start on within its wait; never offered again
         self.classes = {}         # node -> node_class, of every node a scan read (the base job's too)
         self.blamed_classes = set()   # classes a comm excess blamed (mark_class); none of their nodes is offered
+        self.shrink_refused = None    # why the site refused to shrink a satellite (release_hosts); none tried again
         self.ssh_checked = False
         self._scan = (None, ([], []))
         self.backoff_until = 0.0
@@ -527,9 +534,10 @@ class SlurmPool:
         return os.path.join(self.run_dir, f"satellite.{job}.nodes") if self.run_dir else None
 
     def satellite_script(self):
-        # Announce the nodes, tasks and CPUs per node (start_file, written whole by a rename), then
-        # hold them while the parent job exists: squeue once per SLURM_POLL_S, letting go only after
-        # HOLD_MISSES empty answers in a row, so a scheduler timeout does not end the satellite.
+        # Announce the nodes, tasks and CPUs per node, end and the node the script runs on, its batch
+        # host (start_file, written whole by a rename), then hold them while the parent job exists:
+        # squeue once per SLURM_POLL_S, letting go only after HOLD_MISSES empty answers in a row, so a
+        # scheduler timeout does not end the satellite.
         hold = (f"n=0; while [ $n -lt {HOLD_MISSES} ]; do "
                 f"if squeue -h -j {self.job} -o %T 2>/dev/null | grep -q .; then n=0; else n=$((n+1)); fi; "
                 f"sleep {SLURM_POLL_S:.0f}; done")
@@ -538,14 +546,15 @@ class SlurmPool:
         prefix = shlex.quote(os.path.join(self.run_dir, "satellite."))
         return (f'f={prefix}"$SLURM_JOB_ID"; '
                 f'echo "$SLURM_JOB_NODELIST $SLURM_TASKS_PER_NODE $SLURM_JOB_CPUS_PER_NODE '
-                f'${{SLURM_JOB_END_TIME:-0}}" > "$f.tmp" && mv "$f.tmp" "$f.nodes"; ' + hold)
+                f'${{SLURM_JOB_END_TIME:-0}}${{SLURMD_NODENAME:+ $SLURMD_NODENAME}}" > "$f.tmp" && '
+                f'mv "$f.tmp" "$f.nodes"; ' + hold)
 
     def read_start(self, job, started):
         """wait_for_starts' entry of satellite `job` from its start file, None before the file exists.
 
         The file holds its node list, tasks and CPUs per node and its end
         (SLURM_JOB_END_TIME, 0 when unset; an older satellite wrote three
-        fields).
+        fields), then its batch host when Slurm names it (batch_host).
         """
         try:
             with open(self.start_file(job)) as f:
@@ -1136,6 +1145,64 @@ class SlurmPool:
             shared = set.intersection(*common)
             own = [f for f in own if f not in shared] or own
         return f"{sockets}x{cores} cores" + (f"; {', '.join(own)}" if own else "")
+
+    def batch_host(self, job):
+        """The node satellite `job`'s batch script runs on: the one its start file names (SLURMD_NODENAME),
+        else the first of its nodes, where Slurm runs it; None for a satellite the pool does not hold."""
+        s = next((s for s in self.satellites if s["job"] == job), None)
+        if s is None:
+            return None
+        try:
+            with open(self.start_file(job)) as f:
+                fields = f.read().split()
+        except (OSError, TypeError):
+            fields = []
+        return fields[4] if len(fields) > 4 else (s["hosts"][0][0] if s["hosts"] else None)
+
+    def can_release(self, job, hosts):
+        """Whether satellite `job` can give up `hosts` alone and keep its other hosts (release_hosts): it
+        holds others, its batch host is among them, and the site has not refused a shrink this run."""
+        s = next((s for s in self.satellites if s["job"] == job), None)
+        if s is None or self.shrink_refused:
+            return False
+        kept = [h for h, _ in s["hosts"] if h not in set(hosts)]
+        return bool(kept) and self.batch_host(job) in kept
+
+    def release_hosts(self, job, hosts):
+        """Shrink satellite `job` to its other hosts, `hosts` returning to the cluster; '' once done, else why not.
+
+        `scontrol update JobId=<job> NodeList=<the hosts kept>`: Slurm lets a
+        job's owner shrink a running job to a subset of its nodes, ending the
+        job's steps on the nodes it gives up (none run at a boundary, between
+        segments, and the batch script that holds the satellite runs on a
+        node kept: can_release). The hosts given up are never offered again.
+        A refusal (a site may forbid it) is logged, and no shrink is tried
+        again this run (can_release). scontrol run inside a job writes
+        slurm_job_<job>_resize.sh and .csh into its working directory (the
+        user's run directory); they are removed.
+        """
+        s = next((s for s in self.satellites if s["job"] == job), None)
+        if s is None:
+            return f"satellite {job} is not held"
+        gone = set(hosts)
+        kept = [(h, n) for h, n in s["hosts"] if h not in gone]
+        _, error = self.capture(["scontrol", "update", f"JobId={job}", "NodeList=" + ",".join(h for h, _ in kept)])
+        for ext in ("sh", "csh"):
+            try:
+                os.remove(f"slurm_job_{job}_resize.{ext}")
+            except OSError:
+                pass
+        if error:
+            self.shrink_refused = error
+            self.say(f"shrink: satellite {job} could not give up {', '.join(sorted(gone))} alone: {error}; "
+                     f"no satellite is shrunk again this run")
+            return error
+        size = sum(n for h, n in s["hosts"] if h in gone)
+        s["hosts"] = kept
+        self.blacklisted |= gone
+        self.say(f"shrink: {', '.join(sorted(gone))} left satellite {job} ({size} slots returned to the cluster); "
+                 f"it keeps {', '.join(h for h, _ in kept)}")
+        return ""
 
     def blacklist(self, host):
         """Stop using a host a failed segment named or a comm excess blamed; returns the slots given up.

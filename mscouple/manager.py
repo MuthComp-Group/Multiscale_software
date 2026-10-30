@@ -149,15 +149,21 @@ such failure that names a host keeps the satellites held and only stops
 adding more (retry_segment). A growth that stood but missed its predicted
 cycle while the rest of the cycle outside the pair compute rose by a
 material share of it, or the pair work (ranks x Pair time) rose as slower
-cores make it (the controller's comm excess, action "replace") has
+cores make it (the controller's comm excess, action "replace"), or any
+growth whose added hosts include one whose ranks take at least 7% longer
+per atom for the pair interactions than those of every host held before
+(slow_core_finding, every consult; the controller weighs it at the
+growth's verification, owner 2026-10-30), has
 the satellites its boundary added
 blamed: the hosts whose ranks' own Pair time per atom or Comm time stands
 out, when the fix writes them per host, else a host whose node class the
 segment before did not run, marked in the pool with its class (no node of
 that kind is offered again), else the hosts alone (lay_blame); the blamed
-satellites' slots are acquired anew while the run goes on, and at the
+hosts' slots are acquired anew while the run goes on, and at the
 boundary the count is relaunched on the replacement with the blamed
-satellites cancelled (replacement_ready, finish_replacement); when the
+satellites cancelled, or, when one satellite holds other hosts too, with
+the blamed hosts alone leaving it (replacement_ready, finish_replacement;
+a site that refuses that shrink gets the replacement given up); when the
 boundary added none, or no slots come, the measurement stands. The
 replacement is then compared with the blamed segment at the same count
 (over more of its windows while the comparison is inconclusive, on all of
@@ -393,7 +399,7 @@ class HostSolverSum:
                                                    and _number(value.get("solver_ms_max"))):
                 continue
             acc = sums.setdefault(host, {"weight": 0.0, "mean": 0.0, "max": 0.0, "windows": 0,
-                                         "timed": 0.0, "timers": dict.fromkeys(HOST_TIMERS, 0.0)})
+                                         "timed": 0.0, "timers": dict.fromkeys(HOST_TIMERS, 0.0), "pair_sq": 0.0})
             acc["weight"] += weight
             acc["mean"] += weight * value["solver_ms_mean"]
             acc["max"] += weight * value["solver_ms_max"]
@@ -403,6 +409,7 @@ class HostSolverSum:
                 acc["timed"] += weight
                 for key in HOST_TIMERS:
                     acc["timers"][key] += weight * value[key]
+                acc["pair_sq"] += weight * value["pair_ms_mean"] ** 2
 
     def result(self):
         sums = self.rest if self.windows > 1 else self.first
@@ -413,6 +420,11 @@ class HostSolverSum:
                          "windows": acc["windows"]}
             if acc["timed"] == acc["weight"]:
                 out[host].update({key: round(v / acc["weight"], 4) for key, v in acc["timers"].items()})
+                if acc["windows"] > 1:
+                    # the error of the mean Pair time from its scatter over the windows (slow_cores)
+                    mean = acc["timers"]["pair_ms_mean"] / acc["weight"]
+                    scatter = max(acc["pair_sq"] / acc["weight"] - mean * mean, 0.0)
+                    out[host]["pair_ms_se"] = round(math.sqrt(scatter / (acc["windows"] - 1)), 4)
         return out
 
 
@@ -429,9 +441,10 @@ def host_solver(rows):
     Comm timers. The segment's value is their cycle-weighted mean over the
     steady windows; the first, post-launch window is dropped when others
     exist, as in summarize. ranks and atoms are the last window's; the timer
-    means only when every window carried them. {} when the fix writes no
-    hosts (an older build). The manager keeps the running form
-    (HostSolverSum) in each MonitorTail.
+    means only when every window carried them, with pair_ms_se, the error
+    of the mean Pair time from its scatter over two or more windows. {} when
+    the fix writes no hosts (an older build). The manager keeps the running
+    form (HostSolverSum) in each MonitorTail.
     """
     sums = HostSolverSum()
     for row in rows:
@@ -439,7 +452,7 @@ def host_solver(rows):
     return sums.result()
 
 
-def slow_hosts(by_host, suspects, reference, cycle_ms):
+def slow_hosts(by_host, suspects, reference, cycle_ms, comm=True):
     """(hosts, test, numbers): the suspects a segment's per-host Timer means name, else ([], None, numbers).
 
     by_host: host_solver of the CPU peer's segment; suspects: the hosts a
@@ -456,9 +469,11 @@ def slow_hosts(by_host, suspects, reference, cycle_ms):
     EPYC 7543 nodes, 2-5 ms more Comm per cycle); the other hosts' ranks
     wait for slower cores in their own Comm time, so slower cores never
     raise their host's Comm above the rest. numbers: per host its Pair time
-    per 1,000 atoms and its ranks' mean Comm time. None is named without
-    those numbers for every suspect and one reference host (a fix build
-    before 2026-10-26 writes no host timers), or without the cycle.
+    per 1,000 atoms, its ranks' mean Comm time and mean Pair time per cycle
+    (with that mean's error, when known). None is named without those
+    numbers for every suspect and one reference host (a fix build before
+    2026-10-26 writes no host timers), or without the cycle. comm False:
+    the Pair test alone, which needs no cycle (slow_cores).
     """
     from .controller import COMM_EXCESS_SHARE, PAIR_WORK_RISE
     numbers = {}
@@ -467,18 +482,63 @@ def slow_hosts(by_host, suspects, reference, cycle_ms):
                 and v["atoms"] > 0:
             numbers[str(host).split(".", 1)[0]] = {
                 "pair_ms_per_katom": round(1000.0 * v["pair_ms_mean"] * v["ranks"] / v["atoms"], 4),
-                "comm_ms": round(v["comm_ms_mean"], 4)}
+                "comm_ms": round(v["comm_ms_mean"], 4), "pair_ms": round(v["pair_ms_mean"], 4),
+                **({"pair_ms_se": v["pair_ms_se"]} if _number(v.get("pair_ms_se")) else {})}
     suspects = [str(h).split(".", 1)[0] for h in suspects]
     reference = [h for h in (str(r).split(".", 1)[0] for r in reference) if h in numbers and h not in suspects]
-    if not reference or not suspects or any(h not in numbers for h in suspects) or not _number(cycle_ms):
+    if not reference or not suspects or any(h not in numbers for h in suspects) or (comm and not _number(cycle_ms)):
         return [], None, numbers
     bar = (1.0 + PAIR_WORK_RISE) * max(numbers[h]["pair_ms_per_katom"] for h in reference)
     named = [h for h in suspects if numbers[h]["pair_ms_per_katom"] >= bar]
-    if named:
-        return named, "pair", numbers
+    if named or not comm:
+        return named, ("pair" if named else None), numbers
     bar = max(numbers[h]["comm_ms"] for h in reference) + COMM_EXCESS_SHARE * cycle_ms
     named = [h for h in suspects if numbers[h]["comm_ms"] >= bar]
     return named, ("comm" if named else None), numbers
+
+
+def slow_cores(by_host, suspects, reference):
+    """The suspects with slower cores, and the cycle replacing them saves; None when none is named.
+
+    The Pair test of slow_hosts alone, for every growth that added hosts
+    (Manager.slow_core_finding, owner 2026-10-30): a suspect whose ranks
+    take at least PAIR_WORK_RISE longer per atom for the pair interactions
+    than those of every reference host. The Pair timer holds no waiting, so
+    the test needs no cycle prediction and names slower cores after a step
+    of any size, where the cycle cannot show them. The Comm test stays with
+    a comm excess: after a growth that met its prediction the faster hosts'
+    ranks wait for the slower ones in their own Comm time, and it would name
+    the faster. Over E3's jobs 15 and 16 (2026-10-27) clean hosts lay within
+    3% of the base node's Pair time per atom and EPYC 9654 nodes 6-8% below
+    it, while the EPYC 7713P node lay 34% above. The ranks synchronize every
+    step, so every cycle waits for the slowest ranks' Pair time: the saving
+    is the named hosts' longest mean Pair time per cycle less the longest
+    of the other hosts' (the replacement assumed no slower than those), its
+    error from the two means' errors (pair_ms_se). A suspect that ran no
+    rank of the CPU peer (a held slot the count leaves unused) slows
+    nothing and is left out. Returns dict(hosts, saving_ms, se_saving_ms,
+    per_katom, reference_per_katom, pair_rise, host_times), None without a
+    named host or a positive saving.
+    """
+    ran = {str(h).split(".", 1)[0] for h in (by_host or {})}
+    named, _, numbers = slow_hosts(by_host, [h for h in suspects if str(h).split(".", 1)[0] in ran], reference,
+                                   None, comm=False)
+    others = [h for h in numbers if h not in named]
+    if not named or not others:
+        return None
+    slow = max(named, key=lambda h: numbers[h]["pair_ms"])
+    fast = max(others, key=lambda h: numbers[h]["pair_ms"])
+    saving = numbers[slow]["pair_ms"] - numbers[fast]["pair_ms"]
+    if saving <= 0.0:
+        return None
+    held = [h for h in (str(r).split(".", 1)[0] for r in reference) if h in numbers and h not in named]
+    per_katom = max(numbers[h]["pair_ms_per_katom"] for h in named)
+    ref = max(numbers[h]["pair_ms_per_katom"] for h in held)
+    return {"hosts": named, "saving_ms": round(saving, 4),
+            "se_saving_ms": round(math.hypot(numbers[slow].get("pair_ms_se") or 0.0,
+                                             numbers[fast].get("pair_ms_se") or 0.0), 4),
+            "per_katom": per_katom, "reference_per_katom": ref, "pair_rise": round(per_katom / ref - 1.0, 4),
+            "host_times": numbers}
 
 
 def nodes_filled(total, slots):
@@ -1211,6 +1271,7 @@ class Manager:
     start_snap_pinned = False    # the start snap keeps pinned processors factors the start breaks (P0.3)
     acquisition_s = None         # slowest satellite acquisition granted in this run, seconds (P1.1)
     _consult_keys = None         # (consult function, the CONSULT_EXTRAS it takes)
+    _slow_hosts_key = None       # (consult function, whether it takes slow_hosts)
     safety_s = None              # developer override of the safety interval (--safety-interval), seconds
     last_decision_segment = None  # segment of the latest successful consult (fresh_decision)
     consult_failed = False        # the latest consult raised
@@ -1305,8 +1366,10 @@ class Manager:
         self.forced_launch = False            # the count launched was lowered by a satellite's end, not chosen
         self.launched_on = set()              # the satellites the running segment was launched over
         self.previous_launched_on = set()     # those of the segment before it (the boundary's additions)
-        self.blamed = {}                      # satellite -> hosts, of satellites a comm excess blamed (replacement_ready)
-        self.blamed_hosts = []                # the hosts it blamed (a spared host leaves with its satellite)
+        self.blamed = {}                      # satellite -> the hosts it gives up for a blame (replacement_ready):
+                                              # all of them, or the blamed ones alone (Pool.can_release)
+        self.blamed_hosts = []                # the hosts it blamed (a spared host leaves with a whole satellite)
+        self.replacement_keep = None          # slots held before a replacement's acquisition (abandon_replacement)
         self.blame = None                     # dict(hosts, classes) the pool marked for that comm excess
         self.refutable = None                 # the blame a replacement was launched for, until the controller
                                               # compares it with the blamed segment (settle_replacement)
@@ -1550,7 +1613,10 @@ class Manager:
         measured, else the pool's declared bound; acquisition_estimate). All
         three are None without a pool, and the last two when no node can be
         added. A controller whose consult
-        does not take them is called without them (logged once). held and
+        does not take them is called without them (logged once). slow_hosts,
+        slower cores among the hosts this segment's launch added
+        (slow_core_finding), is passed when it names a host and the consult
+        takes it (takes_slow_hosts). held and
         boundary replace held_ceiling() and growth_boundary() (the consult
         after a partial grant prices its counts as a launch onto the nodes
         held now, the new satellite's included, with nothing left to acquire).
@@ -1563,6 +1629,10 @@ class Manager:
             new_nodes, path, acquisition = boundary if boundary is not None else self.growth_boundary(candidates)
             extras = dict(new_nodes=new_nodes, launch_path=path, acquisition_s=acquisition)
             taken = self.consult_keywords(consult)
+            slow = self.slow_core_finding(segment)
+            if slow is not None and self.takes_slow_hosts(consult):
+                extras["slow_hosts"] = slow
+                taken = set(taken) | {"slow_hosts"}
             result = consult(
                 segment_dir=self.seg_dir(segment), current_ranks=n, applied_ranks=n,
                 remaining_cycles=max(horizon, 0), held_ceiling=self.held_ceiling() if held is None else held,
@@ -1600,6 +1670,18 @@ class Manager:
         if self.consult_failed or self.last_decision_segment != segment:
             return None
         return self.last_decision
+
+    def takes_slow_hosts(self, consult):
+        """Whether the controller's consult takes slow_hosts (a controller from 2026-10-30 on, or **kwargs)."""
+        func = getattr(consult, "__func__", consult)
+        if self._slow_hosts_key is None or self._slow_hosts_key[0] is not func:
+            try:
+                params = inspect.signature(consult).parameters
+                taken = "slow_hosts" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+            except (TypeError, ValueError):
+                taken = False
+            self._slow_hosts_key = (func, taken)
+        return self._slow_hosts_key[1]
 
     def consult_keywords(self, consult):
         """The CONSULT_EXTRAS the controller's consult takes (all of them with **kwargs); logged once
@@ -2254,15 +2336,44 @@ class Manager:
                         **(getattr(self.pool, "last_acquisition", None) or {}))
         return choice if choice <= held else self.best_at_or_below(held)
 
-    def replacement_ready(self, segment, windows, cycle, result, horizon, stop=None):
-        """A comm excess the controller lays on this segment's new hosts: blame them, acquire their
-        replacement; True once the relaunch on the replacement can be placed.
+    def slow_core_finding(self, segment):
+        """Slower cores among the hosts this segment's launch added (slow_cores), for the controller.
 
-        The controller (Controller._comm_excess) found the growth into this
-        segment no slower than the count left but far off its prediction,
-        with the rest of the cycle outside the pair compute risen by a
-        material share of it (COMM_EXCESS_SHARE) or the pair work risen as
-        slower cores make it (PAIR_WORK_RISE), and asks for the
+        The suspects are the hosts of the satellites the segment was launched
+        over and the one before was not, the reference the hosts held before
+        them (the base job's and the satellites kept), as lay_blame takes
+        them; the numbers are the CPU peer's per-host Timer means of the
+        windows read so far. Every consult passes it (slow_hosts); the
+        controller weighs it at the verification of the growth that added
+        the hosts (Controller._slow_core_excess), so any growth, of any size,
+        can release a slow node and ask for another. None without a pool or
+        an added satellite, while a blame is in progress, or when no host is
+        named.
+        """
+        if not self.pool or self.blamed or self.replacing:
+            return None
+        satellites = getattr(self.pool, "satellites", [])
+        added = [h for s in satellites if s["job"] in self.launched_on - self.previous_launched_on
+                 for h, _ in s["hosts"]]
+        if not added:
+            return None
+        before = [h for h, _ in getattr(self.pool, "base", [])] + \
+            [h for s in satellites if s["job"] in self.previous_launched_on for h, _ in s["hosts"]]
+        tail = self.tails_of(segment).get(self.cpu)
+        by_host = tail.hosts.result() if tail is not None and getattr(tail, "hosts", None) is not None else {}
+        return slow_cores(by_host, added, before)
+
+    def replacement_ready(self, segment, windows, cycle, result, horizon, stop=None):
+        """A comm excess or slower cores the controller lays on this segment's new hosts: blame them,
+        acquire their replacement; True once the relaunch on the replacement can be placed.
+
+        The controller found the growth into this segment no slower than the
+        count left but far off its prediction, with the rest of the cycle
+        outside the pair compute risen by a material share of it
+        (COMM_EXCESS_SHARE) or the pair work risen as slower cores make it
+        (PAIR_WORK_RISE; Controller._comm_excess), or, at any growth, the
+        hosts it added named by their ranks' Pair time per atom
+        (slow_core_finding, Controller._slow_core_excess), and asks for the
         same count on other hosts (action "replace") while that repays the
         transition. The suspects are the hosts of the satellites this
         boundary added (the hosts held before were measured in the segment
@@ -2270,7 +2381,10 @@ class Manager:
         and Comm times when the fix writes them, else by node class. Blamed
         hosts are marked in the pool at once (never offered again), and every
         satellite holding one is released at the boundary
-        (finish_replacement: Pool.blacklist), a spared host with it, unmarked.
+        (finish_replacement: Pool.blacklist), a spared host with it, unmarked;
+        a single such satellite that holds other hosts too gives up the
+        blamed ones alone and keeps the rest (Pool.can_release,
+        Pool.release_hosts), so only their slots are acquired anew.
         Their slots are acquired anew first, as a growth's are (whole idle
         nodes by best fit, else spare cores; the excluded hosts and classes
         are not offered), once the scheduler's once-a-minute spacing after
@@ -2301,13 +2415,23 @@ class Manager:
                  for h, _ in s["hosts"]]
             blame = self.lay_blame(segment, windows, cycle, added, before, excess)
             self.blamed_hosts = blame["hosts"]
-            self.blamed = {s["job"]: list(s["hosts"]) for s in added
-                           if any(h in self.blamed_hosts for h, _ in s["hosts"])}
+            holding = [s for s in added if any(h in self.blamed_hosts for h, _ in s["hosts"])]
+            # one satellite that holds other hosts too lets the blamed ones go alone (Pool.can_release: its
+            # batch host stays and the site has not refused a shrink); otherwise each satellite goes whole
+            can_release = getattr(self.pool, "can_release", None)
+            alone = (len(holding) == 1 and callable(can_release) and
+                     can_release(holding[0]["job"], [h for h, _ in holding[0]["hosts"] if h in self.blamed_hosts]))
+            self.blamed = {s["job"]: [(h, k) for h, k in s["hosts"] if not alone or h in self.blamed_hosts]
+                           for s in holding}
             released = [h for hs in self.blamed.values() for h, _ in hs]
-            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blame["classes"]))
-            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; {blame['text']}; satellite "
-                     f"{', '.join(self.blamed)} ({', '.join(released)}) is released at the boundary once its slots "
-                     f"are acquired elsewhere")
+            self.blame = dict(hosts=list(self.blamed_hosts), classes=list(blame["classes"]),
+                              signal=excess.get("signal"))
+            what = (f"{', '.join(released)} {'leaves' if len(released) == 1 else 'leave'} satellite "
+                    f"{', '.join(self.blamed)} at the boundary, which keeps its other hosts, once the slots are "
+                    f"acquired elsewhere" if alone else
+                    f"satellite {', '.join(self.blamed)} ({', '.join(released)}) is released at the boundary once its "
+                    f"slots are acquired elsewhere")
+            self.say(f"window {windows}, cycle {cycle}: {result['reason']}; {blame['text']}; {what}")
             hosts = released
         else:
             hosts = [h for hs in self.blamed.values() for h, _ in hs]
@@ -2332,7 +2456,7 @@ class Manager:
             self.say(f"window {windows}, cycle {cycle}: hold (the replacement of {', '.join(hosts)} waits: the job's "
                      f"end or a satellite's comes within reach before slots could be acquired)")
             return False
-        held_before = self.pool.held_slots()
+        held_before = self.replacement_keep = self.pool.held_slots()
         t_asked = time.time()
         gained = self.pool.acquire(slots, stop=stop, need_s=self.satellite_need_s(horizon))
         spent = time.time() - t_asked
@@ -2361,15 +2485,16 @@ class Manager:
         measured before them (the base job's and the satellites kept). With
         per-host Timer means (a fix build from 2026-10-26 on), the suspects
         whose ranks' own Pair time per atom or Comm time stands out against
-        the hosts before are blamed and the others spared (slow_hosts).
-        Otherwise a suspect whose class (Pool.host_class: core layout and
-        features) no host before carries is blamed, a suspect of a class
-        that ran before is spared, and every suspect is blamed when none
+        the hosts before are blamed and the others spared (slow_hosts); for
+        slower cores the controller weighed (excess signal "slow cores"), the
+        hosts it named. Otherwise a suspect whose class (Pool.host_class: core
+        layout and features) no host before carries is blamed, a suspect of a
+        class that ran before is spared, and every suspect is blamed when none
         brings a new class. A blamed host's class is blamed with it when no
         host before carries it: no node of the class is offered again
-        (Pool.mark_class), since a replacement of the same kind shows the
-        same excess (E3's eighth job: node0612 for node0611, two EPYC 7543
-        nodes of one purchase). Blamed hosts are marked at once (Pool.mark).
+        (Pool.mark_class), since a replacement of the same kind shows the same
+        excess (E3's eighth job: node0612 for node0611, two EPYC 7543 nodes of
+        one purchase). Blamed hosts are marked at once (Pool.mark).
         replacement True: the blame of a replacement slower than the hosts it
         replaced. Recorded as a comm_excess event of segments.jsonl.
         """
@@ -2381,7 +2506,14 @@ class Manager:
         measured = {host_class(h) for h in before} - {None} if classes else set()
         tail = self.tails_of(segment).get(self.cpu)
         by_host = tail.hosts.result() if tail is not None and getattr(tail, "hosts", None) is not None else {}
-        named, test, numbers = slow_hosts(by_host, hosts, before, excess.get("t_measured_ms"))
+        if excess.get("signal") == "slow cores":
+            # the hosts the controller weighed (slow_core_finding at its consult), not a test repeated
+            # over a window more, which a host near the bar could pass
+            weighed = {str(h).split(".", 1)[0] for h in excess.get("hosts") or []}
+            named = [h for h in hosts if str(h).split(".", 1)[0] in weighed]
+            test, numbers = ("pair" if named else None), dict(excess.get("host_times") or {})
+        else:
+            named, test, numbers = slow_hosts(by_host, hosts, before, excess.get("t_measured_ms"))
         new = [h for h in hosts if classes.get(h) and classes[h] not in measured]
         blamed_hosts = named or new or list(hosts)
         spared = [h for h in hosts if h not in blamed_hosts]
@@ -2402,6 +2534,8 @@ class Manager:
             extra["host_times"] = numbers
         if replacement:
             extra["replacement"] = True
+        if excess.get("signal") == "slow cores":
+            extra.update(saving_ms=excess.get("saving_ms"), se_saving_ms=excess.get("se_saving_ms"))
         self.record(event="comm_excess", segment=segment, window=windows, cycle=cycle,
                     satellites=[s["job"] for s in holding], hosts=[h for s in holding for h, _ in s["hosts"]],
                     blamed_hosts=blamed_hosts, spared_hosts=spared, classes=blamed_classes, class_nodes=siblings,
@@ -2431,21 +2565,57 @@ class Manager:
         return dict(hosts=blamed_hosts, classes=blamed_classes, text=text)
 
     def finish_replacement(self, segment):
-        """At the boundary a replace decision placed: release the blamed satellites and tell the controller."""
+        """At the boundary a replace decision placed: release the blamed hosts and tell the controller.
+
+        A satellite whose hosts all go is cancelled (Pool.blacklist); one that
+        replacement_ready planned to keep its other hosts lets the blamed ones
+        go alone (Pool.release_hosts), and when the site refuses that the
+        replacement is given up (abandon_replacement).
+        """
         hosts = [h for hs in self.blamed.values() for h, _ in hs]
+        shrink = getattr(self.pool, "release_hosts", None)
+        kept = []
+        for job, gone in self.blamed.items():
+            held = next((s for s in getattr(self.pool, "satellites", []) if s["job"] == job), None)
+            if held is not None and len(gone) < len(held["hosts"]) and callable(shrink):
+                error = shrink(job, [h for h, _ in gone])
+                if error:
+                    self.abandon_replacement(segment, job, [h for h, _ in gone], error)
+                    return
+                kept.append(job)
         for host in self.blamed_hosts or hosts:
-            self.pool.blacklist(host)     # cancels the satellite with every host it held, a spared one unmarked
+            self.pool.blacklist(host)     # cancels a satellite whose hosts all go, a spared one unmarked
         self.record(event="replaced", segment=segment, satellites=list(self.blamed), hosts=hosts,
-                    ranks=self.ranks[self.cpu])
+                    ranks=self.ranks[self.cpu], **({"kept_satellites": kept} if kept else {}))
         replace = getattr(self.controller(), "replace_hosts", None)
         if callable(replace):
             replace(str(self.seg_dir(segment)))
-        self.say(f"segment {segment}: satellite {', '.join(self.blamed)} ({', '.join(hosts)}) released at this "
-                 f"boundary for the comm excess it showed; the next segment runs {self.ranks[self.cpu]} "
+        cause = "slower cores" if (self.blame or {}).get("signal") == "slow cores" else "comm excess"
+        what = (f"{', '.join(hosts)} left satellite {', '.join(kept)} at this boundary for the {cause} "
+                f"{'they' if len(hosts) > 1 else 'it'} showed" if kept else
+                f"satellite {', '.join(self.blamed)} ({', '.join(hosts)}) released at this boundary for the "
+                f"{cause} it showed")
+        self.say(f"segment {segment}: {what}; the next segment runs {self.ranks[self.cpu]} "
                  f"{self.cpu} ranks on the replacement slots, and the controller sets this segment's "
                  f"measurement aside")
         self.refutable, self.blame = dict(self.blame or dict(hosts=hosts, classes=[]), segment=segment), None
         self.blamed, self.blamed_hosts, self.replacing = {}, [], False
+
+    def abandon_replacement(self, segment, job, hosts, error):
+        """The site refused to let `hosts` leave satellite `job` alone (Pool.release_hosts, which then tries
+        no shrink again this run): the slots acquired for the replacement go back, the blamed hosts stay,
+        and the measurement stands (Controller.replacement_refused); the boundary relaunches the count on
+        the hosts held."""
+        if self.replacement_keep is not None:
+            self.pool.release(keep=self.replacement_keep)
+        refuse = getattr(self.controller(), "replacement_refused", None)
+        if callable(refuse):
+            refuse(str(self.seg_dir(segment)))
+        self.record(event="replacement_abandoned", segment=segment, satellite=job, hosts=hosts, error=error)
+        self.say(f"segment {segment}: satellite {job} could not give up {', '.join(hosts)} alone ({error}); the "
+                 f"replacement's slots go back, {', '.join(hosts)} {'stay' if len(hosts) > 1 else 'stays'}, and "
+                 f"the measurement stands")
+        self.blamed, self.blamed_hosts, self.replacing, self.blame = {}, [], False, None
 
     def settle_replacement(self, segment, result):
         """The controller's verdict on a replacement, at the replacement's verification.
