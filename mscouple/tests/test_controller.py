@@ -701,16 +701,20 @@ class DecisionRuleTests(unittest.TestCase):
         self.assertLess(record["verification"]["change"], 0.0)          # the growth stands
         self.assertEqual(record["floor_source"], "online")                # 63/126: spread 0.33
         self.assertAlmostEqual(record["floor_ms"], 3.0, delta=0.5)
-        # tolerance 0: past the balance point 147, where the accelerator no longer
-        # waits, and inside the trust region 2 x 126
+        # growth stops at the balance (owner, 2026-10-29): to the first count at or above the
+        # balance point 147, where the accelerator no longer waits, not on toward 2 x 126
         self.assertEqual(second["action"], "grow")
-        self.assertGreater(second["choice"], record["balance_pick"])
-        self.assertLessEqual(second["choice"], 252)
+        self.assertGreaterEqual(second["choice"], record["balance_pick"])
+        self.assertEqual(second["choice"], record["balance_cap"])
         m = second["choice"]
         seg2 = self.segment("seg02", m, cpu=cpu(m), gpu=13.0, seed=3)
         third = self.consult(ctl, seg2, m, 2)
-        self.assertEqual(third["action"], "hold")
-        self.assertTrue(third["converged"])
+        # the balance the count measured places one rank higher (a 0.2% saving): no farther
+        self.assertEqual((third["choice"], third["action"]), (third["record"]["balance_cap"], "grow"))
+        m = third["choice"]
+        fourth = self.consult(ctl, self.segment("seg03", m, cpu=cpu(m), gpu=13.0, seed=4), m, 3)
+        self.assertEqual(fourth["action"], "hold")
+        self.assertTrue(fourth["converged"])
 
     def test_floor_at_or_above_the_accelerator_is_cpu_bound_and_still_grows(self):
         # b = 15 > G = 13: no count reaches the accelerator's pace (M15); the run is
@@ -1618,9 +1622,10 @@ class RepairRoundThreeTests(unittest.TestCase):
         self.assertTrue(imbalance["model_form"])
         self.assertAlmostEqual(imbalance["se_scatter"], controller.CONDITIONING * imbalance["scatter"],
                                delta=1e-6)
-        self.assertEqual(result["action"], "grow")
-        self.assertGreater(result["choice"], 3)
-        self.assertGreater(record["relative_saving"], 0.015)
+        # the head room is predicted, but growth stops at the balance (owner, 2026-10-29),
+        # which lies at 3
+        self.assertEqual((result["choice"], result["action"]), (3, "hold"))
+        self.assertIn("growth stops there", result["reason"])
         # the same counts without the excess at 3: nothing past balance is predicted
         other = pathlib.Path(self.tmp.name) / "no-excess"
         other.mkdir()
@@ -1900,9 +1905,11 @@ class RepairRoundFourTests(unittest.TestCase):
 
     def test_a_count_past_balance_that_keeps_the_excess_refutes_the_scatter(self):
         # The excess is a constant of the accelerator-bound regime, not per-cycle scatter:
-        # every count whose CPU service is below the accelerator's shows 3.19%. The growth
-        # past balance the scatter from 2 and 3 predicts is made and measured; the scatter
-        # is then refuted, not raised, and no further head-room move follows.
+        # every count whose CPU service is below the accelerator's shows 3.19%. The scatter
+        # from 2 and 3 predicts head room past balance, but growth stops at the balance
+        # (owner, 2026-10-29): no count past it is taken, so the run holds at 3 (a count
+        # measured past it refutes the scatter: test_an_unexplained_excess_past_balance_
+        # caps_the_scatter and the model test before it).
         def cpu(n):
             return 76.0 / n + 5.2
 
@@ -1925,14 +1932,8 @@ class RepairRoundFourTests(unittest.TestCase):
                 path.append((n, result["action"], result["choice"], result["record"].get("imbalance")))
                 n, remaining = result["choice"], remaining - 300
             self.assertEqual(path[0][1:3], ("grow", 3))
-            self.assertEqual(path[1][1], "grow")                    # past balance, on the scatter
-            past = path[1][2]
-            self.assertGreater(past, 3)
-            for count, action, choice, imbalance in path[2:]:
-                self.assertEqual(imbalance["status"], "refuted", path)
-                self.assertIn("leaves no head room", imbalance["rejected"])
-                self.assertIn(choice, (3, past), path)          # at most the revert, no new head-room move
-            self.assertLessEqual(sum(1 for step in path[2:] if step[1] != "hold"), 1, path)
+            for count, action, choice, imbalance in path[1:]:
+                self.assertEqual((count, action, choice), (3, "hold", 3), path)    # no head-room move
 
     def test_an_unexplained_excess_past_balance_caps_the_scatter(self):
         # 5 ranks far past balance (20.4 ms against 31 ms) keeps a 1.0% excess, where the
@@ -2714,22 +2715,26 @@ class ReviewRoundTests(unittest.TestCase):
 
     def test_a_tie_goes_to_a_measured_count_that_passed_its_gate(self):
         # the reviewer's case: 7 measured (CPU 12 ms, accelerator 20 ms), the run at 5 (CPU 22 ms);
-        # 6 and 7 are predicted bit-identical at the accelerator's pace; 7 has passed its lazy gate
+        # 6 and 7 are predicted bit-identical at the accelerator's pace; 7 has passed its lazy gate.
+        # Since growth stops at the balance (owner, 2026-10-29) 7, past it, is no candidate: 6, the
+        # first count at or above the balance, not measured and inside the slots held, is taken
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         kw = dict(held=7, reachable=7, remaining=100000, cost=0.01, candidates=list(range(1, 8)))
         self.consult(ctl, self.segment("seg00", 7, cpu=12.0, gpu=20.0), 7, 0, **dict(kw, candidates=[7]))
         result = self.consult(ctl, self.segment("seg01", 5, cpu=22.0, gpu=20.0, seed=2), 5, 1, **kw)
-        self.assertEqual((result["choice"], result["action"]), (7, "grow"))
-        self.assertNotIn("lazy_waived", result["record"])
+        self.assertEqual((result["choice"], result["action"]), (6, "grow"))
+        self.assertEqual(result["record"]["balance_cap"], 6)
+        self.assertTrue(result["record"]["lazy_waived"])
 
     def test_a_change_the_lazy_gate_waived_says_so(self):
-        # 6 measured (accelerator-bound at 20 ms), the run at 4 (CPU 24 ms), a 50 s transition: 6
-        # waits for its regret, 5 (not measured) is taken at once; the record says the gate was
-        # waived and names the gated count the regret belongs to
+        # 6 measured (accelerator-bound at 20 ms), the run at 4 (CPU 26 ms, so the balance lies at
+        # 6: at 24 ms it lies at 5, where growth stops), a 50 s transition: 6 waits for its regret,
+        # 5 (not measured) is taken at once; the record says the gate was waived and names the
+        # gated count the regret belongs to
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         kw = dict(held=7, reachable=7, remaining=100000, cost=50.0, candidates=list(range(1, 8)))
         self.consult(ctl, self.segment("seg00", 6, cpu=16.0, gpu=20.0), 6, 0, **dict(kw, candidates=[6]))
-        result = self.consult(ctl, self.segment("seg01", 4, cpu=24.0, gpu=20.0, seed=2), 4, 1, **kw)
+        result = self.consult(ctl, self.segment("seg01", 4, cpu=26.0, gpu=20.0, seed=2), 4, 1, **kw)
         self.assertEqual((result["choice"], result["action"]), (5, "grow"))
         self.assertEqual(result["record"]["point_pick"], 6)
         self.assertTrue(result["record"]["lazy_waived"])
@@ -2765,14 +2770,15 @@ class ReviewTwoTests(unittest.TestCase):
 
     def test_a_tie_beyond_the_slots_held_goes_to_the_count_inside_them(self):
         # 6 (inside the slots held, not measured) and 8 (beyond them, past its lazy gate) are predicted
-        # bit-identical at the accelerator's pace: no node is bought for zero predicted gain
+        # bit-identical at the accelerator's pace: no node is bought for zero predicted gain, and since
+        # growth stops at the balance (owner, 2026-10-29) 8, past it, is no candidate at all
         ctl = controller.Controller(self.run_dir, "md", "dpd")
         result = self.consult(ctl, self.segment("seg00", 5, cpu=22.0, gpu=20.0), 5, 0, held=7, reachable=14,
                               remaining=100000, cost=1.0, candidates=list(range(1, 15)),
                               **self.onto_new_node(cost=1.0))
         self.assertEqual((result["choice"], result["action"]), (6, "grow"))
         self.assertEqual(result["needs_slots"], 0)
-        self.assertEqual(result["record"]["lazy_pick"], 8)
+        self.assertEqual(result["record"]["balance_cap"], 6)
 
     def test_a_close_count_measured_below_excludes_the_probe_alone(self):
         # 6 measured (pooled with 7: no cluster pair, no spanning boundary pair): the release direction

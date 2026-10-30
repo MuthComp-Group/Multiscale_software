@@ -109,7 +109,9 @@ allocation from the scheduler (`SLURM_TASKS_PER_NODE`, or
   one that is kept for mscouple's own process when every core of the node
   carries a slot (so a 64-slot GPU node with one GPU rank starts 62 CPU
   ranks). It grows across nodes only when the model predicts that the extra
-  ranks shorten the run, and a growth that does not deliver is reverted. If
+  ranks shorten the run, and no farther than the balance point, where its
+  time per exchange meets the accelerator peer's (slots your job holds
+  beyond it stay idle); a growth that does not deliver is reverted. If
   that count forms a poor processor grid for your box (a prime count gives
   LAMMPS a thin slab), it moves to a grid-good count below it when that is
   needed or pays, or with the first safety checkpoint when the controller
@@ -309,7 +311,13 @@ let a resubmitted job continue the previous one.
   CPU peer is the slower, one step may reach the count that would match
   the accelerator if the CPU code scaled perfectly (never past the true
   balance point), or twice the largest count measured, whichever is
-  larger. A growth beyond the slots you hold, and a move back to a count already
+  larger. Growth stops at the balance: no step goes past the first
+  candidate count at or above the count where the CPU peer's predicted
+  time per exchange meets the accelerator's, and none is made once the
+  CPU peer is the faster, inside your allocation as beyond it (past that
+  point more ranks only make the accelerator wait less often, a few
+  percent of the cycle for about twice the CPUs). A growth beyond the
+  slots you hold, and a move back to a count already
   measured, must also have been predicted for long enough that the time it
   would have saved repays that cost (lazy capacity provisioning); a change
   inside your allocation to a count not measured yet is made at once.

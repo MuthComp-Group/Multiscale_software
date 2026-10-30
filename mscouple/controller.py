@@ -4,11 +4,14 @@
 The mscouple manager holds one ``Controller`` for the run and consults it
 in process after each telemetry window; the Couette experiment launcher
 calls this file between segments (``SEGMENT_DECIDER``), a thin command
-line around the same class. The objective is wall time in every mode:
-slots already held are free, so inside them the controller never gives up
-predicted speed to save ranks (pick tolerance 0), and a change there to a
-count not measured yet does not wait to accrue regret (owner decision of
-2026-10-08); a count beyond them costs a transition onto new nodes, and
+line around the same class. The objective is wall time in every mode, up
+to the balance point: slots already held are free, so below it the
+controller never gives up predicted speed to save ranks (pick tolerance
+0), and a change inside them to a count not measured yet does not wait to
+accrue regret (owner decision of 2026-10-08); past it, where the
+accelerator sets the pace, growth stops, inside the slots held as beyond
+them (owner, 2026-10-29; Decision, below); a count beyond the slots held
+costs a transition onto new nodes, and
 every change, growth or release, must be predicted faster by more than
 the noise and repay its transition over the exchanges left. Ranks are
 released only when fewer are predicted (and then verified) to be faster,
@@ -171,8 +174,9 @@ so lowers s, to zero when the excess stays at the near-balance level,
 rather than raising s; a count nearer balance with less excess bounds s
 by its own inversion. So head room past the balance point is predicted
 where the excess shows it (the desktop's 3.19% at 3 ranks against 0.06%
-at 2), and one count alone, or counts that contradict it, predict as the
-window scatter alone.
+at 2), which prices the first count at or above the balance and the
+releases toward it but moves no growth farther (Decision), and one count
+alone, or counts that contradict it, predict as the window scatter alone.
 Savings compare model with model (the measured cycle's remaining excess
 cancels); the predicted cycle time reported carries it.
 When b >= G - Z SE(b) and no observed
@@ -183,11 +187,31 @@ chosen by wall time.
 Decision. Among the allowed counts (grid candidates when the manager
 passes them, not banned, at most the reachable ceiling) within the trust
 region, from n_min / TRUST_FACTOR to TRUST_FACTOR x the largest count
-observed or the zero-floor balance estimate (below), the pick is the count with the smallest predicted cycle, ties
-going to a measured count, then to the count nearest the current one.
+observed or the zero-floor balance estimate (below), the pick is the
+count with the smallest predicted cycle among those a growth may reach
+(the balance stops it), ties going to a measured count, then to the
+count nearest the current one.
+Growth stops at the balance (owner, 2026-10-29): a growth goes no farther
+than the first of those counts at or above the balance count, where the
+model anchored on the current count has the CPU peer's service reach the
+accelerator's measured service (``_balance``), and a balance at or below
+the current count allows none (``_balance_cap``). Past it the accelerator
+sets the pace, and a larger count only trims the expected maximum of the
+two services (the CPU peer's scatter makes the accelerator wait less
+often): with the imbalance scatter calibrated the smallest predicted cycle
+lies at the trust region's edge (TRUST_FACTOR x the largest count
+observed, twice the count running after a growth, or the zero-floor
+reach), which a long run's expected gain would buy with about twice the
+CPUs for a few percent of the cycle (E3's fifteenth and sixteenth jobs
+held 242 ranks only because the step to 442 did not repay its
+transition). Releases, reverts and a probe's return are not capped; with
+no balance nothing is: the CPU peer the slower at any allocation, or a
+rollover or flat fit (telemetry without the LAMMPS timers), for which
+``_balance`` computes none.
 Above the slots held the candidates step in whole nodes and one boundary
-may take several of them (owner, 2026-10-20; before, one node per
-boundary): a larger step is priced as a launch onto more nodes and must
+may take several of them, up to the first at or above the balance
+(owner, 2026-10-20; before, one node per boundary): a larger step is
+priced as a launch onto more nodes and must
 pass the same gates. When no
 candidate lies between the current count and a trust bound, the region
 is snapped to the nearest candidate beyond it (a whole-node step can be
@@ -3251,6 +3275,14 @@ class Controller:
         if reach is not None and reach > TRUST_FACTOR * max(observed):
             record["reach"] = reach
         pool = self._pool(n, held, reachable, candidates, observed, reach)
+        cap = self._balance_cap(pool, n, balance)
+        stop = ""
+        if cap is not None:
+            # growth stops at the balance (owner, 2026-10-29)
+            record["balance_cap"] = cap
+            pool = [m for m in pool if m <= cap]
+            if cap <= n:
+                stop = f"the balance point {balance} ranks lies at or below the {n} running, so growth stops there; "
         if failed and failed[0] is not None and failed[0] not in pool:
             pool = sorted(pool + [failed[0]])      # a revert may return to a count off the grid set
         home = self.probe_home
@@ -3261,7 +3293,7 @@ class Controller:
         if not pool:
             if failed:
                 return revert()
-            return finish(n, prefix + "no allowed rank count other than the current one; holding",
+            return finish(n, (stop or prefix) + "no allowed rank count other than the current one; holding",
                           converged=True)
 
         def mapped_nodes(m):
@@ -3618,11 +3650,11 @@ class Controller:
                               converged=True, pick=n)
             probe = self._probe_pick(scored, observed, n, lo, model.model_n + tie, cpu_fit, acc_fit) if probe else None
             if probe is not None:
-                return finish(n, f"{prefix}pick equals the current allocation; holding (a safety boundary may "
-                                 f"probe {probe[0]} ranks, predicted no slower, to measure the release "
+                return finish(n, f"{stop or prefix}pick equals the current allocation; holding (a safety boundary "
+                                 f"may probe {probe[0]} ranks, predicted no slower, to measure the release "
                                  f"direction)", converged=True, pick=n, probe_pick=probe[0],
                               t_probe_ms=probe[1] * ratio)
-            return finish(n, prefix + "pick equals the current allocation; holding", converged=True, pick=n)
+            return finish(n, (stop or prefix) + "pick equals the current allocation; holding", converged=True, pick=n)
         detail = describe(point)
         detail.update(cost_for(point[0])[2])
         m, _, saving, se, lcb, gain_s, regret_s, c, gates = point[:9]
@@ -3676,14 +3708,36 @@ class Controller:
 
     @staticmethod
     def _balance(op, n, cpu_fit):
-        """Balance count A / (G - b) from the current operating point (record and ceiling reason); with
-        the timer split, the count at which its prediction from the current count reaches G."""
+        """Balance count A / (G - b) from the current operating point (record, ceiling reason and the
+        growth cap, _balance_cap), against the accelerator's measured service G; with the timer split,
+        the count at which its prediction from the current count reaches G. None for the rollover and
+        flat fits and when the CPU peer is the slower at any allocation."""
         if cpu_fit["kind"] == "timers":
             return cpu_fit["balance"](op["gpu"]) if op.get("gpu") else None
         floor = cpu_fit["b"] if cpu_fit["kind"] in ("prior", "fit") else None
         if floor is None or op["cpu"] <= floor or op["gpu"] <= floor:
             return None
         return int(math.ceil((op["cpu"] - floor) * n / (op["gpu"] - floor) - 1e-9))
+
+    @staticmethod
+    def _balance_cap(pool, n, balance):
+        """The largest count a growth may take, when that leaves a count of the pool out, else None.
+
+        Growth stops at the balance (owner, 2026-10-29): the first count of
+        the pool at or above the balance count (_balance), or n itself when
+        the balance lies at or below it. None without a balance or with no
+        count of the pool at or above it (the trust region bounds the step).
+        """
+        if balance is None:
+            return None
+        if balance <= n:
+            cap = n
+        else:
+            above = [m for m in pool if m >= balance]
+            if not above:
+                return None
+            cap = min(above)
+        return cap if any(m > cap for m in pool) else None
 
     @staticmethod
     def _trust(observed, reach=None):

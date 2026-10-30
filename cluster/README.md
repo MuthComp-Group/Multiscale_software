@@ -445,7 +445,12 @@ satellite's wait defers (the run goes on while a satellite starts, so the
 wait costs only that saving; since 2026-10-17). Since 2026-10-20 one
 boundary may take several nodes, as many as the trust region (twice the
 largest count measured) admits; the four jobs before took one node per
-boundary. Replayed on the telemetry of E3's second to fourth jobs
+boundary. Since 2026-10-29 growth stops at the balance: a step goes no
+farther than the first candidate at or above the count where md's
+predicted time per exchange meets the GPU's, and none is taken once md is
+the faster (the fifteenth and sixteenth jobs held 242, balance 214-226
+there, by their gain gate before the rule; replayed with it, every one of
+the 17 jobs' decisions is the same). Replayed on the telemetry of E3's second to fourth jobs
 (`e3_replay.py --closed`, below; 242 and 434 modelled), the auto run goes
 62 -> 126 -> 242 -> 434 in about 920-980 s (2.66-2.76x). Driven by
 the real manager with E1's calibration and every satellite starting
@@ -466,7 +471,8 @@ step and often of another CPU type, and md then runs at the slowest host's
 pace. A user, account or QOS limit stops growth only when it holds back
 every option asked for, or a part of the option kept. If the run holds,
 the report's hold lines say why (the predicted gain against the gain
-required); a hold whose record shows a quantile of 3 or more is the
+required, or, since 2026-10-29, the balance point at or below the count
+running, where growth stops); a hold whose record shows a quantile of 3 or more is the
 drift-aware lower bound on the saving, not md flattening. `squeue -u
 $USER` shows the satellites as `mscouple-<J>`; after the auto run, any of
 them still queued is cancelled before the baseline.
@@ -659,12 +665,20 @@ acquisition to about 62 x C/G, the controller's zero-floor reach, about
 640-830 md ranks (the GPU's time read at 62 ranks is 9.5-10 ms), where md
 spends about 80% of its time in Pair beside faster satellite cores and the
 step is about 10-12x shorter than at 62 (step efficiency about 0.9). After
-that the controller either holds, or, when its predicted saving over the
-rest of the run repays a transition, moves toward the edge of its trust
-region, about 1,280-1,340 md ranks (about 1,000 atoms per rank, step
-efficiency about 0.6): it picks the fastest predicted count, not the
-balance. Either way the auto run takes about 20-25 minutes if its
-satellites start promptly (below).
+that growth stops at the balance (owner, 2026-10-29): a second step goes no
+farther than the first candidate at or above the balance re-estimated at
+the new count, and none is taken once md is the faster. Emulated through
+the controller on synthetic telemetry: with four 192-core nodes held for a
+pick of 702 or 765 (830 slots) the run moves inside them to 828 and stays
+(step efficiency 0.89-0.94); with exactly the pick held, a second,
+lazy-gated acquisition after 17,000-43,000 exchanges takes it to 828-1,020
+md ranks (1,250-1,540 atoms per rank, md 4-10% faster than the GPU, step
+efficiency 0.84-0.88), or, with a dearer transition, it stays at the first
+count. Without the stop the controller took the edge of its trust region,
+about 1,280-1,530 md ranks at step efficiency 0.55-0.64, for a run no
+shorter (within 1.4%). Either way the auto run takes about 20 minutes if
+its satellites start promptly (below), about 9-10x faster than the static
+run.
 
 The scripts must reach the cluster and the builds must know `fix mui`
 (the rename of 2026-10-28 has no alias, so a build made before it stops
@@ -692,8 +706,9 @@ into one satellite job (on E3's recent pools three or four 192-core EPYC
 start. Each satellite asks for the job's time left, about 305-310 minutes,
 with a floor (`--time-min`) of the run's time left at the count held:
 about 3-3.5 hours at the first growth, where E3's earlier runs asked 11-44
-minutes. That is about 230,000 CPU-minutes, and up to about 420,000-480,000
-if a second acquisition follows. Test that shape by hand on whole idle
+minutes. That is about 230,000 CPU-minutes; a second acquisition, made
+only when the first holds exactly its pick, asks for one or two more nodes
+(64-256 slots), about 20,000-70,000 CPU-minutes more. Test that shape by hand on whole idle
 nodes the pre-flight lists:
 
 ```bash

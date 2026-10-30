@@ -267,6 +267,10 @@ def print_decisions(run, rows):
     if holds:
         r = holds[-1]
         parts = [f"at {r.get('current_ranks')}, pick {r.get('pick')}"]
+        if r.get("balance_pick") is not None:
+            # growth stops at the first count at or above it (balance_cap; since 2026-10-29)
+            parts.append(f"balance {r['balance_pick']}"
+                         + (f", growth capped at {r['balance_cap']}" if r.get("balance_cap") is not None else ""))
         if r.get("predicted_gain_s") is not None:
             parts.append(f"gain predicted {sr.fmt(r['predicted_gain_s'], 0)} s against "
                          f"{sr.fmt(r.get('required_gain_s'), 0)} s required")

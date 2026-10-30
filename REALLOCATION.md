@@ -127,9 +127,14 @@ that enlarged case and the sweeps: with MD exchanging every 5 steps the
 balance lies near 230 atoms per md rank at any system size, so
 `example_couette_wide` spans the DPD box's width with MD (1,275,000
 atoms), exchanges every MD step and keeps one rank layer in z; its balance
-is predicted near 800-875 md ranks at 1,450-1,600 atoms per rank, the
-controller's first growth reaches about 640-830, and a second may take it
-toward 1,300 at lower efficiency; it is unrun (Status 2026-10-29).
+is predicted near 800-875 md ranks at 1,450-1,600 atoms per rank and the
+controller's first growth reaches about 640-830. Later the same day the
+owner had growth stop at the balance: a step goes no farther than the
+first candidate at or above it, and none once md is the faster
+(`Controller._balance_cap`). Replayed, the 17 E3 jobs decide as before,
+and in emulation the wide case ends at 828-1,020 md ranks at step
+efficiency 0.84-0.94 instead of about 1,300 at 0.55-0.64, in the same wall
+time; it is unrun (Status 2026-10-29).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -235,35 +240,79 @@ Predicted, not measured:
   ranks are 6-9% slower per atom than the satellites' and set each step),
   and the step is about 10-12x shorter than at 62 (step efficiency about
   0.9).
-- After it the controller picks the fastest predicted count within its trust
-  region, not the balance: with the imbalance scatter calibrated, that is
-  the region's edge, twice the count held. It moves there once the saving it
-  predicts over the rest of the run repays the transition, which over about
-  95,000 remaining exchanges it likely does: about 1,280-1,340 md ranks,
-  about 1,000 atoms per rank, step efficiency about 0.6. A move inside held
-  slots to about 830 (four 192-core nodes held for a pick of 765) is close
-  to its gate. Runs 15 and 16 held at 242 only because the step to 442, the
-  edge, did not repay its 25 s over about 40,000 exchanges.
+- After it, before the owner's decision below, the controller picked the
+  fastest predicted count within its trust region, not the balance: with
+  the imbalance scatter calibrated, the region's edge, twice the count held,
+  which over about 95,000 remaining exchanges it would likely have taken:
+  about 1,280-1,340 md ranks, about 1,000 atoms per rank, step efficiency
+  about 0.6. Runs 15 and 16 held at 242 only because the step to 442, the
+  edge, did not repay its 25 s over about 40,000 exchanges. Since the
+  decision growth stops at the balance (below).
 - The auto run takes about 20-25 min in every branch if its satellites
   start promptly, about 8-10x against the static run.
 - The first growth's satellites ask for the job's time left, about 305-310
   min, with a floor (`--time-min`) of the run's time left at 62 ranks, about
   3-3.5 h (E3's earlier runs asked 11-44 min); such a floor fits a backfill
-  window less easily. About 230,000 CPU-minutes for the first acquisition,
-  about 420,000-480,000 with a second.
+  window less easily. About 230,000 CPU-minutes for the first acquisition;
+  under the stop at the balance a second, made only when the first holds
+  exactly its pick, asks for one or two more nodes (64-256 slots), about
+  20,000-70,000 more.
 - The slow-host check cannot fire on a step of about 11x: it compares the
   time outside Pair and the pair work with the segment before, and at 62
   ranks the time outside Pair (about 4 ms per step) exceeds the whole
   non-Pair part after the step. A slow host taken in the first acquisition
   stays for the run (the EPYC 7713P class is remembered and avoided).
 
-Open, for the owner: (1) whether growth should stop near the balance (a
-near-tie rule or a cap at the timer model's balance plus one band once the
-GPU sets the pace) or keep the wall-time objective with tolerance 0, which
-buys the last 10-15% of speed with about twice the CPUs; (2) a per-host
-slow-host test after every growth that added satellites; (3) a floor for
-the satellites' time from the pick's predicted time rather than the time
-left at the count held.
+Decided (owner, later 2026-10-29: "growth should stop at the balance";
+item (1) of the questions put to the owner). A growth goes no farther than
+the first candidate at or above the balance count of the model anchored on
+the current count (the timer split's; (C - b) n / (G - b) for the a/n + b
+family), and none is made once the CPU peer is the faster (balance at or
+below the count running), inside the slots held as beyond them; releases,
+reverts and a probe's return are not capped. Implemented in
+`Controller._balance_cap` (record key `balance_cap`; a hold at the balance
+reads "the balance point B ranks lies at or below the N running, so growth
+stops there"), uncommitted:
+- The first growth is not cut: the timer split's balance lies at or beyond
+  the zero-floor reach the trust region takes, C(m) = R + W n/m + M
+  (n/m)^(2/3) >= C n/m, so the cap binds only on later steps.
+- An adversarial review (three lenses, a skeptic per finding) found a
+  defect in the first version: with the balance at or below the count
+  running and no candidate between them, the cap fell on the next count
+  above it, one step past the balance (balance equal to n always). Fixed:
+  a balance at or below n caps at n.
+- Replayed on all 17 E3 jobs (cluster/e3_replay.py, exact and closed,
+  HEAD against the working tree): every exact consult decides as before
+  (the same consults differ from the runs, for older-code reasons); the
+  holds of runs 15 and 16 at 242 now give the balance (214-226) as their
+  reason instead of the gain gate on 442. The closed loops keep every path
+  and wall time except job 13's, which takes 506 -> 946 earlier (718.7
+  against 725.6 s): a count the cap newly admits is credited with the
+  exchanges since the count launched, as one the trust region newly admits.
+- Emulated through `consult` on synthetic wide-case telemetry (290 runs):
+  the first growth to 638-765; with four 192-core nodes held (830) the run
+  moves to 828 and stays (step efficiency 0.89-0.94); with exactly the pick
+  held a lazy-gated second step after 17,000-43,000 exchanges ends at
+  828-1,020 md ranks (1,250-1,540 atoms per rank, md 4-10% faster than the
+  GPU, step efficiency 0.84-0.88) where the old rule ended at 1,276-1,530
+  (0.55-0.64), in the same wall time (-0.9% to +1.4%); with a transition
+  20 s dearer, 3 of 12 runs stay at the first count, md 13-15% slower than
+  the GPU (as under the old rule).
+- Six unit tests encoded growth past the balance and were adapted
+  minimally (test_controller.py: the 63/126 trust-region test, the head-room
+  test, the excess-refutes-the-scatter test, two tie tests and the
+  lazy-waived test); their new assertions were mirrored on synthetic calls
+  of the fixed code, and the tests were not run (owner rule).
+- A rollover or flat fit (telemetry without the LAMMPS timers) computes no
+  balance, so no cap; every E3 rollover fit had its minimum above G (no
+  balance exists there), and production telemetry carries the timers.
+- The Gate B simulator's monotone rows were judged against use-all; where
+  use-all lies past the balance the rule now gives up that head room by
+  design (a2: 0.62% predicted at 506); the simulator was not re-run.
+
+Open, for the owner: (2) a per-host slow-host test after every growth that
+added satellites; (3) a floor for the satellites' time from the pick's
+predicted time rather than the time left at the count held.
 
 E3 settings (cluster/README.md, section 8): commit and push
 `example_couette_wide/` and the cluster/ changes; on the cluster pull and
@@ -3886,6 +3935,7 @@ cores, one GPU):
 
 | Date | Decision | Consequence |
 | --- | --- | --- |
+| 2026-10-29 | Owner: "growth should stop at the balance". A growth goes no farther than the first candidate at or above the balance count of the model anchored on the current count (the timer split's, else (C - b) n / (G - b)), and none is made once the CPU peer is the faster, inside the slots held as beyond them; releases, reverts and a probe's return are not capped; a rollover or flat fit (no timers) gives no balance and so no cap. With the imbalance scatter calibrated the fastest predicted count lay at the trust region's edge, about twice the CPUs for a few percent of the cycle. Qualifies decision (1) of 2026-09-25: past the balance the controller now gives up predicted speed. | `controller._balance_cap`, record key `balance_cap`, hold text "growth stops there"; Status 2026-10-29. |
 | 2026-10-25 | Owner, after a survey of other allocators' scaling models: the CPU service at a count not measured is split by the LAMMPS timers (work as 1/n, Comm as the sub-domain surface with its own value on several nodes, the rest held), nothing fitted; a/n + b stays for telemetry without timers. | `controller._fit_timers`, `Policy.timers`; `e3_replay.py --timers-off`; Status 2026-10-25, timer split. |
 | 2026-10-20 | Owner: a growth step may take several whole nodes in one boundary, as many as the trust region (2x the largest count measured) admits; the lazy gate stays as it is; held nodes are sized as they are (per-candidate node counts from the manager) and the CUSUM's scale ignores bursts. The replay is kept as `cluster/e3_replay.py`. | `controller._pool`, `mapped_nodes`, `_without_bursts`; `manager.nodes_for`, `growth_boundary`; Status 2026-10-20. |
 | 2026-10-18 | Owner: E3's comparison adds the queue wait of the equivalent static k-node job, option A: probe jobs asking what each static job would measure the wait, and the run time comes from E3's measured cycles. The static baseline stays one launch: its start-up transient is the one auto's first segment shows, and E0's launch effect does not appear in E3. | `cluster/queue_survey.sh`, `cluster/queue_report.py`, `e3_report.py` comparison; Status 2026-10-18. |
@@ -3919,8 +3969,9 @@ cores, one GPU):
 
 The goal is a framework feature, not a one-off: a MUI-coupled pair of
 solvers (MD, DPD, SPH, FEM, CFD) that runs for hours starts at a derived CPU
-allocation, reaches the allocation with the shortest predicted wall time in
-a few segment boundaries, using the production run itself as the probe,
+allocation, reaches the allocation with the shortest predicted wall time up
+to the balance point (growth stops at the first candidate at or above it;
+owner, 2026-10-29) in a few segment boundaries, using the production run itself as the probe,
 then holds, with the physics checked across every transition. The workloads
 of interest are Couette channels at large particle counts. Their load is
 steady; the one regime change in most runs is the switch from uncoupled
@@ -4299,7 +4350,11 @@ before the first change; revert-and-ban; topology ceiling).
   with lazy capacity provisioning; the ceiling is still a slot count. The
   repair of 2026-09-26 fixed the floor fit's identification and added an
   imbalance-dependent cycle gap; the missed simulator targets keep P0.2
-  open.
+  open. Since 2026-10-29 growth stops at the first candidate at or above
+  the balance point (owner), so the rule's growth target is again Ko's
+  equal-time count; what it adds over Ko is when and whether to move (the
+  expected-gain and lower-bound gates, persistence, verification, the trust
+  region), not where growth ends.
 - Structural caution about g1: the observed growth of the accelerator
   peer's MUI work with n (+0.064 to +0.082 ms/rank at n = 2-6 on the host -O0
   desktop build; 0.008-0.012 ms/rank on Palmetto at -O3) comes from
@@ -4452,9 +4507,11 @@ between-segment variance; that check is part of E0.
 
 Under the wall-time decision P1.1 reduces to one rule for both modes: static
 and elastic minimize predicted wall time, elastic grows while predicted wall
-time falls, the balance point caps useful ranks, and the tolerance is 0
-(P0.2). Using fewer ranks than the wall-time optimum is never chosen to save
-cost. Operationally, cluster runs pass the P0.8 developer option until
+time falls, growth stops at the first candidate at or above the balance
+point (owner, 2026-10-29), and below it the tolerance is 0 (P0.2). Below the
+balance, fewer ranks than the wall-time optimum are never chosen to save
+cost; past it the few percent of the cycle that about twice the CPUs would
+still save are not bought. Operationally, cluster runs pass the P0.8 developer option until
 Gate C is verified.
 
 P2, later:
@@ -4638,7 +4695,13 @@ shrink are both handled.
 
 What is implemented (Gate B, `mscouple/controller.py`, held by the manager
 and consulted in process after each window; the module docstring is the
-full statement): the objective is wall time, pick tolerance 0. Each
+full statement): the objective is wall time, pick tolerance 0 below the
+balance point; since 2026-10-29 (owner) a growth goes no farther than the
+first candidate at or above the balance count of the model anchored on the
+current count, and none is made once the CPU peer is the faster
+(`_balance_cap`), because past it a larger count only trims the expected
+maximum of the two services, a few percent of the cycle for about twice
+the CPUs. Each
 measured count keeps its stationary operating point (median cycle and each
 peer's active service, autocorrelation-corrected standard errors); the
 between-segment variance pools same-count segments and the regimes a
@@ -4674,7 +4737,10 @@ region: inside the slots held, from n_min/2 to 2 x the largest count
 observed (held slots are free, so the review's "n + one node" bound is
 applied only above them, where one whole node per boundary was the limit
 until 2026-10-20; since then the factor alone applies there too; a 4-node
-reservation can step 121 -> 242 in one boundary). Verification
+reservation can step 121 -> 242 in one boundary; since 2026-10-25 it also
+reaches the zero-floor balance estimate n C/G when that lies farther, and
+since 2026-10-29 growth inside it ends at the first candidate at or above
+the balance count). Verification
 over matched windows with the relaunch variance measured across
 same-count boundaries: a growth fails when significantly slower (an
 inconclusive slowdown waits for more windows), a release unless no
@@ -5053,7 +5119,8 @@ product GPU path went from 2 ranks to its balance point of 3 (a balance point
 of the host -O0 desktop GPU build, Status 2026-10-13) at the first
 proposed change. With the Gate B code that change was verified over
 matched windows (-26.1% with the repaired code); the repaired code then
-tried 6 ranks on predicted head room, measured no significant gain, and
+tried 6 ranks on predicted head room (a move past the balance that the
+rule of 2026-10-29 no longer makes), measured no significant gain, and
 after a host-side step at 6 released to 3, verified faster, ending on the
 count measured fastest; every boundary was a stop both fixes agreed (Steps
 1, 6, 7; evidence register). Failure, time-limit and continuation handling
@@ -5087,11 +5154,13 @@ stated):
    Wang 2023, DYFLOW and Colza (in situ), and SC '25 ICON (static CPU/GPU).
 2. **Decision rule (after P0.2 and P1.4).** A combination of known pieces:
    online-measured transition cost with a same-count null relaunch, a
-   prediction-variance LCB, region bans and grid-aware candidates, with
+   prediction-variance LCB, region bans, grid-aware candidates and, since
+   2026-10-29, Ko's equal-time balance point as the end of growth, with
    constants adopted from lazy capacity provisioning. An ablation on the same
    runs shows it avoids the false or futile moves of a Wang-style
-   point-estimate gate, a Ko/MMCT equal-time rule, a DS2-style one-shot
-   inversion and a ParEfficiency threshold policy.
+   point-estimate gate, a Ko/MMCT equal-time rule that moves to the balance
+   point at once, a DS2-style one-shot inversion and a ParEfficiency
+   threshold policy.
 3. **Regime map, measured on the cluster.** Where malleability pays over
    both static at start and use-all (rollover inside the ceiling, a fixed-peer
    cost that grows with n); what it costs elsewhere (target within about 1%

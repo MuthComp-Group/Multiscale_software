@@ -11,8 +11,10 @@
 #           trust region admits (2x the largest count measured; owner,
 #           2026-10-20), while the step's predicted saving over the rest of the
 #           run repays its transition plus the saving the satellite's wait
-#           defers (P1.1), and stopping where it no longer does or md stops
-#           getting faster.
+#           defers (P1.1), and stopping where it no longer does, where md
+#           stops getting faster, or at the balance (no farther than the
+#           first candidate at or above the count where md meets the GPU's
+#           pace; owner, 2026-10-29).
 #   static  the count -np auto starts at (the derived start, 62 on a 64-core
 #           node) on the job's node for the whole run (--no-grow, one
 #           segment): the user's line without growth, the one-node baseline
