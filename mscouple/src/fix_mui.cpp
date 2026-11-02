@@ -183,6 +183,7 @@ FixMUI::FixMUI(LAMMPS *lmp, int narg, char **arg) :
     last_cycle(std::numeric_limits<long long>::min()),
     talks_to_peer(true),
     opt_out_pending(false),
+    receive_sums({0.0, 0.0, 0.0, 0.0}),
     monitor_enabled(false),
     monitor_file(nullptr),
     monitor_window(100),
@@ -951,22 +952,80 @@ void FixMUI::push_atom_fields()
 
 /* ---------------------------------------------------------------------- */
 
+/* ----------------------------------------------------------------------
+   a region's bounding box, valid where LAMMPS computes one (an interior
+   region of fixed shape and position) and the region has no open face,
+   since match() accepts every point for an open region
+------------------------------------------------------------------------- */
+
+FixMUI::RegionBox FixMUI::region_box(const Region *region)
+{
+  RegionBox box;
+  box.valid = region->bboxflag && region->interior && !region->dynamic && !region->varshape &&
+      !region->openflag;
+  if (box.valid) {
+    box.lo = {region->extent_xlo, region->extent_ylo, region->extent_zlo};
+    box.hi = {region->extent_xhi, region->extent_yhi, region->extent_zhi};
+  }
+  return box;
+}
+
+/* ----------------------------------------------------------------------
+   region->match for one atom, which an atom outside a valid bounding box
+   skips: the box contains the region, so the result is match()'s
+------------------------------------------------------------------------- */
+
+bool FixMUI::in_region(Region *region, const RegionBox &box, const double *xi)
+{
+  if (box.valid &&
+      (xi[0] < box.lo[0] || xi[0] > box.hi[0] || xi[1] < box.lo[1] || xi[1] > box.hi[1] ||
+       xi[2] < box.lo[2] || xi[2] > box.hi[2]))
+    return false;
+  return region->match(xi[0], xi[1], xi[2]) != 0;
+}
+
+/* ----------------------------------------------------------------------
+   mean mode, one pass over the local atoms: the push region's sums, which
+   rank 0 pushes as the mean, and, when this peer receives, the receive
+   region's atoms and velocity sums for apply_mean_sample. Nothing moves the
+   atoms or changes their velocities between the two, so recording them
+   here gives the sums and the atoms a second and third pass would; the
+   additions run in the same order, so the results are the same to the bit.
+   The bounding boxes keep the region match to the atoms inside them: a
+   peer with one rank and many atoms (an accelerator peer) would otherwise
+   test every atom three times per exchange on one host core.
+------------------------------------------------------------------------- */
+
 void FixMUI::push_mean_fields()
 {
   double **x = atom->x;
   double **v = atom->v;
   double **f = atom->f;
   int *mask = atom->mask;
+  const int nlocal = atom->nlocal;
   double local[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   double global[7];
+  const RegionBox push_box = region_box(push_region);
+  const RegionBox receive_box = region_box(receive_region);
+  const bool receives = receive_fields != FIELD_NONE;
+  receive_atoms.clear();
+  receive_sums.fill(0.0);
 
-  for (int i = 0; i < atom->nlocal; i++) {
-    if (!(mask[i] & groupbit) || !push_region->match(x[i][0], x[i][1], x[i][2])) continue;
-    for (int dim = 0; dim < 3; dim++) {
-      if (send_fields & FIELD_VELOCITY) local[dim] += v[i][dim];
-      if (send_fields & FIELD_FORCE) local[3 + dim] += f[i][dim];
+  for (int i = 0; i < nlocal; i++) {
+    if (!(mask[i] & groupbit)) continue;
+    if (in_region(push_region, push_box, x[i])) {
+      for (int dim = 0; dim < 3; dim++) {
+        if (send_fields & FIELD_VELOCITY) local[dim] += v[i][dim];
+        if (send_fields & FIELD_FORCE) local[3 + dim] += f[i][dim];
+      }
+      local[6] += 1.0;
     }
-    local[6] += 1.0;
+    if (receives && in_region(receive_region, receive_box, x[i])) {
+      receive_atoms.push_back(i);
+      for (int dim = 0; dim < 3; dim++)
+        if (component_mask & (1 << dim)) receive_sums[dim] += v[i][dim];
+      receive_sums[3] += 1.0;
+    }
   }
 
   MPI_Allreduce(local, global, 7, MPI_DOUBLE, MPI_SUM, world);
@@ -1144,7 +1203,10 @@ void FixMUI::broadcast_peer_sample(PeerSample &sample)
   sample.stop = static_cast<long long>(packed[7]);
 }
 
-/* ---------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------
+   mean mode: the uniform shift and the force impulse, on the receive
+   region's atoms and from the sums push_mean_fields recorded this callback
+------------------------------------------------------------------------- */
 
 void FixMUI::apply_mean_sample(const PeerSample &sample)
 {
@@ -1153,22 +1215,11 @@ void FixMUI::apply_mean_sample(const PeerSample &sample)
   const std::array<double, 3> &force = sample.force;
   if (available_fields == FIELD_NONE) return;
 
-  double **x = atom->x;
   double **v = atom->v;
-  int *mask = atom->mask;
-  double local[4] = {0.0, 0.0, 0.0, 0.0};
   double global[4];
 
   if (available_fields & FIELD_VELOCITY) {
-    for (int i = 0; i < atom->nlocal; i++) {
-      if (!(mask[i] & groupbit) ||
-          !receive_region->match(x[i][0], x[i][1], x[i][2]))
-        continue;
-      for (int dim = 0; dim < 3; dim++)
-        if (component_mask & (1 << dim)) local[dim] += v[i][dim];
-      local[3] += 1.0;
-    }
-    MPI_Allreduce(local, global, 4, MPI_DOUBLE, MPI_SUM, world);
+    MPI_Allreduce(receive_sums.data(), global, 4, MPI_DOUBLE, MPI_SUM, world);
     if (global[3] == 0.0) return;
   }
 
@@ -1181,13 +1232,12 @@ void FixMUI::apply_mean_sample(const PeerSample &sample)
           velocity_relaxation * (target - global[dim] / global[3]);
     }
 
-  for (int i = 0; i < atom->nlocal; i++)
-    if ((mask[i] & groupbit) && receive_region->match(x[i][0], x[i][1], x[i][2])) {
-      for (int dim = 0; dim < 3; dim++)
-        if (component_mask & (1 << dim)) v[i][dim] += velocity_increment[dim];
-      if (available_fields & FIELD_FORCE)
-        apply_values(i, velocity, force, FIELD_FORCE);
-    }
+  for (const int i : receive_atoms) {
+    for (int dim = 0; dim < 3; dim++)
+      if (component_mask & (1 << dim)) v[i][dim] += velocity_increment[dim];
+    if (available_fields & FIELD_FORCE)
+      apply_values(i, velocity, force, FIELD_FORCE);
+  }
 }
 
 /* ---------------------------------------------------------------------- */

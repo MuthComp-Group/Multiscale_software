@@ -34,7 +34,8 @@ eleventh window when the segment runs longer); a count it never ran replays
 the run's last segment, its bursts at the median, with the CPU peer's active
 service scaled by the controller's last fit md(n) = a/n + b and the cycle
 never below the accelerator's busy time (the CPU peer waits the rest at the
-barrier), its Pair and Neigh timers scaled by the template's count over n
+barrier; below the template's count its added service first takes its own
+wait beyond the handoff the accelerator waits too, since 2026-11-02), its Pair and Neigh timers scaled by the template's count over n
 and its Comm timer taking what md(n) leaves beside the template's rest: a
 model estimate, the run's own a/n + b, not the timer split. A replacement
 of hosts a comm excess blamed is refused (the replay has no telemetry of
@@ -184,6 +185,15 @@ class Run:
                 held_ranks=held, periodic=self.periodic, dimension=self.dimension)})
         return self._candidates[key]
 
+    def grid_counts(self, ceiling):
+        """Every grid-good count up to ceiling, without the node bands (Manager.grid_counts, 2026-11-02)."""
+        key = ("all", ceiling)
+        if key not in self._candidates:
+            self._candidates[key] = sorted({int(c) for c in self._grid.candidates(
+                ceiling, self.lengths, self.cutoff, pinned=self.pinned, node_slots=None, min_ranks=1,
+                periodic=self.periodic, dimension=self.dimension)})
+        return self._candidates[key]
+
     def ranks(self, seg):
         return int(self.segments[seg]["ranks"][self.cpu])
 
@@ -257,6 +267,9 @@ def exact(run, C, M, policy):
     # 2026-10-30, Manager.slow_core_finding): the hosts the CPU peer ran on that the segment before did
     # not, against those both ran on, from the per-host timers of the windows revealed
     slow_cores = "slow_hosts" in inspect.signature(C.Controller.consult).parameters and hasattr(M, "slow_cores")
+    # every grid-good count, from which a growth stops at the balance count (since 2026-11-02,
+    # Manager.grid_counts)
+    grids = "grid_counts" in inspect.signature(C.Controller.consult).parameters
 
     def hosts_of(seg):
         return {str(h).split(".", 1)[0] for h in ((run.segments.get(seg) or {}).get("hosts") or {}).get(run.cpu, {})}
@@ -318,7 +331,7 @@ def exact(run, C, M, policy):
             cands = [n] if c["null"] else run.candidates(c["ceiling"], c["held"])
             nodes = int(run.segments.get(seg, {}).get("nodes") or 1)
             mapped = run.nodes_held(c, cands, nodes) if mapping else None
-            extra = {}
+            extra = {"grid_counts": run.grid_counts(c["ceiling"])} if grids else {}
             if slow_cores and seg > 0:
                 added, both = sorted(hosts_of(seg) - hosts_of(seg - 1)), sorted(hosts_of(seg) & hosts_of(seg - 1))
                 if added:
@@ -406,6 +419,7 @@ class Loop:
         # the node counts as the manager of the code passes them: per candidate (since 2026-10-20), or the
         # nodes held plus one, a boundary that adds one node's slots
         self.mapping = "{count: node count}" in (C.Controller.consult.__doc__ or "")
+        self.grids = "grid_counts" in inspect.signature(C.Controller.consult).parameters
 
     @staticmethod
     def calm(wins):
@@ -425,7 +439,8 @@ class Loop:
 
     def synthetic(self, m):
         """The template with the CPU peer's active service scaled to md(m), the cycle never below the
-        accelerator's busy time (the CPU peer waits the rest at the barrier), and its timers split as
+        accelerator's busy time (the CPU peer waits the rest at the barrier) and, below the template's
+        count, longer only by what the CPU peer's wait beyond the handoff cannot take, and its timers split as
         the template's: Pair and Neigh scaled as equal cores share the same work (template count / m;
         the pair-work test reads Pair), the rest of the service held, and Comm taking what remains of
         md(m) (the timer split reads the three); where md(m) leaves less than the scaled work beside the
@@ -437,7 +452,16 @@ class Loop:
             a, b = dict(a), dict(b)
             active = a["cycle_ms_mean"] - a["barrier_ms_mean"]
             saving = active * (1.0 - f)
-            delta = min(saving, b["barrier_ms_mean"]) if saving > 0 else saving
+            if saving > 0:
+                delta = min(saving, b["barrier_ms_mean"])
+            else:
+                # fewer ranks than the template: the CPU peer's added service first takes its wait for
+                # the accelerator beyond the handoff both peers wait (the accelerator's barrier), and
+                # only the rest lengthens the cycle (2026-11-02; before, all of it did, which an
+                # accelerator-bound template such as E3 job 19021762's 957 does not support: md waited
+                # 0.81 ms there, the GPU 0.18 ms). A CPU-bound template has no such wait: as before.
+                slack = max(a["barrier_ms_mean"] - b["barrier_ms_mean"], 0.0)
+                delta = min(saving + slack, 0.0)
             a["cycle_ms_mean"] -= delta
             a["barrier_ms_mean"] += saving - delta
             b["cycle_ms_mean"] -= delta
@@ -581,7 +605,8 @@ class Loop:
                     geometry=dict(run.geometry), node_slots=run.node_slots,
                     new_nodes=self.nodes_for(caps, held, cands) if self.mapping else len(caps) + 1,
                     launch_path="hostfile-ssh" if beyond else None,
-                    acquisition_s=(acq_known if acq_known is not None else self.bound) if beyond else None)
+                    acquisition_s=(acq_known if acq_known is not None else self.bound) if beyond else None,
+                    **({"grid_counts": run.grid_counts(ceiling)} if self.grids else {}))
                 if res["action"] == "replace":
                     # the manager blames the hosts this boundary added (no class information here: all of
                     # them) and records a comm_excess event; the replay has no telemetry of other hosts at

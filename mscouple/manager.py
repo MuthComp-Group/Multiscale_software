@@ -267,7 +267,8 @@ STATE_VERSION = 1           # run.json layout
 
 
 SATELLITE_PATH = "hostfile-ssh"     # the launch path of a segment that reaches satellite nodes
-CONSULT_EXTRAS = ("new_nodes", "launch_path", "acquisition_s")   # optional consult keywords (P1.1)
+# optional consult keywords (P1.1; grid_counts, the balance count, 2026-11-02)
+CONSULT_EXTRAS = ("new_nodes", "launch_path", "acquisition_s", "grid_counts")
 
 
 def duration_text(seconds):
@@ -1350,6 +1351,7 @@ class Manager:
         # taken once per segment from its status, and the candidate counts derived from it.
         self.geometry, self.geometry_segment = None, None
         self._candidates, self._candidates_key = None, None
+        self._grid_counts, self._grid_counts_key = None, None
         self.start_checked = False
         self.start_snap = None                # candidate replacing a derived start that is not one
         self.start_snap_from = None           # that derived start
@@ -1627,7 +1629,8 @@ class Manager:
         try:
             consult = self.controller().consult
             new_nodes, path, acquisition = boundary if boundary is not None else self.growth_boundary(candidates)
-            extras = dict(new_nodes=new_nodes, launch_path=path, acquisition_s=acquisition)
+            extras = dict(new_nodes=new_nodes, launch_path=path, acquisition_s=acquisition,
+                          grid_counts=self.grid_counts())
             taken = self.consult_keywords(consult)
             slow = self.slow_core_finding(segment)
             if slow is not None and self.takes_slow_hosts(consult):
@@ -1863,6 +1866,32 @@ class Manager:
                          f"pinned processors factors {pins}, {held} held, node {self.node_slots} slots)")
             self._candidates, self._candidates_key = counts, key
         return self._candidates
+
+    def grid_counts(self):
+        """Every grid-good count up to the reachable ceiling, without candidates' node bands, else None.
+
+        The controller's growth stops at the first of them at or above the
+        balance (consult's grid_counts, owner 2026-11-02), so the pick may lie
+        between two whole nodes' candidates beyond the slots held; a satellite
+        of spare cores asks for just the slots it needs. None before the box
+        is known or when candidates() is unavailable.
+        """
+        if self.candidates() is None:
+            return None
+        ceiling = self.reachable_ceiling()
+        key = (self.geometry, ceiling)
+        if key != self._grid_counts_key:
+            lengths, cutoff, pinned, periodic, dimension = self.geometry
+            try:
+                self._grid_counts = sorted(set(int(c) for c in grid_module().candidates(
+                    ceiling, lengths, cutoff, pinned=pinned, node_slots=None, min_ranks=1,
+                    periodic=periodic, dimension=dimension)))
+            except Exception as exc:   # noqa: BLE001 - growth then stops at a whole node's candidate
+                self.say(f"grid counts unavailable ({type(exc).__name__}: {str(exc)[-200:]}); "
+                         f"growth stops at whole nodes' candidates")
+                self._grid_counts = None
+            self._grid_counts_key = key
+        return self._grid_counts
 
     def grid_text(self, count):
         """'4x5x3 grid, ghost/owned 0.93' for the log, from grid.py."""
@@ -3966,8 +3995,11 @@ class Manager:
                         # probe left, grid-good or not: the controller's documented exceptions to
                         # G1's candidate rule (the count running, the count a failed change left
                         # and the count a probe left are always allowed; any other choice is a
-                        # candidate), and the start snap moves a derived start off the grid later
-                        choice = self.to_candidate(choice, "controller pick")
+                        # candidate), and the start snap moves a derived start off the grid later;
+                        # the balance count is grid-good off the node bands (owner, 2026-11-02)
+                        exact = (result.get("record") or {}).get("balance_count")
+                        if not (choice == exact and choice in (self.grid_counts() or ())):
+                            choice = self.to_candidate(choice, "controller pick")
                     elif self.start_snap_due(result, n):
                         choice = self.start_snap
                         why = ("it breaks the pinned processors factors" if self.start_snap_pinned

@@ -410,13 +410,14 @@ class FakeController:
     def consult(self, segment_dir, current_ranks, applied_ranks, remaining_cycles, held_ceiling,
                 reachable_ceiling, candidates=None, transition_cost_s=None, transition_cost_source="prior",
                 segment_index=0, geometry=None, node_slots=None, new_nodes=None, launch_path=None,
-                acquisition_s=None):
+                acquisition_s=None, grid_counts=None):
         call = dict(segment_dir=segment_dir, current_ranks=current_ranks, applied_ranks=applied_ranks,
                     remaining_cycles=remaining_cycles, held_ceiling=held_ceiling,
                     reachable_ceiling=reachable_ceiling, candidates=candidates,
                     transition_cost_s=transition_cost_s, transition_cost_source=transition_cost_source,
                     segment_index=segment_index, geometry=geometry, node_slots=node_slots,
-                    new_nodes=new_nodes, launch_path=launch_path, acquisition_s=acquisition_s)
+                    new_nodes=new_nodes, launch_path=launch_path, acquisition_s=acquisition_s,
+                    grid_counts=grid_counts)
         path = pathlib.Path(segment_dir) / "md_monitor.jsonl"
         call["windows"] = len(path.read_text().splitlines()) if path.exists() else 0
         self.calls.append(call)
@@ -2612,7 +2613,7 @@ class ConsultExtrasTests(unittest.TestCase):
             m.say = lambda msg: None
             m.seg_dir(0).mkdir()
             m.consult_controller(0, 100)
-            self.assertEqual({k: fake.calls[-1][k] for k in mgr.CONSULT_EXTRAS},
+            self.assertEqual({k: fake.calls[-1][k] for k in ("new_nodes", "launch_path", "acquisition_s")},
                              dict(new_nodes=None, launch_path=None, acquisition_s=None))
             m.log.close()
             m.records.close()
@@ -2627,7 +2628,7 @@ class ConsultExtrasTests(unittest.TestCase):
             m.consult_controller(0, 100)
             # one base node held: a boundary beyond it runs on 2 nodes over the hostfile launch, and until
             # an acquisition is measured it waits the pool's declared bound
-            self.assertEqual({k: fake.calls[-1][k] for k in mgr.CONSULT_EXTRAS},
+            self.assertEqual({k: fake.calls[-1][k] for k in ("new_nodes", "launch_path", "acquisition_s")},
                              dict(new_nodes=2, launch_path="hostfile-ssh",
                                   acquisition_s=elastic.acquisition_bound_s()))
             self.assertEqual(m.acquisition_estimate(), (elastic.acquisition_bound_s(), "bound"))
@@ -2651,7 +2652,7 @@ class ConsultExtrasTests(unittest.TestCase):
             # no idle node left: nothing beyond the slots held
             pool.idle = 0
             m.consult_controller(0, 100)
-            self.assertEqual({k: fake.calls[-1][k] for k in mgr.CONSULT_EXTRAS},
+            self.assertEqual({k: fake.calls[-1][k] for k in ("new_nodes", "launch_path", "acquisition_s")},
                              dict(new_nodes=None, launch_path=None, acquisition_s=None))
             m.log.close()
             m.records.close()
@@ -2674,8 +2675,8 @@ class ConsultExtrasTests(unittest.TestCase):
             for _ in range(3):
                 result = m.consult_controller(0, 100)
                 self.assertNotIn("error", result)
-            self.assertEqual(lines, ["controller: consult takes no new_nodes, launch_path, acquisition_s; "
-                                     "called without"])
+            self.assertEqual(lines, ["controller: consult takes no new_nodes, launch_path, acquisition_s, "
+                                     "grid_counts; called without"])
             self.assertEqual(len(fake.calls), 3)
             m.log.close()
             m.records.close()

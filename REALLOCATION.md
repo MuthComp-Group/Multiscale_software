@@ -143,7 +143,13 @@ wide-case jobs (2026-10-30) grew 62 -> 574 -> 638 md ranks on A100 (7.28x
 in wall time against 62 static) and 28 -> 418 -> 468 on V100; md's own
 step scaled with its ranks, the exchange did not, because the one GPU rank
 handled one MUI message per md rank. On 2026-11-02 the owner had only md
-rank 0 exchange with the peer in mean mode (Status 2026-11-02).
+rank 0 exchange with the peer in mean mode; its first run (`example_couette`,
+E3 job 18977385) kept the GPU rank's receive work flat at about 0.013 ms
+from 62 to 238 md ranks and shortened the final cycle 4.7%, at 1.86x in
+wall time because its satellites started slowly. On the wide case (E3 job
+19021762) it grew 62 -> 574 -> 957 md ranks and finished in 1,190 s,
+against 1,622 s at 638 before the change, with the GPU rank now the slower
+peer (Status 2026-11-02).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -235,6 +241,187 @@ rank 0 exchange with the GPU peer in mean mode ("yes implement option 1").**
   unchanged, so `cluster/e3_replay.py` replays are unaffected.
 - Next (owner): commit and push; on the cluster `git pull --ff-only`,
   `sbatch cluster/job_build.slurm` (both targets), then a wide-case E3 job.
+
+**First run of the change: E3 job 18977385 (2026-11-02, 510500b0, the
+owner's commit of the above), `example_couette` at 50,000 exchanges, auto
+and static at 62, inputs identical to job 16's but for the fix's name. The
+handshake works and the GPU rank's MUI cost no longer grows with md ranks;
+the wall-time ratio fell to 1.86x because the satellites started slowly.**
+
+- Health: both runs rc 0, no hang at a first exchange, no dangerous build.
+  After each launch's first window the GPU rank's commit reaches one md
+  rank (`peers_committed` 1, the md count in the first window) and sends
+  270 bytes per exchange instead of 270 per md rank; md sends 270 instead
+  of 270 plus 33 per other rank.
+- Against job 16 at 62 / 126 / about 240 md ranks (window medians): the GPU
+  rank's receive work inside the barrier 0.058 / 0.131 / 0.316 ->
+  0.015 / 0.013 / 0.011 ms; its MUI work 2.60 / 2.57 / 2.79 ->
+  2.52 / 2.38 / 2.36 ms; its active service at the end 8.59 -> 8.15 ms;
+  md's wait at the end 1.06 -> 0.50 ms; the cycle at the final count
+  9.06 ms (242) -> 8.63 ms (238), 4.7% shorter, with md (8.1 ms) and the
+  GPU (8.15 ms) now at the balance. The broadcast adds 0.02 ms to md's
+  barrier on one node and 0.04-0.07 ms on two, under 0.5% of the cycle.
+  Job 15 agrees with job 16.
+- Physics: the static runs' final velocity profiles match job 16's within
+  the scatter (DPD 0.632 against 0.637 at z = 15.0, 0.413 against 0.414 at
+  z = 14.0).
+- Path: 62 -> 126 onto node0611 (EPYC 7543, the only whole idle node in
+  the pool), whose comm excess was caught and replaced by node0445 (EPYC
+  9654, blame confirmed: 14.3 against 17.7 ms), then 238 inside that node,
+  held at the balance (241). Auto 705 s against static 1,309 s, 1.86x (job
+  16: 607 against 1,293 s, 2.13x). The two satellites started 131 s and
+  165 s after sbatch, against 10-15 s in jobs 15 and 16, so the final count
+  came at exchange 18,005 instead of 9,024; the change itself is worth
+  about 14 s here (0.43 ms over about 32,000 exchanges).
+- At about 240 md ranks the old receive cost was 0.3 ms; the wide case,
+  where it was 1.82 ms at 638 md ranks, is the test of the gain.
+
+**The wide case on the change: E3 job 19021762 (2026-11-02, 510500b0),
+`example_couette_wide` at 100,000 exchanges, auto only; the static run at
+62 is job 18769069's (same inputs, 11,802 s). The run grew 62 -> 574 -> 957
+md ranks, past the old run's 638, and finished in 1,190 s against that run's
+1,622 s (27% shorter), about 9.9x against the static run at 62. The GPU
+rank's receive work stays flat, and the final cycle is the GPU's.**
+
+- Health: rc 0, no dangerous build, no error line. The handshake held on
+  13 nodes: after each launch's first window the GPU rank's commit reaches
+  one md rank and sends 270 bytes per exchange.
+- Against job 18769069 (window medians, old at 574 / 638 -> new at 574 /
+  957): the GPU rank's receive work inside the barrier 1.52 / 1.82 ->
+  0.021 / 0.025 ms; its MUI work 3.56 / 3.77 -> 2.55 / 2.51 ms; its active
+  service 10.19 / 9.93 -> 8.82 / 8.73 ms; md's wait 1.01 / 1.75 ->
+  0.16 / 0.81 ms. At 574 the cycle is 13.01 ms against 14.43 (10% shorter;
+  the old 574 segment held 10 windows). At 62 nothing changed: 116.71 ms
+  against 115.59 (auto) and 116.86 (static); the broadcast adds 0.024 ms to
+  md's barrier.
+- Final count: 957 md ranks at 8.92 ms per exchange against 638 at
+  13.76 ms (35% shorter). md is active 8.1 ms (the fit, 7,068/n + 0.64 ms,
+  gives 8.0) and the GPU rank 8.73 ms (solver 6.22, MUI work 2.50), so md
+  waits 0.81 ms and the GPU 0.18 ms. At 574 the GPU's 8.8 ms put the
+  balance at 902 and capped the step at 957, the first candidate above it;
+  in the old run the GPU's 10.2 ms put it at 795. Measured at 957, the
+  balance is 880, and the run held there.
+- Predictions: 62 -> 574 predicted 18.0 ms, measured 13.0; 574 -> 957
+  predicted 9.7 ms (lower bound on the saving 24.0%), measured 8.9. The old
+  run's 574 -> 638 was predicted 13.4 and measured 13.8, and its step to 828
+  was refused within the noise (lower bound -5.9 ms). This run did not meet
+  the hold that candidate A (on hold) was proposed for.
+- Path: the pool held no whole idle node, so both satellites took spare
+  cores of partly used nodes. The first took 512 slots on five EPYC 9654
+  nodes and started 76 s after sbatch. The second took 383 slots on four
+  Xeon 8358 and three EPYC 9654 nodes and started after 50 s. Per-host solver
+  means of 6.8-7.7 ms show no slow host and no blame. Wall: 210 s at 62
+  (start-up, null relaunch, 1,424 exchanges), 191 s at 574 (12,490
+  exchanges), 789 s at 957 (86,086 exchanges). The step to 957 came at
+  exchange 13,914, once the lazy rule had seen 957's would-be saving cover
+  its transition (32.8 of 35.4 s). CPU-hours: 246.5, against the old auto
+  run's 257.4.
+- A static run at 957 from the start takes about 990-1,010 s: 100,000
+  exchanges at the GPU's 8.72 ms or the measured 8.92 ms, plus the 116 s job
+  18769069's static run spent outside its steady cycles. Auto ran about 18%
+  longer without being told the count. Such a run needs 15 nodes from the
+  start: the A100 node and 14 x 64 CPUs.
+- Physics: the DPD final profile matches job 18769069's auto and static
+  runs within the scatter (0.451 against 0.445 / 0.447 at z = 15.04; 0.207
+  against 0.206 / 0.205 at z = 14.00).
+- Queue survey `queue_20261102_123515`, planned from this job: k = 1 (202
+  min) and k = 15 (heterogeneous, 25 min), submitted 12:37-12:38. Both were
+  pending at the first read (12:40). `queue_report.py` compares time to
+  solution only for an E3 directory that holds both runs. For this one it
+  lists the waits, and the sums are by hand: auto = wait(1) + 1,190 s;
+  static at 62 = wait(1) + 11,802 s; static on 15 nodes = wait(15) + about
+  990 s.
+
+**After job 19021762: the GPU rank's 2.5 ms of coupling work and the stop
+at the balance. Owner: "Implement A, and then B if A doesnt decrease 2.5 ms.
+Do change 1 and check by replay first." Uncommitted and unrun.**
+
+- The 2.5 ms: the GPU rank's MUI work at 957 md ranks (8.73 ms active: solver
+  6.22, MUI work 2.50). The same 2.36-2.57 ms in `example_couette`, whose DPD
+  system is the same 117,208 atoms. MUI's own share is about 0.03 ms. The
+  rest is `fix mui`'s host code on the GPU rank's one core. `in.dpd` couples
+  every step (cadence 1), and each exchange made three passes over all
+  local atoms, each with a virtual region match per atom: the push-region
+  sum, then the receive-region sum and the shift. The monitor does not split
+  push from fetch, so this is read from the code and these numbers, not
+  measured.
+- A (`mscouple/src/fix_mui.{h,cpp}`, mean mode): one pass finds both
+  regions' atoms and sums. An atom outside a region's bounding box skips the
+  match: the box is used where LAMMPS computes one (`bboxflag`: interior,
+  not dynamic, not of variable shape) and the region has no open face, since
+  `match()` accepts every point for an open region. The pass records the
+  receive region's atoms and their velocity sums. After the barrier the
+  shift goes to that list, with the same 4-double `MPI_Allreduce` as before.
+  Nothing moves the atoms or changes their velocities between push and
+  apply, and the additions keep their order, so the results are the same
+  to the bit. Expected, unmeasured: 2.5 -> about 0.3-0.5 ms, the GPU 8.73 ->
+  about 6.7 ms, the balance about 880 -> 1,170 md ranks. `fix_mui.rst`
+  says that the push timer now holds the receive scan.
+- B (a `fix mui/kk` doing the sums and the shift on the device) waits for
+  the next wide job: only if the GPU rank's `mui_work_ms` stays near 2.5 ms.
+  It would also remove the host copies the fix forces each exchange (x, v,
+  mask to the host, v back: about 11 MB with ghosts, roughly 0.5-1 ms,
+  unmeasured, inside the 6.22 ms solver time).
+- Change 1 (`mscouple/controller.py`, `mscouple/manager.py`): growth stops at
+  the balance count itself. Above the slots held the candidates step in
+  whole nodes, so job 19021762's cap at a balance of 902 was 957, the first
+  node's candidate above it (893 fell 9 short). The manager now also passes
+  every grid-good count (`grid_counts`, `grid.candidates` without the node
+  bands; a new consult keyword), and the controller adds the first of them
+  at or above the balance to the pool (`_balance_count`). The cap then stops
+  the growth there. It is skipped while the candidates admit no change (the
+  null relaunch), beyond the trust region unless a pool count lies beyond it
+  too, and for banned or unreachable counts.
+  - The manager's candidate snap lets that pick through. A spare-core
+    satellite asks for just those slots; whole idle nodes still come whole,
+    and their extra slots stay held.
+  - For the lazy gate's range of counts seen, the balance count stands for
+    the count the pool would have stopped at without it. Otherwise each small
+    rise of the balance estimate would make it a newly admitted count, which
+    credits every exchange since the launch. The first replay of job 18772556
+    grew six windows early that way.
+- Exact replays, the new code against 510500b0 replayed the same way:
+  - job 19021762: 9 consults differ, all at seg02 windows 143-151. The step
+    becomes 574 -> 902 (903 once) at window 143 instead of 574 -> 957 at
+    window 151: it stops at the balance, needs 328 slots instead of 383,
+    and its transition is priced at 30.3 s instead of 35.4 s (one node
+    fewer), so the lazy gate passes eight windows sooner.
+  - job 16 (18324031): its step becomes 126 -> 238 instead of 242 (238 is
+    the first grid-good count at or above a balance of 225).
+  - job 18772556 (V100): one consult differs, window 249. The run grew
+    468 -> 888 there, because the cap had just moved to 888 and the lazy
+    gate credited that newly admitted count with every exchange. The new
+    code holds 468: 858 and the balance count lie within the pick's tie
+    tolerance, and the tie goes to the count nearer the one running.
+  - 18977385, 18769069, 18303645: decide as before. 18204268 and 18165333
+    differ from their runs by the same consults on both codes (older code).
+- Closed loops (new / 510500b0):
+  - 19021762: 62 -> 574 -> 910 in 1,294.8 s against 62 -> 574 -> 957 in
+    1,291.3 s. That is 0.3% more wall time with 47 fewer md ranks for the
+    last 79,000 exchanges, about 10 CPU-hours.
+  - 18324031: 238 in 553.8 s against 242 in 570.4 s (238 modelled).
+  - 18772556 and 18977385: unchanged.
+- Replay model corrected (`cluster/e3_replay.py`, closed loop): a count the
+  run never ran is the last segment's windows scaled by md(n). Below the
+  template's count it used to add all of the CPU peer's extra service to
+  the cycle, although at 957 md waited 0.81 ms per exchange for the GPU
+  against the GPU's 0.18 ms. The extra service now first takes md's wait
+  beyond the GPU's, and only the rest lengthens the cycle; a CPU-bound
+  template has no such wait and replays as before. Before the correction
+  the 910 path read 1,324.2 s, about 30 s from that term (0.39 ms x 78,500
+  exchanges).
+- Checked: `lammps/build` rebuilt, with no warning from the fix's own lines.
+  `fix_mui.cpp` compiled alone with `nvcc_wrapper` (CUDA 13.4,
+  `lammps/build_kk`'s flags). `py_compile` of the changed Python. Four
+  `test_manager.py` tests were adapted to the new keyword (the fake
+  controller takes `grid_counts`, the P1.1 comparisons name their three
+  keys, the older-controller log line lists `grid_counts`). They were not
+  run, and no unit test or run was (owner rule).
+- Next (owner): commit and push; on the cluster `git pull --ff-only` and
+  `sbatch cluster/job_build.slurm` (the fix changed, so both targets), then a
+  wide-case E3 job. That job reads A from the GPU rank's `mui_work_ms`
+  (2.5 ms before) and change 1 from where growth stops, with the balance
+  moved by A.
 
 ## Status 2026-10-30
 

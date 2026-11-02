@@ -300,7 +300,9 @@ mode it lasts until the rank holds the peer's sample: on ranks other than 0
 it is the wait for rank 0's broadcast (after their first exchange they make
 no MUI calls, so their commit and cleanup times are zero), and on rank 0 it
 includes that broadcast, while rank 0's fetch of the sample counts as fetch
-time. These timers
+time. In mean mode the push entry also holds the scan of receive-region,
+which the push pass makes in the same loop, and the fetch entry the shift
+applied to the atoms it found. These timers
 do not include atom-array synchronization that LAMMPS performs before the fix
 callback; compare their sum with the LAMMPS ``Modify`` timing to bound host
 synchronization and other fix overhead.
@@ -439,8 +441,13 @@ built with the bundled MUI headers. The base fix works with Kokkos styles:
 LAMMPS synchronizes the requested atom arrays to the host only on coupling
 steps, so a separate mui/kk style is not required.
 
-Mean mode reduces MUI calls and data volume, but its push and receive paths
-still perform host-side :math:`O(N_{local})` region scans. Because only
+Mean mode reduces MUI calls and data volume, but it still scans the local
+atoms on the host once per exchange. That one pass finds both regions'
+atoms, and an atom outside a region's bounding box is passed over without
+a region match. The box is used where LAMMPS computes one (an interior
+region of fixed shape and position, such as a block) and the region has no
+open face. The receive region's atoms are then shifted from that list.
+Because only
 rank 0 exchanges MUI messages in mean mode, MUI's cost per exchange does
 not grow with either application's rank count; inside each application it
 adds one broadcast to the two reductions per exchange. Atom mode adds

@@ -195,7 +195,11 @@ Growth stops at the balance (owner, 2026-10-29): a growth goes no farther
 than the first of those counts at or above the balance count, where the
 model anchored on the current count has the CPU peer's service reach the
 accelerator's measured service (``_balance``), and a balance at or below
-the current count allows none (``_balance_cap``). Past it the accelerator
+the current count allows none (``_balance_cap``). When the manager passes
+every count the grid allows (consult's grid_counts), the first of them at
+or above the balance joins those counts, so a growth beyond the slots held
+stops at the balance count instead of the next whole node's candidate
+(owner, 2026-11-02; ``_balance_count``). Past it the accelerator
 sets the pace, and a larger count only trims the expected maximum of the
 two services (the CPU peer's scatter makes the accelerator wait less
 often): with the imbalance scatter calibrated the smallest predicted cycle
@@ -1912,7 +1916,8 @@ class Controller:
     count running, the known-good count a failed change left, and the count
     a probe left, which a user's -np N or the manager's derived start may
     have put off the grid); any other choice is a member of ``candidates``
-    when they are given. Every choice but the hold is at most
+    when they are given, or the balance count, a member of ``grid_counts``
+    (``_balance_count``). Every choice but the hold is at most
     ``reachable_ceiling`` and not banned: a revert never returns a banned
     count, and the count a probe left is offered only while it is unbanned
     and reachable. The exception is a forced release when every count the
@@ -2948,7 +2953,7 @@ class Controller:
                 reachable_ceiling, candidates=None, transition_cost_s=None,
                 transition_cost_source="prior", segment_index=0, planned_ranks=None, geometry=None,
                 node_slots=None, new_nodes=None, launch_path=None, acquisition_s=None, slow_hosts=None,
-                probe=True):
+                probe=True, grid_counts=None):
         """Decide the rank count for the next segment from the telemetry so far.
 
         current_ranks: the malleable peer's count in the segment consulted;
@@ -2979,7 +2984,10 @@ class Controller:
         (_slow_core_excess); probe: name a probe of the
         release direction in a converged hold (O1) for a manager's safety
         boundary to act on; the Couette harness's command line, which has no
-        safety boundaries, passes False.
+        safety boundaries, passes False; grid_counts: optional, every count
+        the CPU peer's grid allows (grid.candidates without the node bands),
+        from which a growth's last count is the first at or above the balance
+        (_balance_count), not the first whole node's candidate there.
         """
         n = int(current_ranks)
         applied = n if applied_ranks is None else int(applied_ranks)
@@ -3292,6 +3300,23 @@ class Controller:
         if reach is not None and reach > TRUST_FACTOR * max(observed):
             record["reach"] = reach
         pool = self._pool(n, held, reachable, candidates, observed, reach)
+        # none while the candidates admit no change (the manager's null relaunch passes only n)
+        exact = (self._balance_count(n, balance, grid_counts, pool, self._trust(observed, reach)[1],
+                                     lambda m: self.min_ranks <= m <= reachable and not self.is_banned(m))
+                 if candidates is None or any(int(c) != n for c in candidates) else None)
+        stand_in = None
+        if exact is not None:
+            # the growth stops at the balance count itself (owner, 2026-11-02). For the lazy
+            # gate's range of counts seen it stands for the count the pool would stop at without
+            # it (the first at or above the balance, else the largest growth admitted), so the
+            # balance estimate's creep from consult to consult does not make it a newly admitted
+            # count each time, which credits every exchange since the launch (E3 job 18772556's
+            # replay grew six windows early that way)
+            record["balance_count"] = exact
+            above = [m for m in pool if m >= balance]
+            beyond = [m for m in pool if m > n]
+            stand_in = min(above) if above else (max(beyond) if beyond else None)
+            pool = sorted(pool + [exact])
         cap = self._balance_cap(pool, n, balance)
         stop = ""
         if cap is not None:
@@ -3382,7 +3407,13 @@ class Controller:
         credit = max(0, exchanges_at_count - self._lazy_mark)
         seen = self._lazy_seen
         self._lazy_mark = exchanges_at_count
-        self._lazy_seen = (min(pool + ([seen[0]] if seen else [])), max(pool + ([seen[1]] if seen else [])))
+
+        def ranged(m):
+            """m as the lazy gate's range of counts seen takes it (the balance count as its stand-in)."""
+            return stand_in if stand_in is not None and m == exact else m
+
+        span = [ranged(m) for m in pool]
+        self._lazy_seen = (min(span + ([seen[0]] if seen else [])), max(span + ([seen[1]] if seen else [])))
         # A growth is decided on its expected gain (owner, 2026-10-25). A growth that runs no
         # faster is measured at the next stationary consult and undone (_verify), so it is taken
         # when its saving is resolved at the declared rate under the normal quantile Z, not at
@@ -3471,7 +3502,7 @@ class Controller:
         # one side of the count running: a pick on the other side starts it afresh.
         regret, side = self._regret, self._regret_side
         if lazy is not None:
-            new = seen is None or not seen[0] <= lazy[0] <= seen[1]
+            new = seen is None or not seen[0] <= ranged(lazy[0]) <= seen[1]
             direction = 1 if lazy[0] > n else -1
             if side is not None and direction != side:
                 regret = 0.0
@@ -3751,6 +3782,29 @@ class Controller:
         if floor is None or op["cpu"] <= floor or op["gpu"] <= floor:
             return None
         return int(math.ceil((op["cpu"] - floor) * n / (op["gpu"] - floor) - 1e-9))
+
+    @staticmethod
+    def _balance_count(n, balance, grid_counts, pool, hi, allowed):
+        """The first of grid_counts at or above the balance count, for the pool, else None.
+
+        Growth stops at the balance count itself (owner, 2026-11-02). Above
+        the slots held the candidates step in whole nodes, and the first of
+        them at or above the balance can lie most of a node's slots past it:
+        E3's job 19021762 grew to 957 for a balance of 902, where the node
+        below gave 893. None without grid_counts, with the balance at or
+        below n, when the count is the pool's already or not allowed (banned,
+        unreachable), and beyond the trust region's upper bound hi unless a
+        count of the pool lies beyond it too (an exception _pool makes): the
+        count then shortens that step to the balance.
+        """
+        if not grid_counts or balance is None or balance <= n:
+            return None
+        exact = min((int(m) for m in grid_counts if int(m) >= balance), default=None)
+        if exact is None or exact in pool or not allowed(exact):
+            return None
+        if exact > hi and not any(m > exact for m in pool):
+            return None
+        return exact
 
     @staticmethod
     def _balance_cap(pool, n, balance):
