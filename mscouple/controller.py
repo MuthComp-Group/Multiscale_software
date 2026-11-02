@@ -3300,10 +3300,13 @@ class Controller:
         if reach is not None and reach > TRUST_FACTOR * max(observed):
             record["reach"] = reach
         pool = self._pool(n, held, reachable, candidates, observed, reach)
-        # none while the candidates admit no change (the manager's null relaunch passes only n)
-        exact = (self._balance_count(n, balance, grid_counts, pool, self._trust(observed, reach)[1],
-                                     lambda m: self.min_ranks <= m <= reachable and not self.is_banned(m))
-                 if candidates is None or any(int(c) != n for c in candidates) else None)
+        # the balance count stays within the counts the manager offers: its null relaunch offers
+        # only n, and its consult after a partial grant only the counts the slots now place (a
+        # pick beyond them would hand the granted slots back)
+        offered = max((int(c) for c in candidates), default=None) if candidates is not None else None
+        exact = self._balance_count(n, balance, grid_counts, pool, self._trust(observed, reach)[1],
+                                    lambda m: (self.min_ranks <= m <= reachable and not self.is_banned(m)
+                                               and (offered is None or m <= offered)))
         stand_in = None
         if exact is not None:
             # the growth stops at the balance count itself (owner, 2026-11-02). For the lazy
@@ -3793,7 +3796,8 @@ class Controller:
         E3's job 19021762 grew to 957 for a balance of 902, where the node
         below gave 893. None without grid_counts, with the balance at or
         below n, when the count is the pool's already or not allowed (banned,
-        unreachable), and beyond the trust region's upper bound hi unless a
+        unreachable, beyond the largest count the manager offers), and beyond
+        the trust region's upper bound hi unless a
         count of the pool lies beyond it too (an exception _pool makes): the
         count then shortens that step to the balance.
         """
