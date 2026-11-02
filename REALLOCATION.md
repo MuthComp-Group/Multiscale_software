@@ -1,6 +1,6 @@
 # Automatic CPU-rank reallocation: plan and status
 
-Status: plan and implementation status, 2026-10-30. Supersedes the
+Status: plan and implementation status, 2026-11-02. Supersedes the
 2026-09-23 plan and its 2026-09-24 updates. It applies the verified review
 of 2026-09-25: a literature review (five sweeps), a code review (model,
 policy, mechanism and evidence lenses) and a simulation study that drives
@@ -138,7 +138,12 @@ time; it is unrun (Status 2026-10-29). On 2026-10-30 the GPU build was
 made to link on nodes without the NVIDIA driver, and the owner dropped the
 record of slow node classes kept between runs: a blame lasts for its run;
 instead every growth checks the hosts it added by their Pair time per atom,
-and a slow node leaves its satellite alone (Status 2026-10-30).
+and a slow node leaves its satellite alone (Status 2026-10-30). The first
+wide-case jobs (2026-10-30) grew 62 -> 574 -> 638 md ranks on A100 (7.28x
+in wall time against 62 static) and 28 -> 418 -> 468 on V100; md's own
+step scaled with its ranks, the exchange did not, because the one GPU rank
+handled one MUI message per md rank. On 2026-11-02 the owner had only md
+rank 0 exchange with the peer in mean mode (Status 2026-11-02).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -171,6 +176,65 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-11-02
+
+**Wide-case jobs of 2026-10-30, auto only on V100 (e3_18772556) and auto
+against static on A100 (e3_18769069). Owner: "the results are not
+consistent with scaling law ... maybe you can run static 468 ranks". md's
+own work follows its rank count; the exchange falls short because of the
+handoff through the one GPU rank. The owner then chose to have only md
+rank 0 exchange with the GPU peer in mean mode ("yes implement option 1").**
+
+- Runs: A100 62 -> 574 -> 638 md ranks, 1,622 s against 11,802 s static
+  at 62 (7.28x); V100 28 -> 418 -> 468, 639 s. Both held after the small
+  held-slot step "within the noise".
+- Per exchange, start -> end (window medians): A100 (10.3x the ranks) Pair
+  on the slowest rank 110.5 -> 10.5 ms (10.6x), md's whole step 116.3 ->
+  11.5 ms (10.1x), the exchange 116.9 -> 13.8 ms (8.5x); V100 (16.7x) Pair
+  16.5x, step 15.9x, exchange 297.4 -> 19.7 ms (15.1x). At 638 md ranks md
+  waits 1.75 ms and the GPU rank 3.76 ms per exchange. The A100's 7.28x
+  also carries auto's 1,414 exchanges at 62 ranks and 35 s of relaunches.
+- Cause: in mean mode every md rank committed a timestamp to the GPU rank
+  and received the GPU's sample, although only md rank 0 sends data. The
+  GPU rank's receive work inside the barrier (`recv_ms`) fits
+  0.6 us x n + 3.5 ns x n^2 within about 10% from 126 to 638 md ranks
+  (0.07 ms at 62, 1.82 ms at 638), because MUI's `uniface::barrier`
+  rescans every peer after each message it receives.
+- A static run at 468 would add nothing: auto's last segment is a fresh
+  launch at that count (about 19,200 exchanges), and A100 static and auto
+  agreed at 62 ranks (116.9 against 115.6 ms).
+- Change (`mscouple/src/fix_mui.{h,cpp}`, mean mode only): ranks other than
+  0 announce `announce_send_disable` and `announce_recv_disable` at their
+  first exchange, receive the peer's first commit in one barrier, and make
+  no MUI call after that. Rank 0 commits, waits in the barrier, fetches the
+  peer's sample and stop request and broadcasts them (one `MPI_Bcast` of
+  eight doubles); every rank then applies the uniform shift as before. The
+  bundled MUI wires the two announcements crosswise ("sendingDisable" stops
+  the receiver's sends to the rank, "receivingDisable" its barrier's wait
+  for it), so both are announced. No message is left unreceived; the
+  argument is in `FixMUI::finish_opt_out`. Atom mode is unchanged, and a
+  mean-mode application may face either mode.
+- Telemetry: the barrier time of ranks other than 0 is now their wait for
+  rank 0's broadcast, so active service (cycle less barrier) keeps its
+  meaning; rank 0's fetch of the sample counts as MUI work.
+  `peers_committed` reads 1 against a mean-mode peer, except in the window
+  holding a process's first exchange; `recv_ms` and `bytes_sent` shrink
+  with the messages. `mscouple/doc/fix_mui.rst` says so.
+- Expected, not measured: the GPU rank's receive work near its 62-rank
+  value at any md count, and its commit one message pair instead of one per
+  md rank; roughly 7-13% shorter exchange at 638 md ranks, and a cost that
+  stops growing with md ranks.
+- On hold: a same-side leave-one-out misfit for multi-node growth (proposed
+  after these jobs). The controller has no term for this handoff and
+  overrated the last growth (574 -> 638 predicted 6.0%, about 4% measured).
+- Checked: `lammps/build` rebuilt with no warning from the fix; the fix
+  compiled alone with `nvcc_wrapper` (CUDA 13.4, `lammps/build_kk`'s
+  flags), since `lammps/build_kk_ada89` is no longer on the desktop. No
+  desktop or cluster run and no unit test (owner rule). The controller is
+  unchanged, so `cluster/e3_replay.py` replays are unaffected.
+- Next (owner): commit and push; on the cluster `git pull --ff-only`,
+  `sbatch cluster/job_build.slurm` (both targets), then a wide-case E3 job.
 
 ## Status 2026-10-30
 

@@ -46,6 +46,14 @@ class FixMUI : public Fix {
   enum FieldBits { FIELD_NONE = 0, FIELD_VELOCITY = 1, FIELD_FORCE = 2 };
   enum ExchangeMode { MODE_ATOM, MODE_MEAN };
 
+  // The peer's values for one mode-mean exchange, as rank 0 fetched them.
+  struct PeerSample {
+    int fields = FIELD_NONE;
+    std::array<double, 3> velocity = {0.0, 0.0, 0.0};
+    std::array<double, 3> force = {0.0, 0.0, 0.0};
+    long long stop = 0;
+  };
+
   // MUI communicator decorator that separates blocking probe time from
   // receive work inside the barrier, times the endpoint's MPI_Recv, and
   // counts committed bytes; owned by the uniface, null when the URI
@@ -83,6 +91,13 @@ class FixMUI : public Fix {
   std::string velocity_validity_tag;
   std::string force_validity_tag;
   long long last_cycle;
+
+  // Which ranks exchange MUI messages with the peer: every rank in atom
+  // mode, rank 0 alone in mean mode. In mean mode the other ranks opt out
+  // at their first exchange (opt_out_pending until then) and receive the
+  // peer's sample from rank 0 by broadcast.
+  bool talks_to_peer;
+  bool opt_out_pending;
 
   // Windowed monitoring. The cumulative timings vector above is rank-local
   // and never resets; these accumulators cover one reporting window and are
@@ -162,9 +177,14 @@ class FixMUI : public Fix {
   void push_atom_fields();
   void push_mean_fields();
   void push_stop_request();
+  void finish_opt_out(MUIReal);
+  long long peer_stop_value(MUIReal, SpatialSampler &, TemporalSampler &);
   void fetch_stop_request(long long, MUIReal, SpatialSampler &, TemporalSampler &);
+  void note_stop_request(long long, long long);
   void fetch_atom_fields(MUIReal, SpatialSampler &, TemporalSampler &);
-  void fetch_mean_fields(MUIReal, SpatialSampler &, TemporalSampler &);
+  PeerSample fetch_peer_sample(MUIReal);
+  void broadcast_peer_sample(PeerSample &);
+  void apply_mean_sample(const PeerSample &);
   int fetch_values(const double *, MUIReal, SpatialSampler &, TemporalSampler &,
                    std::array<double, 3> &, std::array<double, 3> &);
   void apply_values(int, const std::array<double, 3> &, const std::array<double, 3> &, int);

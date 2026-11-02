@@ -135,6 +135,21 @@ receive-region mean without damping deviations from that mean. Mean mode
 transfers much less data and is the recommended first implementation for
 CPU-GPU coupling. The radius setting only affects atom mode.
 
+In mean mode only rank 0 of each application exchanges MUI messages. At
+its first exchange every other rank announces to the peer that it neither
+sends nor receives (``announce_send_disable`` and
+``announce_recv_disable``; the bundled MUI wires the two crosswise, so both
+are needed), receives the peer's first commit, and then leaves the
+interface. On every exchange rank 0 fetches the peer's sample and stop
+request after the barrier and broadcasts them inside its application (one
+``MPI_Bcast`` of eight doubles). Otherwise every rank would commit a
+timestamp to every peer rank and receive every peer rank's messages,
+although only rank 0 sends or uses data; a one-rank peer would then
+receive one message per rank, and MUI's barrier, which rescans all peers
+after each message, would cost it time growing with the square of the
+other application's rank count. Atom mode keeps every rank in the
+exchange, because every rank pushes and fetches samples.
+
 Field application
 """""""""""""""""
 
@@ -258,8 +273,10 @@ be changed by ``fix_modify``, because the other peer is committed to it.
 The manifest records ``stop_request`` (this peer's request), ``stop_peer``
 (the other peer's request at the last exchange) and ``stop_agreed`` (the
 agreed stop, 0 for none). The cost per exchange is one scalar MUI sample in
-rank 0's message, one fetch on rank 0 and one broadcast of an 8-byte integer
-inside each application, counted in the push and fetch phase timers.
+rank 0's message, one fetch on rank 0 and, in atom mode, one broadcast of
+an 8-byte integer inside each application, counted in the push and fetch
+phase timers; in mean mode the request travels in the broadcast of the
+peer's sample.
 
 Restart files keep group names and membership but not the dynamic property,
 so dynamic groups used by the coupled inputs must be re-declared after
@@ -278,7 +295,12 @@ cumulative over the run:
 * 6 = MUI history-cleanup time
 
 Entries 2 through 6 are local wall times in seconds on the rank that reports
-the vector. Barrier time exposes load imbalance between peers. These timers
+the vector. Barrier time exposes load imbalance between peers. In mean
+mode it lasts until the rank holds the peer's sample: on ranks other than 0
+it is the wait for rank 0's broadcast (after their first exchange they make
+no MUI calls, so their commit and cleanup times are zero), and on rank 0 it
+includes that broadcast, while rank 0's fetch of the sample counts as fetch
+time. These timers
 do not include atom-array synchronization that LAMMPS performs before the fix
 callback; compare their sum with the LAMMPS ``Modify`` timing to bound host
 synchronization and other fix overhead.
@@ -352,17 +374,21 @@ before them are unchanged.
   application, not receive work. ``recv_ms`` is then an upper bound on
   receive work and the remainder of ``barrier_ms`` a lower bound on
   waiting. ``recv_mpi_ms_max/mean`` isolate the ``MPI_Recv`` part so this
-  can be checked: without span announcements every local rank receives
-  every remote rank's messages, so the mean bytes one local rank receives
-  per exchange is the other application's ``bytes_sent`` divided by this
-  application's rank count. An ``MPI_Recv`` time well above that volume
+  can be checked: in atom mode every local rank receives every remote
+  rank's messages, so the mean bytes one local rank receives per exchange
+  is the other application's ``bytes_sent`` divided by this application's
+  rank count; in mean mode rank 0 receives all of it, and the other ranks
+  receive only at their first exchange. An ``MPI_Recv`` time well above that volume
   over the link bandwidth indicates a sender-progress stall. Check this on
   the target fabric before treating ``recv_ms`` as active service.
 * ``peers_committed``: the largest number of remote ranks one commit
   contacted, over the window's exchanges and the application's ranks. This
-  is the value ``uniface::commit`` returns. Without span announcements it
-  equals the other application's rank count, so every local rank sends a
-  timestamp to every remote rank on every exchange.
+  is the value ``uniface::commit`` returns: the number of remote ranks
+  taking part in the exchange. That is the other application's rank count
+  when it runs in atom mode, so every local rank sends a timestamp to every
+  remote rank on every exchange, and 1 (its rank 0) when it runs in mean
+  mode, except in the window holding a process's first exchange, whose
+  commit precedes the opt-out of the other application's ranks.
 * ``bytes_sent``: serialized MUI message bytes (data and timestamp
   messages), counted once per destination rank, per exchange, and summed
   over the application's ranks. Rank 0's data message includes the
@@ -414,6 +440,9 @@ LAMMPS synchronizes the requested atom arrays to the host only on coupling
 steps, so a separate mui/kk style is not required.
 
 Mean mode reduces MUI calls and data volume, but its push and receive paths
-still perform host-side :math:`O(N_{local})` region scans. Atom mode adds
+still perform host-side :math:`O(N_{local})` region scans. Because only
+rank 0 exchanges MUI messages in mean mode, MUI's cost per exchange does
+not grow with either application's rank count; inside each application it
+adds one broadcast to the two reductions per exchange. Atom mode adds
 per-particle MUI pushes and spatial fetches and can be substantially more
 expensive. Increase the coupling period only after an accuracy study.
