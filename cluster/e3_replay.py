@@ -31,11 +31,14 @@ x2 up to 64 windows after a converged stationary hold) on the windows written
 so far, the start-up segment replayed as the run had it. A count the run
 measured replays its recorded windows, relabelled in cycles (cycled from its
 eleventh window when the segment runs longer); a count it never ran replays
-the run's last segment, its bursts at the median, with the CPU peer's active
-service scaled by the controller's last fit md(n) = a/n + b and the cycle
-never below the accelerator's busy time (the CPU peer waits the rest at the
-barrier; below the template's count its added service first takes its own
-wait beyond the handoff the accelerator waits too, since 2026-11-02), its Pair and Neigh timers scaled by the template's count over n
+the run's last segment, its bursts as a measured count replays them (at the
+median under --no-bursts, as a measured count's; before 2026-11-02 always at
+the median, which favoured a modelled count over a measured one), with the
+CPU peer's active service scaled by the controller's last fit md(n) = a/n + b
+and the cycle never below the accelerator's busy time and its own receive
+work (the CPU peer waits the rest at the barrier; below the template's count
+its added service first takes its own wait beyond the handoff the
+accelerator waits too; both since 2026-11-02), its Pair and Neigh timers scaled by the template's count over n
 and its Comm timer taking what md(n) leaves beside the template's rest: a
 model estimate, the run's own a/n + b, not the timer split. A replacement
 of hosts a comm excess blamed is refused (the replay has no telemetry of
@@ -56,7 +59,9 @@ and the counts whose telemetry is modelled.
 Policy(timers=False), the a/n + b family in place of the timer split
 (code from 2026-10-25 on). --no-bursts: in the
 closed loop, a measured count's windows farther than the CUSUM's decision
-interval from its median (a burst on a node) replaced by its median window.
+interval from its median (a burst on a node) replaced by its median window,
+and the template a modelled count is built from alike; a segment's launch
+overhead stays what its recorded windows leave of its wall time.
 --code PATH: mscouple imported from PATH, a checkout of another commit (git
 worktree add PATH <commit>), to replay the code a run ran with.
 
@@ -388,15 +393,17 @@ class Loop:
         self.policy = policy
         self.sources = {}
         for seg in sorted(run.segments)[1:]:
-            wins, rec, move = run.windows(seg), run.segments[seg], run.transitions.get(seg)
-            if len(wins) < 3 or not move:
+            raw, rec, move = run.windows(seg), run.segments[seg], run.transitions.get(seg)
+            if len(raw) < 3 or not move:
                 continue
-            if no_bursts:
-                wins = self.calm(wins)
+            # the launch overhead is the wall time the windows as recorded leave out, so
+            # --no-bursts calms the replayed windows only, not the overhead (2026-11-02; before, a
+            # calmed segment's bursts moved into its overhead)
+            compute = sum(a["cycle_ms_mean"] * a["cycles"] for a, _ in raw) / 1000.0
+            tail = (rec.get("stop_at_cycle") or run.exchanges) - raw[-1][0]["cycle_end"]
+            compute += max(tail, 0) * raw[-1][0]["cycle_ms_mean"] / 1000.0
+            wins = self.calm(raw) if no_bursts else raw
             n = run.ranks(seg)
-            compute = sum(a["cycle_ms_mean"] * a["cycles"] for a, _ in wins) / 1000.0
-            tail = (rec.get("stop_at_cycle") or run.exchanges) - wins[-1][0]["cycle_end"]
-            compute += max(tail, 0) * wins[-1][0]["cycle_ms_mean"] / 1000.0
             if n not in self.sources or len(wins) > len(self.sources[n]["windows"]):
                 self.sources[n] = dict(windows=wins, cycles=wins[1][0]["cycles"], nodes=int(move.get("nodes") or 1),
                                        overhead=float(rec["wall_s"]) - compute, cost=float(move["cost_s"]))
@@ -407,7 +414,10 @@ class Loop:
                 self.costs[nodes] = max(self.costs.get(nodes, 0.0), float(move["cost_s"]))
         last = max(run.segments)
         self.template_count = run.ranks(last)
-        self.template = self.calm(run.windows(last))[1:]
+        # a modelled count's windows keep their bursts as a measured count's do (calmed under
+        # --no-bursts), so a code that ends on a count the run never ran is not credited with
+        # the measured count's bursts (2026-11-02; job 16's 16.6 s gap of 238 against 242)
+        self.template = (self.calm(run.windows(last)) if no_bursts else run.windows(last))[1:]
         fits = [r for r in run.decisions if (r.get("floor_fit") or {}).get("a_ms") is not None]
         self.fit = (fits[-1]["floor_fit"]["a_ms"], fits[-1]["floor_fit"]["b_ms"])
         grants = [float(g["acquisition_s"]) for g in run.events if g.get("event") == "grow" and g.get("gained_slots")]
@@ -439,7 +449,7 @@ class Loop:
 
     def synthetic(self, m):
         """The template with the CPU peer's active service scaled to md(m), the cycle never below the
-        accelerator's busy time (the CPU peer waits the rest at the barrier) and, below the template's
+        accelerator's busy time and its receive work (the CPU peer waits the rest at the barrier) and, below the template's
         count, longer only by what the CPU peer's wait beyond the handoff cannot take, and its timers split as
         the template's: Pair and Neigh scaled as equal cores share the same work (template count / m;
         the pair-work test reads Pair), the rest of the service held, and Comm taking what remains of
@@ -453,7 +463,9 @@ class Loop:
             active = a["cycle_ms_mean"] - a["barrier_ms_mean"]
             saving = active * (1.0 - f)
             if saving > 0:
-                delta = min(saving, b["barrier_ms_mean"])
+                # the accelerator's wait goes, its receive work inside the barrier stays (service,
+                # not waiting: 1.8 ms at 638 md ranks before 510500b0; 2026-11-02)
+                delta = min(saving, max(b["barrier_ms_mean"] - (b.get("recv_ms_mean") or 0.0), 0.0))
             else:
                 # fewer ranks than the template: the CPU peer's added service first takes its wait for
                 # the accelerator beyond the handoff both peers wait (the accelerator's barrier), and

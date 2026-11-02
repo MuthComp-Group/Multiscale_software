@@ -3359,6 +3359,14 @@ class Controller:
                 target, path = mapped_nodes(m), (launch_path if new_nodes is not None else None)
                 if target is None and new_nodes is not None and not isinstance(new_nodes, dict):
                     target = int(new_nodes) + bands - 1
+                if target is None and mapping:
+                    # a count the manager's mapping leaves out (the balance count between two whole
+                    # nodes' candidates, 2026-11-02): the nodes of the smallest mapped count at or
+                    # above it, the pool's plan for at least its slots (more ranks never run on
+                    # fewer nodes), as the step it shortens is priced
+                    cover = [c for c in mapping if c >= m]
+                    if cover:
+                        target = mapping[min(cover)]
                 if target is None:
                     now = current_transition_key(records, segment_index)
                     target = now[0] + bands if now and isinstance(now[0], int) else None

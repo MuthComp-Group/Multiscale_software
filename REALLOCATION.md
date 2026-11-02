@@ -380,27 +380,33 @@ Do change 1 and check by replay first." Uncommitted and unrun.**
     rise of the balance estimate would make it a newly admitted count, which
     credits every exchange since the launch. The first replay of job 18772556
     grew six windows early that way.
-- Exact replays, the new code against 510500b0 replayed the same way:
-  - job 19021762: 9 consults differ, all at seg02 windows 143-151. The step
-    becomes 574 -> 902 (903 once) at window 143 instead of 574 -> 957 at
-    window 151: it stops at the balance, needs 328 slots instead of 383,
-    and its transition is priced at 30.3 s instead of 35.4 s (one node
-    fewer), so the lazy gate passes eight windows sooner.
-  - job 16 (18324031): its step becomes 126 -> 238 instead of 242 (238 is
-    the first grid-good count at or above a balance of 225).
-  - job 18772556 (V100): one consult differs, window 249. The run grew
-    468 -> 888 there, because the cap had just moved to 888 and the lazy
-    gate credited that newly admitted count with every exchange. The new
-    code holds 468: 858 and the balance count lie within the pick's tie
-    tolerance, and the tie goes to the count nearer the one running.
+- Exact replays, the final code (with the review's two controller fixes
+  below) against 510500b0 replayed the same way:
+  - job 19021762: one consult differs, seg02 window 151. The run grew 574 ->
+    957 there; the new code's pick is 902 and it holds one consult longer.
+    Its lazy regret, 31.8 s, has not yet covered the transition (32.9 s):
+    902 saves a little less per exchange than 957 (23.2% against 24.8%),
+    so the same transition takes longer to repay.
+  - job 16 (18324031): at the same consult as the run, 126 -> 238 instead
+    of 242 (238 is the first grid-good count at or above a balance of 225).
+  - job 18772556 (V100): at the same consult as the run (window 249),
+    468 -> 860, the balance count, instead of 888.
   - 18977385, 18769069, 18303645: decide as before. 18204268 and 18165333
     differ from their runs by the same consults on both codes (older code).
-- Closed loops (new / 510500b0):
-  - 19021762: 62 -> 574 -> 910 in 1,294.8 s against 62 -> 574 -> 957 in
-    1,291.3 s. That is 0.3% more wall time with 47 fewer md ranks for the
-    last 79,000 exchanges, about 10 CPU-hours.
-  - 18324031: 238 in 553.8 s against 242 in 570.4 s (238 modelled).
+- Closed loops, the corrected replay tool (below), new / 510500b0, default
+  and `--no-bursts`:
+  - 19021762: 910 in 1,294.8 s / 957 in 1,291.3 s; 902 in 1,283.5 s / 957
+    in 1,278.3 s. That is 0.3-0.4% more wall time with 47-55 fewer md ranks
+    for the last 79,000 exchanges, about 10 CPU-hours.
+  - 18324031: 238 in 571.2 s / 242 in 570.4 s; 553.8 / 553.7 s, a tie. An
+    earlier figure here (553.8 against 570.4 s) compared a calmed
+    modelled count with a measured one replayed with its bursts (seg04
+    windows 67-74, 16.7 s); the tool now treats both alike.
+  - 18769069: 825 in 1,597.4 s / 828 in 1,596.6 s (both modelled).
   - 18772556 and 18977385: unchanged.
+  - So the stop at the balance count keeps the wall time and trims ranks;
+    it does not shorten the run, since past the balance the GPU sets the
+    pace.
 - Replay model corrected (`cluster/e3_replay.py`, closed loop): a count the
   run never ran is the last segment's windows scaled by md(n). Below the
   template's count it used to add all of the CPU peer's extra service to
@@ -422,6 +428,85 @@ Do change 1 and check by replay first." Uncommitted and unrun.**
   wide-case E3 job. That job reads A from the GPU rank's `mui_work_ms`
   (2.5 ms before) and change 1 from where growth stops, with the balance
   moved by A.
+
+**Review before the next E3 job (2026-11-02, after commit 6e9c78eb). The
+owner chose `example_couette` for the next job ("much easier to finish
+because it uses less nodes") and submitted the build (19044333). An
+adversarial review read the change since 510500b0 through five lenses (the
+fix, the controller, the manager, the replay tool and tests, the job), and
+each finding went to a verifier told to refute it: 8 findings, all upheld,
+none high. Fixed: three in the Python, uncommitted.**
+
+- Partial grant (found before the review, upheld by it). After a partial
+  satellite grant the manager consults again with only the counts the
+  granted slots place, and accepts only n < choice <= granted. The balance
+  count could lie above those, so the run would hand the granted slots back
+  and hold, where before it grew onto them. The balance count now stays
+  within the largest count the manager offers, which also covers the null
+  relaunch (offered n). No partial grant has occurred in 18 E3 jobs.
+- Pricing (three findings, one defect). The manager maps a node count for
+  each candidate it passes, from the pool's plan, but not for the balance
+  count. The controller then priced its transition on node_slots bands:
+  - 18 nodes against the plan's 7 in job 18772556. That made the hold at 468
+    a pricing artefact.
+  - 12 against 13 in job 19021762, which made the step there come 8 windows
+    early.
+  - 4 against 3 in job 16.
+
+  A count the mapping leaves out now takes the node count of the smallest
+  mapped count at or above it: the plan for at least its slots, the step it
+  shortens. The exact replays above are with this fix.
+- Replay tool (two findings, both low; nothing in a run).
+  - The closed loop built a modelled count from calmed windows but replayed
+    a measured count with its bursts. That favoured a code ending on a
+    modelled count (the job-16 figure corrected above). The template now
+    keeps its bursts as a measured count does, calmed under `--no-bursts`.
+    A segment's launch overhead is taken from its recorded windows, so
+    `--no-bursts` no longer moves its bursts into the overhead.
+  - Above the template the cycle could fall below the accelerator's own
+    receive work, which before 510500b0 sat in its barrier (1.8 ms at 638).
+    That work now stays. The closed loop of 18769069 reads 1,597.4 s (7.39x)
+    instead of 1,541.4 s.
+- Open, the owner's call (a C++ change, so a rebuild):
+  - The bounding-box shortcut trusts the extent of every region with
+    `bboxflag`.
+  - For a union or intersect with an open sub-region, or with a sub-region
+    redefined between runs, the extent does not contain what `match()`
+    accepts. Atoms would be dropped, unlike 510500b0.
+  - Curved regions' extents bound them only up to rounding (1-ulp points
+    past a sphere's extent).
+  - Every workflow's fix mui regions are plain blocks (INF-INF z slabs),
+    where the result is identical, so no run so far or planned is affected.
+  - The fix: use the box for blocks only (`RegBlock`, which RegBlockKokkos
+    derives from).
+- Provenance (upheld, low). Nothing ties an E3 job to the build of its
+  commit. `lib_provenance` records source md5s and HEAD, not the libraries.
+  An E3 job that starts while the build runs would measure the old fix for
+  some or all segments, and its record would claim the new one. So: submit
+  with `--dependency=afterok:<build>`; read `build-<B>.out` for fix_mui.cpp
+  compiled in both trees; check that every segment's "GPU MUI" is below
+  e3_18977385's 2.4-2.5 ms. Do not pull while an E3 job runs: each
+  segment's driver loads mscouple again.
+- The job (`example_couette`, auto and static at 62, 50,000 exchanges):
+  - A runs on both peers: block slabs, group all, mean mode. Of the DPD
+    rank's 117,208 atoms, about 6,700 still reach `match()`.
+  - Expected: GPU MUI 2.4-2.5 -> about 0.2-0.5 ms, and the GPU's active
+    service about 2 ms less at each md count (8.15 at 238 before). The
+    static run stays MD-bound: its cycle (25.9 ms) and wall (about 1,300 s)
+    are unchanged, and only its DPD barrier grows.
+  - Change 1 may not fire. With the GPU near 6.0-6.5 ms the balance lies
+    near 320-360 md ranks (the timer model on e3_18977385's numbers). The
+    grid-good counts there are 322, 338 and 374, and the whole-node
+    candidate is 374. So the stop moves only if the balance lands at or
+    below 338.
+  - The first step may become 62 -> 190, since the trust region reaches
+    farther with a faster GPU.
+  - The wide case remains the clear test of change 1.
+- Queue survey: the E3 job and its satellites compete with the pending
+  probes (the one-node probe for an A100 node, the 14-node part for CPU
+  nodes). The survey's own rule is to run with no E3 job pending, so its
+  waits may run longer than a single job's. Keep it, or cancel and redo it
+  later: the owner's call.
 
 ## Status 2026-10-30
 
