@@ -98,9 +98,9 @@ fix couple all mui mpi://md/interface pregion fregion ${nevery} &
     mode mean radius ${cutr}
 
 
-compute cc1 all chunk/atom bin/1d z lower 5.0 units box
-compute mychunk all vcm/chunk cc1
-fix out all ave/chunk 100 10 1000 cc1 vx norm sample file v_md.out 
+# compute cc1 all chunk/atom bin/1d z lower 5.0 units box
+# compute mychunk all vcm/chunk cc1
+# fix out all ave/chunk 100 10 1000 cc1 vx norm sample file v_md.out 
 # fix density haha ave/chunk 100 10 1000 cc1 density/mass density/number norm sample file mddensity.out
 # fix temp all ave/time 100 10 1000 c_newT1 c_newT2 c_newT3 c_newT4 file mdtemp.out
 

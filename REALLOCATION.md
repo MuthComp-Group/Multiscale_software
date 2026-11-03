@@ -149,7 +149,17 @@ from 62 to 238 md ranks and shortened the final cycle 4.7%, at 1.86x in
 wall time because its satellites started slowly. On the wide case (E3 job
 19021762) it grew 62 -> 574 -> 957 md ranks and finished in 1,190 s,
 against 1,622 s at 638 before the change, with the GPU rank now the slower
-peer (Status 2026-11-02).
+peer (Status 2026-11-02). The same day one pass over the GPU rank's atoms
+replaced three (fix A), and growth was made to stop at the balance count
+(change 1). Their first run (`example_couette`, E3 job 19048966) grew 62 ->
+190 -> 286 md ranks, held at the balance, and finished 2.29x sooner than
+static. The GPU rank's MUI work fell from 2.4-2.5 to 1.0 ms, and change 1
+fired without changing a decision. The reading found two measurement biases
+in every E3 job: the static run's 20-exchange chunks, and the pause between
+chunks counted as solver time (Status 2026-11-02). Per exchange that job ran
+at 76% efficiency (3.51x at 4.61x the ranks). The loss is md's pair work,
+unbalanced between the two z layers of its grid, and since 2026-11-03 the
+driver balances it at every launch (unrun; Status 2026-11-03).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -182,6 +192,60 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-11-03
+
+**Per-exchange efficiency of E3 job 19048966, and the md ranks' pair work
+balanced at every launch (driver, unrun). Owner: "the coupling only needs
+3.75x62=232 ranks instead of 286. The efficiency is important. You can
+involke new behavior to incraese efficiency so that we dont need more
+cores ... is it necessary to get the time per exchange from static run?"**
+
+- **Efficiency.** Over the same exchanges (26,082-50,000), LAMMPS's loop
+  time gives 25.50 ms per exchange for static 62 and 7.26 ms for auto at
+  286. That is 3.51x at 4.61x the ranks, 76%. The GPU rank is busy 6.80 ms
+  per exchange (solver 5.86, MUI 0.95), which caps the speedup at about
+  3.75x at any md count. At full efficiency md would reach that pace at
+  62 x 3.75 = 232 ranks.
+- **Where it goes.** At 286 (13 x 11 x 2) the Pair time's maximum over
+  ranks was 1.31 times its mean, against 1.08 at 62 (31 x 2 x 1). In the
+  end-of-run statistics the ranks' atoms (178 on average) had one spread,
+  but their neighbor pairs fell into two groups of about 70,000 and 53,000
+  per rank. With `newton on`, LAMMPS's half stencil keeps the neighbors
+  above, so the lower z layer stores every pair across the cut. z is
+  non-periodic, so the upper layer has no cut above it to make up the
+  difference.
+  - Without the imbalance, md at 286 would take about 5.5 ms per
+    exchange: Pair's mean of 4.19 ms plus the rest. That equals the 62-rank
+    time scaled by 62/286 (5.52 ms).
+  - The other losses cancel against Pair's gain from smaller sub-domains
+    (-0.39 ms): the halo exchange (+0.27), the remaining fixes and output
+    (+0.27) and fix mui (+0.10).
+- **No static 286.** The auto run's 286 segment already is a fixed-count
+  run on fixed hosts, over 23,900 exchanges. At 62, auto's segment and the
+  static run agreed within 0.4% over the same exchanges. Equal times at 286
+  would confirm the measurement. They would not show whether fewer ranks
+  could reach the GPU's pace.
+- **Change** (driver.py `balance_ranks`; README, Driver).
+  - Before the first run of each launch, a peer of several ranks runs
+    `run 0`, which builds the neighbor lists the balance weighs.
+  - It then runs `balance 1.0 shift xyz 20 1.0 weight neigh 1.0`, which
+    moves the cuts until every slab of ranks holds the same number of
+    neighbor pairs.
+  - It is skipped with KOKKOS, for a first run with `pre no`, and when the
+    script issues `balance`, `fix balance` or `comm_style` itself.
+  - The static run goes through the driver too, so it is balanced as well.
+- **Expected.** This is an estimate from the histogram, not yet measured.
+  - The z part of the imbalance goes. The ranks' own spread stays (the
+    largest rank of the heavier group held 1.12 times its group's mean).
+  - md at 286 would run about 0.6-0.7 ms per exchange faster.
+  - Growth would stop near 250-260 ranks instead of 286, at the same GPU-bound
+    time per exchange. The candidates the pool offers decide the exact count.
+  - Removing the remaining spread needs per-rank balancing (`rcb` with
+    `comm_style tiled`), repeated as the atoms move. This is not done, and
+    a mid-segment rebalance must not look like drift to the controller.
+- **Validation.** The next E3 job. md.log prints LAMMPS's imbalance factor
+  before and after each balance.
 
 ## Status 2026-11-02
 
@@ -507,6 +571,178 @@ none high. Fixed: three in the Python, uncommitted.**
   nodes). The survey's own rule is to run with no E3 job pending, so its
   waits may run longer than a single job's. Keep it, or cancel and redo it
   later: the owner's call.
+
+**First run of fix A and change 1: E3 job 19048966 (2026-11-02, d433750b),
+`example_couette` at 50,000 exchanges, auto and static at 62, inputs as
+e3_18977385's. Auto grew 62 -> 190 -> 286 md ranks and held at the balance
+(286-289): 588.7 s against 1,346.2 s static, 2.29x (job 16 2.13x,
+e3_18977385 1.86x). Fix A took 1.4-1.5 ms off the GPU rank's MUI work,
+which settled near 1.0 ms rather than 0.2-0.5 ms. Change 1 fired and changed
+no decision. Read by a workflow of four lenses (timing, controller, wall,
+health and physics), each checked by a verifier that recomputed the claims
+from the raw files: 103 claims, 76 confirmed, 24 corrected, 1 refuted.
+Two measurement biases present in every E3 job came to light (below).**
+
+- Health: both runs rc 0, no error line, md 51,000 and dpd 117,208 atoms in
+  every loop, dangerous builds 0 where printed (seg00-02 stop at a boundary
+  and print no summary), no warning type new against e3_18977385. Each run
+  made 50,000 exchanges with no gap or overlap at the three boundaries, and
+  Temp and TotEng are identical across each restart. The handshake held:
+  after each launch's first window the GPU rank commits to one md rank,
+  270 B per exchange, and its receive work is 0.015 / 0.012 / 0.010 ms at
+  62 / 190 / 286.
+- Provenance: GPU MUI work lies in 0.94-1.22 ms in all 3,075 windows of the
+  job, each launch's first window included, and at or above 2.32 ms in all
+  9,236 windows of e3_18977385 and jobs 15 and 16. So the GPU build carried
+  fix A from the first launch. For the md build the evidence is indirect:
+  md's fastest-rank MUI work at 62 fell from 0.041-0.045 to 0.034-0.035 ms.
+  The job had no `--dependency` on build 19044333, and its files hold no
+  build record.
+- Fix A, window medians, e3_18977385 -> this job: GPU MUI 2.515 / 2.483 /
+  2.369 / 2.355 -> 1.025 / 1.014 / 0.978 / 0.950 ms (62 auto, 62 static,
+  126 -> 190, 238 -> 286). The GPU's in-loop solver (LAMMPS loop time less
+  barrier and MUI) is unchanged, 6.06 / 5.65 / 5.62 ms, so A changed
+  nothing else. The remaining 1.0 ms is the one pass, about 7 ns per atom
+  over 117,208 atoms. That is what one old `match()` pass cost, and what
+  LAMMPS's own `set_group` passes cost on this node: the bounding box saves
+  the call, not the traversal. A's saving equals the two passes it removed.
+  GPU active service fell 1.35-1.38 ms at the high counts (8.15 at 238 ->
+  6.80 at 286), not the expected 2 ms.
+- The GPU rank's step now (from the timers and the code; no Kokkos
+  profile): the DPD kernel about 1.25 ms, which shows in the Comm timer's
+  fence; fix mui 0.95 ms; other fixes 4.26 ms. That last part is mostly
+  data movement. In.dpd's six `group slabN dynamic ... every 10` are host
+  fixes with ALL_MASK masks, so `ModifyKokkos::post_force` syncs everything
+  to the host and marks it modified there on every step, although the
+  groups regroup only every tenth step (about 5 ms each time, which md waits
+  for near the balance). B (`fix mui/kk`) would remove the pass and fix
+  mui's own round trip of v, not these copies: a ceiling of roughly
+  1.5-2 ms, unmeasured. The owner's rule was B only if A did not decrease
+  the 2.5 ms; A took it to 1.0 ms.
+- Decisions. The exact replay with the run's code covers 152 consults: 147
+  identical, 5 the same decision with other prices, 0 different.
+  - Null relaunch at 62.
+  - 62 -> 190 at seg01 window 50 (cycle 2,072). The trust region's reach
+    (200.5) set the step, not the balance (243), as expected before the
+    job. Predicted 9.47 ms, measured 9.84 (+3.9%).
+  - 190 -> 286 at seg02 window 84 (cycle 16,751). Predicted 7.84 ms,
+    measured 7.43 (-5.3%).
+  - The verified savings, 61.1% and 24.5%, exceed their lower bounds of
+    57.4% and 19.2%. The run held at 286 to the end, with md active 6.84
+    and the GPU 6.80 ms.
+- Change 1 fired at 6 of the 7 stationary consults at 286. The balance
+  (286-289) put 322 into the pool: a grid-good count, not a node candidate.
+  The growth was capped there, where 510500b0 would have picked 338. No
+  decision changed: 322's expected gain fell from 6.6 to 1.9 s and never
+  covered the 15.2-16.8 s required. The balance landed near 289, not
+  320-360, because the GPU stayed near 6.8 ms.
+  - The pricing fix changed no decision either. It priced 322 on 338's plan
+    (two spare-core hosts, 8 nodes, 11.02 s), where 322's 36 extra slots
+    would fit one, so it was likely one node too high.
+  - The five replay differences are this price. The pool's plan is not
+    logged, so the replay maps 7 nodes (9.65 s); the run itself charged
+    9.65 s at its last consult.
+- Wall, 588.7 s:
+  - 559.0 s of exchanges: 7,847 at 62 (201.9 s), 18,235 at 190 (179.3 s),
+    23,918 at 286 (177.8 s).
+  - 6.1 s of start-up, 23.2 s in three transitions (3.27 null, 11.80 onto 4
+    nodes, 8.27 onto 6), 0.4 s of teardown. read_restart's special-bond
+    setup took 4.5 s of the 11.80; it repeats per processor grid across
+    jobs (4.3-6.4 s at 190, 0.6-1.7 s at 286).
+  - The two acquisitions (spare cores; the pool held no whole idle node)
+    took 146.4 and 89.4 s, while the run went on at the old count. That
+    cost about 114 s. With job 16's 15 s starts the run would have taken
+    478-483 s (2.78-2.82x, by hand and by a patched closed loop).
+- The lazy gate cost about 43 s, 7% of the wall (closed loop 593.9 s
+  against 549.3 s with `--lazy-off`), and bought nothing: both moves were
+  verified faster.
+  - It waited on prices 2.7x and 2.1x the transitions then measured: the
+    unmeasured-path bound, 32.27 s, against 11.80; and 11.80 x 6/4 =
+    17.70 s against 8.27.
+  - Each wait (38.5 s, 78.4 s) was shorter than the acquisition that
+    followed it. A satellite requested when the move first qualified would
+    have arrived after the gate passed. So the delay came from requesting
+    slots only once the gate passed.
+- Satellite start times: in all 22 E3 jobs with satellites, starts fall at
+  1-20 s or at 46-279 s after sbatch.
+  - The long ones are phase-locked to the base job's own start at k x
+    187-200 s (k = 2-9). Consecutive long starts are 192.0 +- 3.1 s apart,
+    while the submits behind them were 208 +- 50 s apart.
+  - That period is Slurm's backfill pass: `bf_interval` 180 s plus its own
+    run time. The short starts fit the main scheduler (`defer_batch`,
+    `batch_sched_delay` 20).
+  - So a satellite left to backfill (higher-priority jobs pending in work1)
+    waits for the next pass: up to about 192 s, about 96 s on average.
+  - Neither slurmctld's log nor sdiag confirms it, and the scheduler
+    parameters were captured only on 11-02.
+- The static run (1,346 s against 1,293-1,310 s in jobs 15 and 16 and
+  e3_18977385) is not slower MD. Its LAMMPS loop time is the same as
+  before: md 1,264.1 s against 1,263.2 s in e3_18977385. The excess is the
+  pause between run chunks, about 78 s against 41 s (31 against 13-16 ms
+  per chunk). The pause was 1.5-2x the earlier jobs' in every segment of
+  both runs, with the same driver code. The cause is not in the files:
+  this job ran in the afternoon, the earlier ones at night, and the
+  driver's per-chunk JSON and manifest I/O goes to /project.
+- Bias 1, the static baseline's chunking. A static run keeps the
+  20-exchange window of a first segment for its whole run: `INITIAL_WINDOW`
+  is re-derived only at a relaunch. Auto's later segments take about 1 s
+  (37, 106 and 128 exchanges here). The pause is paid per chunk, so the
+  static run pays it 2-6x as often per exchange: 2.6-3.2% of its wall in
+  the earlier jobs, 5.8% here.
+  - With auto's chunking the ratio here is about 2.21-2.22x, and job 16's
+    2.13x (the paper's) about 2.10x.
+  - A plain mpirun static run has no chunks; against it the estimates are
+    about 2.15x here and 2.07x for job 16 (loop time plus start-up;
+    unmeasured).
+  - The paper's "25.7 ms over its 50,000 exchanges but 25.3 ms over those
+    of the automatic 62-rank segment" is real drift (md Pair +0.65 ms, 330
+    -> 344 neighbours per atom in every static run). Static's 25.3 against
+    auto's 25.1 over the same exchanges is this chunking.
+- Bias 2, the pause counted as solver time. `FixMUI::init()` clears the
+  departure stamp ("the pause between run commands is setup, not solver
+  time"). But the driver runs every chunk after the first as `run N pre no
+  post no`, which skips `lmp->init()` (run.cpp:168-171). So each window's
+  first exchange carries the pause, in solver time, the cycle and active
+  service.
+  - At 62 the GPU reads 7.94 ms (37-exchange windows) and 8.77 ms (static,
+    20) against 7.09 and 7.14 in the loop.
+  - Its fall with md count, 7.94 -> 6.95 -> 6.80, is about 55% this pause
+    spread over longer windows and about 35% less host work per step.
+  - The controller holds the GPU flat, so at 62 it read the balance as 243
+    (285 with the GPU it later measured). No decision changed here: the
+    trust region set the first step.
+- At the balance the run waits about 0.5 ms per exchange on each side
+  (cycle 7.37, md 6.84, GPU 6.80 ms). That is mostly md waiting on the
+  GPU's tenth-step regroups and on the GPU's longer pause between chunks,
+  not MUI: the GPU's receive work is 0.010 ms, and the broadcast adds about
+  0.02 ms to md ranks other than 0.
+- Physics. The static run's final DPD profile is central in the scatter of
+  the six earlier runs (pooled chi-square 12.8-17.7 against 3.7-24.2). The
+  auto run's is at the edge (20.1-34.8): its near-wall bins are the lowest
+  of the eight at step 50,000 but inside the range at 46,000-47,000. The
+  near-wall flow is still developing in every run, and the earlier auto runs
+  scatter more than the static ones, as each relaunch redraws the
+  thermostat's random forces. MD profiles and thermo agree. Fix A is
+  equivalent by construction: the pass records exactly the atoms and sums
+  that the shift used.
+- CPU-hours: auto 29.1 (10.5 on the base node, 18.6 on satellites), static
+  23.9, 1.22x for 2.29x. The satellites' slots were 98% used (job 16: 71%,
+  with a whole 192-core node).
+- The queue: the job waited 1 h 35 min for its A100 node. Survey
+  `queue_20261102_123515` has not been read since 12:40.
+- Open, the owner's call:
+  - Bias 1 (the static baseline): derive a static run's window too, or add
+    a plain mpirun static arm to E3. The paper's ratio depends on it.
+  - Bias 2: clear the departure stamp at each chunk's setup and report the
+    pause apart (C++, so a rebuild).
+  - The lazy gate: request the satellite when a move first qualifies, or
+    price unmeasured transitions from measured ones.
+  - Log the planned node count of each candidate, so that the exact replay
+    reproduces prices.
+  - The bounding box for blocks only (open since the review).
+  - The wide case remains the test of change 1 at scale. With A its GPU
+    should fall from 8.73 to about 7.3 ms, and its balance rise from about
+    880 to about 1,060 md ranks (md(n) = 7,068/n + 0.64 ms).
 
 ## Status 2026-10-30
 

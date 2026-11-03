@@ -282,6 +282,13 @@ let a resubmitted job continue the previous one.
   a manifest and resume keywords to the `fix mui` line; your
   physics commands are unchanged. It splits `run` commands into chunks of
   one telemetry window, so the run can stop after any coupling exchange.
+  Before the first run of each launch it balances the CPU ranks' pair work
+  once (`run 0`, then LAMMPS's `balance ... shift xyz ... weight neigh`):
+  with `newton on`, the pairs across a cut through a non-periodic dimension
+  are all computed on its lower side, so a grid with two layers there would
+  run at the pace of the lower layer. Balancing moves only the cuts between
+  ranks. It is skipped with KOKKOS, for a first run with `pre no`, and when
+  your script issues `balance`, `fix balance` or `comm_style` itself.
 - **Manager:** `manager.py` reads both peers' telemetry files by offset
   and asks the controller (`controller.py`, in the same process) for a rank
   count after every new window. The controller keeps each measured count's

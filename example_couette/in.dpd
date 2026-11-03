@@ -125,10 +125,10 @@ fix couple all mui mpi://dpd/interface pregion fregion ${nevery} &
     exchange velocity velocity x mode mean &
     radius ${cutr} 
 
-compute cc1 all chunk/atom bin/1d z lower ${inter} 
-compute mychunk all vcm/chunk cc1
+# compute cc1 all chunk/atom bin/1d z lower ${inter} 
+# compute mychunk all vcm/chunk cc1
 # fix density all ave/chunk 100 10 1000 cc1 density/mass density/number norm sample file dpddensity.out
-fix velo all ave/chunk 100 10 1000 cc1 vx norm sample file v_dpd.out 
+# fix velo all ave/chunk 100 10 1000 cc1 vx norm sample file v_dpd.out 
 # fix temp all ave/time 100 10 1000 c_newT1 c_newT2 c_newT3 c_newT4 c_newT5 c_newT6 c_newT7 c_newT8 file dpdtemp.out
 
 run_style ${run_style_name}

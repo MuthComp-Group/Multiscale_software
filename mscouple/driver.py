@@ -59,6 +59,15 @@ What the driver adds to a plain `lmp -in SCRIPT`:
   (`processors_notice`) for the manager's log, and the factors the user
   pinned (`processors_pinned`, before any fit) let the manager prefer rank
   counts that keep them.
+* Before the first run of each launch, a peer of several ranks has its
+  ranks' pair work balanced once (balance_ranks): `run 0`, then `balance
+  1.0 shift xyz 20 1.0 weight neigh 1.0`, which moves LAMMPS's cuts until
+  every slab of ranks holds the same number of neighbor pairs. With
+  `newton on`, a cut through a non-periodic dimension leaves every pair
+  across it to the ranks on one side, so a grid of two layers there runs
+  at the pace of the heavier layer. Only the owner of each atom changes,
+  not the physics. Skipped with KOKKOS, for a first run with `pre no`, and
+  when the script balances or sets a comm style itself.
 * Every status record also carries the geometry the manager builds its
   candidate rank counts from: `box` (lo, hi, periodic), `dimension`, the grid
   LAMMPS built (`procgrid`) and `ghost_cutoff`, the communication cutoff
@@ -705,6 +714,12 @@ def processor_name():
     return socket.gethostname()
 
 
+def kokkos_enabled(cmdargs):
+    """Whether a LAMMPS command line turns KOKKOS on (`-k on` or `-kokkos on`)."""
+    return any(a in ("-k", "-kokkos") and i + 1 < len(cmdargs) and cmdargs[i + 1] == "on"
+               for i, a in enumerate(cmdargs))
+
+
 def write_json_atomic(path, rec):
     """Replace a JSON file in one step so a concurrent reader sees old or new, never part."""
     path = pathlib.Path(path)
@@ -762,6 +777,9 @@ class Driver:
         self.phases.update(phases or {})
         self.hosts = None            # {host: ranks} of this peer, on rank 0
         self.checkpoint_record = None
+        self.kokkos = kokkos_enabled(self.cmdargs)
+        self.balanced = False           # balance_ranks ran in this launch
+        self.own_decomposition = False  # the script issued balance, fix balance or comm_style
 
     # -- setup -----------------------------------------------------------------
 
@@ -1228,6 +1246,9 @@ class Driver:
             return
         if word == "dimension":
             self.dimension = self.read_dimension(line)
+        if word in ("balance", "comm_style") or (word == "fix" and len(tokenize(line)) > 3
+                                                  and tokenize(line)[3][0] == "balance"):
+            self.own_decomposition = True   # the script manages its decomposition (balance_ranks)
         if word == "processors" and not self.created:
             # issued once the dimension is known, right before the box exists
             self.pending_processors.append(line)
@@ -1369,11 +1390,53 @@ class Driver:
             if self.current_step() != int(self.checkpoint["timestep"]):
                 raise RuntimeError(f"replay misaligned: LAMMPS at {self.current_step()}, "
                                    f"checkpoint at {self.checkpoint['timestep']}")
+        if n > 0:
+            self.balance_ranks(opts)
         if self.phases["t_replay_done"] is None:
             # the first run this process executes: setup and replay are over
             self.phases["t_replay_done"] = time.time()
         self.run_steps(n, opts)
         self.sim_step = self.current_step()
+
+    def balance_ranks(self, opts):
+        """Even out the ranks' pair work once per launch, before its first run.
+
+        LAMMPS cuts the box into equal volumes, and with `newton on` (its
+        default) a pair across a cut is computed by one of its two ranks
+        only: the stencil keeps the neighbors above, so where the grid splits
+        a non-periodic dimension into two layers, the lower layer computes
+        every pair across the cut and the upper none. In E3's job 19048966
+        (example_couette, 286 md ranks as 13 x 11 x 2, the cut at mid z)
+        the ranks held 178 atoms each on average with one spread, but their
+        neighbor pairs fell into two groups, about 70,000 and 53,000 per rank
+        (end of run, md.log). Every step waits for the slowest rank, so the
+        step ran at the heavier layer's pace: the Pair time's maximum over
+        ranks was 1.31 times its mean, 1.08 at 62 ranks (31 x 2 x 1, no z
+        cut). `balance ... shift ... weight neigh` weights every atom by its
+        rank's neighbor pairs per atom and moves the cuts until each slab of
+        ranks holds the same weight. It changes which rank owns an atom, not
+        the physics. The lists it weighs exist only after a run's setup (a
+        resumed launch has none before its first run), hence the `run 0`.
+        Once per launch: that imbalance is set by the grid and the box. The
+        rest, the atoms' own spread from rank to rank (the largest rank of
+        the heavier group held 1.12 times its group's mean), moves with the
+        atoms, and no shift of whole slabs removes it.
+
+        Skipped for one rank; with KOKKOS (LAMMPS skips the neighbor weight
+        when the lists are on a GPU); when the script issued balance, fix
+        balance or comm_style itself (shift needs the brick comm style, and
+        its own choice stands); and when the run says `pre no`, which would
+        skip the setup the moved atoms need.
+        """
+        if (self.balanced or self.own_decomposition or self.kokkos or self.comm.Get_size() < 2
+                or opts.get("pre") == "no"):
+            return
+        self.balanced = True
+        dims = "xy" if self.dimension == 2 else "xyz"
+        self.lmp.command("run 0 post no")
+        self.lmp.command(f"balance 1.0 shift {dims} 20 1.0 weight neigh 1.0")
+        self.say(f"balanced the {self.comm.Get_size()} ranks' neighbor pairs before the run "
+                 f"(balance shift {dims}, weight neigh; LAMMPS logs the imbalance factor before and after)")
 
     # -- main --------------------------------------------------------------------
 
