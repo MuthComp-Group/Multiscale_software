@@ -72,6 +72,24 @@ def run_wall(run):
     return (max(ends) - min(starts)) if starts and ends else None
 
 
+def host_balance_note(seg):
+    """The md driver's host balance of a segment (status host_balance, driver.balance_hosts) as one line,
+    None before it existed (2026-11-03) or for a segment on one host."""
+    try:
+        status = json.loads((pathlib.Path(seg) / "md.status.json").read_text())
+    except (OSError, TypeError, ValueError):
+        return None
+    hb = status.get("host_balance") if isinstance(status, dict) else None
+    if not isinstance(hb, dict) or hb.get("reason") == "one host":
+        return None
+    costs = ", ".join(f"{h} {c}" for h, c in sorted((hb.get("costs") or {}).items()))
+    if hb.get("applied"):
+        gain = hb.get("gain") or 1.0
+        return (f"md hosts balanced along {hb.get('axis')}: Pair us per exchange per atom {costs}; the slowest "
+                f"ranks' pair time predicted {1.0 - 1.0 / gain:.1%} shorter")
+    return f"md hosts not balanced: {hb.get('reason')}" + (f" (Pair us per atom {costs})" if costs else "")
+
+
 def segment_walls(run):
     return {r["segment"]: r.get("wall_s") for r in sr.jsonl(run / "segments.jsonl")
             if not r.get("event") and "segment" in r}
@@ -359,6 +377,9 @@ def main(argv):
                 print("      md solver ms per host, mean/max: " + ", ".join(
                     f"{h} {sr.fmt(v.get('solver_ms_mean'))}/{sr.fmt(v.get('solver_ms_max'))}"
                     for h, v in sorted(row["solver"].items())))
+            note = host_balance_note(row.get("dir"))
+            if note:
+                print(f"      {note}")
             if row["error"]:
                 for line in e1.failure_lines(row["dir"]):
                     print(f"      mpirun: {line}")

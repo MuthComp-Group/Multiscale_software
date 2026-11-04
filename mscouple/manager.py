@@ -498,8 +498,16 @@ def slow_hosts(by_host, suspects, reference, cycle_ms, comm=True):
     return named, ("comm" if named else None), numbers
 
 
-def slow_cores(by_host, suspects, reference):
+def slow_cores(by_host, suspects, reference, balanced=False):
     """The suspects with slower cores, and the cycle replacing them saves; None when none is named.
+
+    balanced: the driver gave the hosts' ranks atoms in proportion to their
+    speed in this segment (driver.balance_hosts, the status's host_balance),
+    so their mean Pair times per cycle agree and no host holds the step back
+    alone. Replacing the named hosts then adds the speed they lack to the
+    whole: the saving is the Pair time per cycle times the share of the
+    peer's speed (ranks / Pair time per atom, summed over hosts) the
+    replacement adds, a replacement as fast as the slowest host held.
 
     The Pair test of slow_hosts alone, for every growth that added hosts
     (Manager.slow_core_finding, owner 2026-10-30): a suspect whose ranks
@@ -529,17 +537,49 @@ def slow_cores(by_host, suspects, reference):
         return None
     slow = max(named, key=lambda h: numbers[h]["pair_ms"])
     fast = max(others, key=lambda h: numbers[h]["pair_ms"])
-    saving = numbers[slow]["pair_ms"] - numbers[fast]["pair_ms"]
-    if saving <= 0.0:
-        return None
     held = [h for h in (str(r).split(".", 1)[0] for r in reference) if h in numbers and h not in named]
     per_katom = max(numbers[h]["pair_ms_per_katom"] for h in named)
     ref = max(numbers[h]["pair_ms_per_katom"] for h in held)
-    return {"hosts": named, "saving_ms": round(saving, 4),
-            "se_saving_ms": round(math.hypot(numbers[slow].get("pair_ms_se") or 0.0,
-                                             numbers[fast].get("pair_ms_se") or 0.0), 4),
+    if balanced:
+        saving, se_saving = balanced_saving(by_host, numbers, named, ref)
+    else:
+        saving = numbers[slow]["pair_ms"] - numbers[fast]["pair_ms"]
+        se_saving = math.hypot(numbers[slow].get("pair_ms_se") or 0.0, numbers[fast].get("pair_ms_se") or 0.0)
+    if saving <= 0.0:
+        return None
+    return {"hosts": named, "saving_ms": round(saving, 4), "se_saving_ms": round(se_saving, 4),
             "per_katom": per_katom, "reference_per_katom": ref, "pair_rise": round(per_katom / ref - 1.0, 4),
-            "host_times": numbers}
+            "host_times": numbers, "balanced": bool(balanced)}
+
+
+def balanced_saving(by_host, numbers, named, ref_per_katom):
+    """(saving, its error) in ms per cycle of replacing the named hosts after a host balance (slow_cores).
+
+    With the ranks' atoms in proportion to their hosts' speed, every rank's
+    Pair time per cycle is T = work / speed, speed the sum over hosts of
+    ranks / (Pair time per atom). Replacing the named hosts by hosts of the
+    reference's Pair time per atom adds `deficit` to the speed, so T falls
+    by T x deficit / (speed + deficit), T the longest host mean. The error
+    follows from the named and reference hosts' Pair time errors
+    (pair_ms_se, relative to pair_ms), to first order.
+    """
+    ranks = {str(h).split(".", 1)[0]: v.get("ranks") for h, v in (by_host or {}).items() if isinstance(v, dict)}
+    if not all(_number(ranks.get(h)) for h in numbers):
+        return 0.0, 0.0
+
+    def rel(h):
+        return (numbers[h].get("pair_ms_se") or 0.0) / numbers[h]["pair_ms"] if numbers[h]["pair_ms"] else 0.0
+    speed = sum(ranks[h] / numbers[h]["pair_ms_per_katom"] for h in numbers)
+    deficit = sum(ranks[h] * (1.0 / ref_per_katom - 1.0 / numbers[h]["pair_ms_per_katom"]) for h in named)
+    if deficit <= 0.0:
+        return 0.0, 0.0
+    held = [h for h in numbers if h not in named and numbers[h]["pair_ms_per_katom"] == ref_per_katom]
+    rel_ref = rel(held[0]) if held else 0.0
+    se_deficit = math.hypot(math.sqrt(sum((ranks[h] / numbers[h]["pair_ms_per_katom"] * rel(h)) ** 2 for h in named)),
+                            sum(ranks[h] for h in named) / ref_per_katom * rel_ref)
+    t_pair = max(numbers[h]["pair_ms"] for h in numbers)
+    return (t_pair * deficit / (speed + deficit),
+            t_pair * speed / (speed + deficit) ** 2 * se_deficit)
 
 
 def nodes_filled(total, slots):
@@ -2390,7 +2430,9 @@ class Manager:
             [h for s in satellites if s["job"] in self.previous_launched_on for h, _ in s["hosts"]]
         tail = self.tails_of(segment).get(self.cpu)
         by_host = tail.hosts.result() if tail is not None and getattr(tail, "hosts", None) is not None else {}
-        return slow_cores(by_host, added, before)
+        status = self.statuses(segment).get(self.cpu) or {}
+        balanced = bool((status.get("host_balance") or {}).get("applied"))
+        return slow_cores(by_host, added, before, balanced=balanced)
 
     def replacement_ready(self, segment, windows, cycle, result, horizon, stop=None):
         """A comm excess or slower cores the controller lays on this segment's new hosts: blame them,

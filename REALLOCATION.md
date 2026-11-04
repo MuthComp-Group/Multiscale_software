@@ -159,7 +159,12 @@ in every E3 job: the static run's 20-exchange chunks, and the pause between
 chunks counted as solver time (Status 2026-11-02). Per exchange that job ran
 at 76% efficiency (3.51x at 4.61x the ranks). The loss is md's pair work,
 unbalanced between the two z layers of its grid, and since 2026-11-03 the
-driver balances it at every launch (unrun; Status 2026-11-03).
+driver balances it at every launch (Status 2026-11-03). Its first run (E3
+job 19207362) evened the 190-rank grid but slowed the 62-rank runs, which
+had shifted x at step 0; the driver now shifts only the dimensions the grid
+splits and the box does not wrap, and after the first window of a launch
+over several hosts it narrows the slower hosts' x slabs (unrun; Status
+2026-11-03, job 19207362).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -192,6 +197,128 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-11-03, job 19207362
+
+**First run of the launch balance (E3 job 19207362, code e9c4f776), whether
+rcb would add to it, and the balance narrowed to non-periodic dimensions
+(driver, unrun). Owner: "if rcb balancing contributes to efficiency
+increasing, i'd like to make the bigger change", then "the result is
+here".**
+
+- **Run.** Auto grew 62 -> 190 md ranks at exchange 29,978 and held there:
+  1,010 s against 1,368 s static (1.35x). The first satellite (spare cores
+  on node0513 and nodegbf3) did not start within 321 s and was cancelled.
+  The second (node0493, AMD EPYC 9654, 128 ranks) started after 89 s, too
+  late for a further step to pay (286 ranks: 9 s expected gain against
+  40 s). Nothing failed.
+- **190 ranks.** The balance moved the z cut from 24.5 to 21.4 A (LAMMPS:
+  imbalance 1.21 -> 1.09 at the launch). md was busy 9.0 ms per exchange
+  against 9.5 in job 19048966, whose 190 ranks ran on other satellites.
+- **62 ranks slower.** md was busy 27.0 ms per exchange in the static run
+  against 26.2 in job 19048966, and 26.4 against 25.4 in auto's 62-rank
+  segment. Both had balanced at or near step 0 (the static run at step 0,
+  auto's seg01 at cycle 222). The starting configuration is uneven along x
+  (imbalance 1.17 on the 31 x 2 x 1 grid, LAMMPS log), and the x cuts
+  fitted to it stayed. At the end of the static run the neighbor pairs'
+  maximum over ranks was 1.15 times their mean (Pair time 1.15), against
+  1.06 (Pair 1.08) in job 19048966.
+- **Replay.** For two earlier static runs' trajectories (e3_18303645, 26
+  frames; e3_17936183, 51 frames; one frame per ps), every atom's
+  neighbor-list pairs were computed by LAMMPS's half/bin/newton rule
+  (global bins of about 6.3 A, upper half stencil, same-bin ghosts by
+  coordinate) and summed per rank for each decomposition. This reproduces
+  the logs:
+  - 1.166 at step 0 on 31 x 2 x 1 (LAMMPS 1.1665);
+  - 1.151 over the rest of the run after shifting x at step 0 (the job's
+    end-of-run 1.151-1.152);
+  - two groups of 69,000 and 52,000 pairs per rank at 286 (job 19048966:
+    70,000 and 53,000).
+
+  Mean over the later frames of the per-frame max/mean, at 286 ranks (13 x
+  11 x 2):
+  - no balance 1.27-1.29;
+  - shift with LAMMPS's per-rank weights, x y z or z alone, 1.14-1.16
+    (exact per-atom weights 1.12-1.14);
+  - rcb fitted at a launch frame 1.14-1.19, rcb on weights averaged over 8
+    frames 1.13;
+  - rcb repeated every ps 1.10-1.11;
+  - rcb on the evaluated frame itself (not reachable) 1.01.
+
+  At 232 (29 x 4 x 2) and 250 (10 x 5 x 5): no balance 1.28-1.32, shift
+  (per-rank weights, z) 1.14-1.17, rcb at launch 1.12-1.13, rcb every ps
+  1.09. At 62, x shifted at step 0 gives 1.15, at 1 ps or later 1.05-1.07,
+  and no balance 1.065.
+- **What is left.** Each rank's pair work moves with the atoms by about 3%
+  (sd), and every step waits for the momentarily heaviest of 200-300 ranks,
+  about 3 sd above the mean. Its autocorrelation is 0.4-0.55 after 1 ps and
+  near zero after 5 ps. A per-rank pattern that looks static over 25 ps
+  (also about 3%) does not carry into later frames (rcb on averaged weights
+  gains nothing), so it is slow motion rather than structure.
+- **rcb not built.** At launch it does no better than the shift. Repeated
+  every ps it would gain 1-3% of Pair time (about 0.05-0.15 ms per exchange
+  at 250-286 ranks), while `comm_style tiled` exchanges halos with more
+  partner ranks than the brick and forces a neighbor rebuild per balance.
+  Faster repetition is not measurable from frames 1 ps apart.
+- **Change** (driver.py `balance_dims`; README, Driver). The shift covers
+  only the dimensions the grid splits and the box does not wrap. At 62 (31
+  x 2 x 1) there is no balance and no `run 0`; at 190 and 286, z alone. In
+  the replay z alone matched x y z at 190 and 286 within 0.5%. LAMMPS's
+  weights are per rank; repeating the balance converges to the exact
+  weights within 3 passes but gains under 1% on average, so one pass stays.
+- **Host speed.** The GPU node's cores were the slowest per atom in both
+  jobs:
+  - 24.65 us of Pair per atom per exchange against 22.42 on node0493 at
+    190 ranks;
+  - 24.85 against 20.0-24.1 on the five satellites at 286 in job 19048966.
+
+  At 190 its ranks reached 7.39 ms of Pair per exchange, the satellite's
+  6.95, and every step waits for the slowest rank. Owner: "build the
+  host-speed while jobs run".
+- **Host balance** (driver.py `balance_hosts`, `host_speed_cuts`; manager.py
+  `slow_cores`, `balanced_saving`; e3_report.py; README, Driver; unrun).
+  - A new satellite has no speed until it runs, so the measurement is the
+    launch's first window, which fix mui already writes per host
+    (solver_by_host). A host's cost is its ranks' mean Pair time per
+    exchange per atom.
+  - After the launch's first chunk (one window), when the md ranks span
+    two or more hosts whose costs differ beyond 1.96 errors, the driver
+    sets the cuts of the periodic dimension that separates the hosts. Each
+    slab's width is inversely proportional to the largest cost among the
+    hosts its ranks run on. The command is `balance 1.0 x f1 ... f(p-1)`,
+    which leaves the z cut of the launch balance in place, and the next
+    chunk runs with `pre yes` (setup). The error of a cost comes from the
+    spread of its host's ranks (their maximum over the mean, as the
+    largest of n normal draws), pooled over the hosts.
+  - The manager's hostfile places a host's ranks contiguously, and
+    LAMMPS's default map numbers the grid with x slowest, so each host
+    holds a block of x slabs; a slab shared by two hosts follows the
+    slower one. Only periodic dimensions are cut this way, where a slab's
+    work follows its width.
+  - The controller drops a launch's first window as the post-restart
+    transient, so its regime holds only windows with the new cuts.
+    `fix mui`'s `init` (the only part a setup reaches) clears its
+    departure stamp, so the setup is not counted as solver time.
+  - The status records the outcome (`host_balance`). In a balanced segment
+    the manager prices replacing a slow host by the speed it lacks
+    (`balanced_saving`), since every rank's Pair time agrees and the old
+    saving (the named host's Pair time over the others') would be about
+    zero. On job 19048966's 286 ranks, with one satellite (21 ranks)
+    made 35% slower, the saving is 1.50 ms per exchange unbalanced and
+    0.11 ms balanced.
+  - Replay of `host_speed_cuts` on the first windows (ranks placed as the
+    hostfiles and the cart map place them): this job's 190 ranks, x slabs
+    on the GPU node 4.9% narrower, the slowest ranks' Pair time predicted
+    4.9% shorter; job 19048966's 190 (four hosts) 3.0%, its 286 (six
+    hosts) 3.6%; one host, nothing.
+- **Validation.** In the next E3 job:
+  - the 62-rank segments should show no balance in md.log and run near
+    25.4 ms per exchange again;
+  - segments that split z should log `balance 1.0 shift z ...`;
+  - segments over several hosts should log `balance 1.0 x ...` after
+    their first window, with a `host_balance` line in the report;
+  - their per-host Pair times per exchange should agree within a few
+    percent, where the GPU node's ran about 10% above the satellites'.
 
 ## Status 2026-11-03
 

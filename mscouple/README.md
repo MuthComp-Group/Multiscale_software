@@ -283,12 +283,20 @@ let a resubmitted job continue the previous one.
   physics commands are unchanged. It splits `run` commands into chunks of
   one telemetry window, so the run can stop after any coupling exchange.
   Before the first run of each launch it balances the CPU ranks' pair work
-  once (`run 0`, then LAMMPS's `balance ... shift xyz ... weight neigh`):
-  with `newton on`, the pairs across a cut through a non-periodic dimension
-  are all computed on its lower side, so a grid with two layers there would
-  run at the pace of the lower layer. Balancing moves only the cuts between
-  ranks. It is skipped with KOKKOS, for a first run with `pre no`, and when
-  your script issues `balance`, `fix balance` or `comm_style` itself.
+  once (`run 0`, then LAMMPS's `balance ... shift ... weight neigh`) along
+  the dimensions the processor grid splits and the box does not wrap: with
+  `newton on`, the pairs across a cut through a non-periodic dimension are
+  all computed on its lower side, so a grid with two layers there would run
+  at the pace of the lower layer. Periodic dimensions keep their cuts,
+  since a fluid's load along them moves with the atoms. Balancing moves
+  only the cuts between ranks. It is skipped with KOKKOS, for a first run
+  with `pre no`, when the grid splits no non-periodic dimension, and when
+  your script issues `balance`, `fix balance` or `comm_style` itself. When
+  the CPU ranks span several hosts, the first window of each launch also
+  measures every host's Pair time per atom, and the driver then narrows
+  the slower hosts' slabs along a periodic dimension (`balance 1.0 x ...`)
+  so that every rank's pair work takes about as long; the controller drops
+  that first window anyway, as the post-restart transient.
 - **Manager:** `manager.py` reads both peers' telemetry files by offset
   and asks the controller (`controller.py`, in the same process) for a rank
   count after every new window. The controller keeps each measured count's
