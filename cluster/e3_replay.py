@@ -23,7 +23,13 @@ from 2026-10-30 on, each consult also gets the manager's per-host finding
 (slow_cores: the hosts the CPU peer ran on that the segment before did not,
 against those both ran on, from the per-host timers of the windows the
 consult sees); the closed loop passes none (its modelled windows carry no
-host of a count the run never ran).
+host of a count the run never ran). With code from 2026-11-05 on
+(manager.saving_after_acquisition), the check after a growth's acquisition
+lowers the saving's lower bound by what the windows of the acquisition ran
+faster than the step the decision took; each growth of the run that
+acquired slots is listed with what that check decides on the run's own
+record and the windows up to the cycle it read before placing the stop (a
+what-if for a run of earlier code).
 
 closed (--closed): a closed loop on the code: the controller decides at the
 manager's consult schedule (from the second window of a segment, backing off
@@ -48,7 +54,9 @@ class information). A pick above the
 slots held waits for a satellite while the run goes on at the count running
 (the run's acquisitions in order, then their median); the grant is the slots
 asked, on whole nodes of node_slots, and the manager's node counts price each
-candidate (nodes_for). A boundary costs the run's own transition onto that
+candidate (nodes_for); after it the saving's lower bound must still repay
+the transition over the exchanges left, lowered as the manager of the code
+lowers it by the windows of the acquisition. A boundary costs the run's own transition onto that
 node count (its whole launch overhead for a count it measured there), else
 the controller's extrapolation plus 0.6 s; the stop lies two windows and two
 cycles past the cycle read after the decision, as the manager places it.
@@ -275,10 +283,12 @@ def exact(run, C, M, policy):
     # every grid-good count, from which a growth stops at the balance count (since 2026-11-02,
     # Manager.grid_counts)
     grids = "grid_counts" in inspect.signature(C.Controller.consult).parameters
+    # the saving's lower bound once the windows of a growth's acquisition are read (since 2026-11-05)
+    after_acquisition = getattr(M, "saving_after_acquisition", None)
 
     def hosts_of(seg):
         return {str(h).split(".", 1)[0] for h in ((run.segments.get(seg) or {}).get("hosts") or {}).get(run.cpu, {})}
-    compared, decided, numbers = 0, [], []
+    compared, decided, numbers, acquired = 0, [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp)
         ctl = C.Controller(run_dir=out, cpu_peer=run.cpu, acc_peer=run.acc, min_ranks=1, policy=policy)
@@ -368,12 +378,35 @@ def exact(run, C, M, policy):
                     bad["choice"] = (logged_choice(c["text"], n), result["choice"])
             if bad:
                 (decided if moved else numbers).append((c, bad))
+            fresh = re.search(r"\(cycle (\d+) read", c["text"])
+            if (after_acquisition is not None and rec and fresh and "; blamed: " not in c["text"]
+                    and logged_choice(c["text"], n) > (c["held"] or 0)):
+                # a growth that acquired slots: the check after its acquisition, on the run's record
+                fresh = int(fresh.group(1))
+                meanwhile = [a["cycle_ms_mean"] for a, _ in cache[seg] if c["cycle"] < a["cycle_start"]
+                             and a["cycle_end"] <= fresh]
+                bound = after_acquisition(rec.get("lcb_saving_ms"), rec.get("t_current_ms"), meanwhile)
+                acquired.append((c, n, logged_choice(c["text"], n), rec, meanwhile, bound, run.exchanges - fresh))
     print(f"exact replay: {compared} consults ({len(records)} with a decision record): "
           f"{compared - len(decided) - len(numbers)} decide as the run did, {len(numbers)} decide the same with "
           f"other numbers (the consult saw a window more or less), {len(decided)} decide otherwise")
     if decided:
         print("  the first consult that decides otherwise is where this code leaves the run's path; the later "
               "ones follow the run's path still (a shadow)")
+    if acquired:
+        print(f"the check after each growth's acquisition, as this code makes it, on the run's records "
+              f"({len(acquired)}):")
+        for c, n, went, rec, meanwhile, bound, left in acquired:
+            cost = rec.get("transition_cost_s")
+            ran = (f"{len(meanwhile)} windows at {statistics.median(meanwhile):.2f} ms against the "
+                   f"{rec['t_current_ms']:.2f} ms taken" if meanwhile and rec.get("t_current_ms") is not None
+                   else "no window meanwhile")
+            verdict = ("holds" if bound is not None and cost is not None and left * bound / 1000.0 <= cost
+                       else "grows")
+            print(f"  seg{c['seg']:02d} window {c['window']}, cycle {c['cycle']}: the run went {n} -> {went}; "
+                  f"{ran}; lower bound {rec.get('lcb_saving_ms')} -> {bound if bound is None else round(bound, 3)} ms, "
+                  f"over {left} exchanges {'' if bound is None else f'{left * bound / 1000.0:.1f} s '}against the "
+                  f"{cost} s transition: {verdict}")
     for title, items in (("decides otherwise", decided), ("other numbers", numbers)):
         for c, what in items[:8]:
             print(f"  seg{c['seg']:02d} window {c['window']}, cycle {c['cycle']} {title}:")
@@ -430,6 +463,7 @@ class Loop:
         # nodes held plus one, a boundary that adds one node's slots
         self.mapping = "{count: node count}" in (C.Controller.consult.__doc__ or "")
         self.grids = "grid_counts" in inspect.signature(C.Controller.consult).parameters
+        self.after_acquisition = getattr(M, "saving_after_acquisition", None)     # since 2026-11-05
 
     @staticmethod
     def calm(wins):
@@ -651,6 +685,9 @@ class Loop:
                     acq_known = max(acq_known or 0.0, waited)
                     rec = res["record"]
                     lcb, price = rec.get("lcb_saving_ms"), rec.get("transition_cost_s")
+                    if self.after_acquisition is not None:
+                        lcb = self.after_acquisition(lcb, rec.get("t_current_ms"),
+                                                     [window(i)[0]["cycle_ms_mean"] for i in range(j, k)])
                     if lcb is not None and price is not None and (total - fresh) * lcb / 1000.0 <= price:
                         while j < k:              # the slots go back; the run went on meanwhile
                             a, b = window(j)

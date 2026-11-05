@@ -163,8 +163,13 @@ driver balances it at every launch (Status 2026-11-03). Its first run (E3
 job 19207362) evened the 190-rank grid but slowed the 62-rank runs, which
 had shifted x at step 0; the driver now shifts only the dimensions the grid
 splits and the box does not wrap, and after the first window of a launch
-over several hosts it narrows the slower hosts' x slabs (unrun; Status
-2026-11-03, job 19207362).
+over several hosts it narrows the slower hosts' x slabs (Status
+2026-11-03, job 19207362). Their first run (E3 job 19268254) grew 62 ->
+190 -> 242 -> 374 and finished 2.73x sooner than static, the fastest E3 run
+at cadence 5; the hosts' mean Pair times agreed within 1.5%, but the slowest
+rank's fell 0-6% against 5-12% predicted, md keeps the GPU's pace from about
+275 ranks as before, and 374 overshot that because a 25 s slowdown on the
+GPU node was read as a new level (Status 2026-11-04, job 19268254).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -197,6 +202,240 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-11-05, the check after an acquisition
+
+Owner, after job 19268254 grew to 374: "if it still grows to 374 ranks,
+then the result is not what i want. the final ranks ... should be around
+240". Uncommitted, in `mscouple/manager.py` and `cluster/e3_replay.py`;
+no test changed, none run (owner rule).
+
+- **Rule.** After a growth's acquisition the manager already required the
+  saving at its lower bound, over the exchanges left, to repay the
+  transition. That bound now loses what the windows read during the
+  acquisition ran faster than the step the decision took for the count
+  running (`saving_after_acquisition`: their median against
+  `t_current_ms`; slower windows change nothing). Job 19268254's
+  242 -> 374 rested on a 21-window regime at 10.11 ms (a slowdown on the
+  GPU node, bound 1.26 ms); the 14 windows of its 17 s acquisition ran at
+  8.08 ms, so the bound becomes -0.77 ms, the run holds at 242 and the
+  satellite goes back.
+- **Rejected first: a full re-consult after every grant** (the path a
+  partial grant already took). After a long acquisition the regime is long,
+  the stationarity test's halves-differ bound tightens, and the 62-rank
+  segment's slow drift (25.7 against 26.1 ms) fails it: the re-consult
+  holds, the pool rests 300 s, and closed-loop replays of runs 8, 10, 15,
+  18 and 19 took 28-149% longer (run 19 never grew). Reverted.
+- **Replay.** `e3_replay.py` calls the manager's own function when the code
+  replayed has it. Exact mode lists, for each growth that acquired slots,
+  what the check decides on the run's own decision record and the windows
+  up to the cycle it read before placing the stop. Over runs 1-20, 38 such
+  growths: 37 grow (their acquisition windows within about 3% of the step
+  taken), 1 holds (job 19268254's 374). Closed loops: 0 of 40 changed
+  (runs 1-20, base and `--no-bursts`, against the 739dac00 results).
+  Exact replay of job 19268254 with this code: 111 consults, the same
+  95/15/1 as with its own code.
+- **Next (owner).** Commit, push, rebuild nothing (Python only), and run
+  E3 again; the manuscript then shows that run (owner: one run, the
+  latest revision, no count; done in manuscript/ on 2026-11-05 with run
+  16 standing in until then).
+
+## Status 2026-11-04, job 19268254
+
+**First run of the z-only launch balance and of the host balance (E3 job
+19268254, code 739dac00). Owner: "the result is here".**
+
+- **Run.** Auto grew 62 -> 190 -> 242 -> 374 md ranks (at exchanges 2,851,
+  4,008 and 22,730) and finished in 482 s against 1,316 s static (2.73x),
+  the fastest E3 run at cadence 5. Whole idle nodes (node0461, node0478, AMD
+  EPYC 9654) started 13-16 s after sbatch. Nothing failed.
+- **Launch balance.** As intended. The 62-rank segments (31 x 2 x 1) ran
+  no balance, and md was busy 25.2 ms per exchange (26.4 in job 19207362,
+  25.5 in job 19048966). 190 (19 x 5 x 2), 242 (11 x 11 x 2) and 374 (17 x
+  11 x 2) logged `balance 1.0 shift z` (LAMMPS imbalance 1.23 -> 1.09, 1.24
+  -> 1.12, 1.32 -> 1.15).
+- **Host balance.** It ran after the first window of all three multi-host
+  launches (`balance 1.0 x ...`; the GPU node's slabs 5.2%, 7.8% and 11.7%
+  narrower). The hosts' mean Pair times per exchange now agree within
+  1.5%: 6.13/6.12 ms at 190, 4.76/4.72 at 242, 2.87/2.91/2.88 at 374,
+  against 6.58/5.96 at 190 in job 19207362.
+  - The step waits for the slowest rank. Its Pair time over the mean,
+    window 0 (before the cuts) against the rest of the segment: 1.180 ->
+    1.177 at 190, 1.223 -> 1.194 at 242, 1.321 -> 1.239 at 374. That is
+    -0.3%, -2.4% and -6.3%, against -5.2%, -7.8% and -11.7% predicted.
+    Earlier jobs' segments without the host balance move -0.2% to -2.0%
+    over the same comparison.
+  - Cause: the satellites' slowest rank stands further above their mean
+    (1.18-1.23 per window, sd 0.02) than the GPU node's (1.14-1.15). They
+    hold 120-192 ranks against its 62. Equalizing the means moved the
+    slowest rank onto a satellite at about its old level.
+  - Predicting from each host's maximum, scaled by its slab width, gives
+    -1.2%, -5.8% and -5.2%, close to what happened. Cuts that equalize the
+    maxima would have gained about 2.3%, 3.9% and 1.2% more than the means
+    (replay on the first windows), comparable to that prediction's error.
+- **Efficiency.** md busy per exchange and the efficiency against this
+  job's 62 ranks (25.23 ms):
+  - 190: 9.47 ms, 87%. This segment had 10 windows. Job 19207362's 190
+    ran 9.06 ms (91%): Pair was equal, and Comm was 0.17 ms lower on both
+    hosts, on another node pair.
+  - 242: 7.62 ms, 85%, with the slowdown's windows left out.
+  - 374: 5.37 ms, 78%.
+
+  Interpolated through 242 and 374, md keeps the GPU's pace (6.75 ms) from
+  about 275 ranks (controller: 272). That compares with 232 at full
+  efficiency, about 270 in job 19207362 and 286 in job 19048966.
+
+  What is left at 242 is about 1 ms of halo exchange per exchange, which
+  barely falls with more ranks: the 12 A ghost shell holds 18.3 times a
+  rank's atoms at 242 and 26.0 at 374 (grid.describe). The rest is the
+  slowest rank's Pair, 1.19-1.24 times the mean.
+- **374 overshoot.**
+  - At 242, windows 121-139 (03:42:55-03:43:19) ran 9-22 ms against 8.0.
+    The GPU node's slowest Pair rose to as much as 8.1 ms against about
+    5.5, and Comm and dpd's wait rose with it. The satellite was
+    unchanged.
+  - The consult at window 136 found the up-change (reference 7.95 ms) and
+    cut the regime to its 21 newest windows (10.1 ms). At window 140 the
+    controller grew to its balance estimate of 374. The 15 windows after
+    ran 7.9-8.5 ms.
+  - At 374 md is busy 5.37 ms of the 6.85 ms cycle and waits 20%. The
+    balance is about 272.
+  - The wall time gained about 20 s: 242 at 8.0 ms for the remaining
+    29,000 exchanges, against 374 at 6.85 ms after a 14 s transition. The
+    controller had held at 242 for 120 windows, predicting 286 7.0%
+    faster, within its noise; interpolated, 286 would have run about
+    7.0 ms, 12% faster.
+  - Slowdowns like this, 1.3-2.3 times the median for 10-35 windows, also
+    appear in jobs 19048966 and 19207362, including their static runs,
+    where growth is off and the manager makes no Slurm calls. Their cause
+    is not in the logs.
+- **Which efficiency.** Owner: "I am not sure if 84% is acceptable here for
+  a software. I saw some papers which claim their dynamic allocation
+  algorithm can make it over 98%."
+  - The 84% is LAMMPS's strong scaling at the balance count, against 62
+    ranks. An allocator that picks that count inherits it; only the
+    decomposition changes it (76% in job 19048966).
+  - Split at 242 in 62-rank equivalents (25.23 ms at 62, 29.74 at 242):
+    - Pair work -2.08 ms (the Genoa cores are faster);
+    - waiting for the slowest rank +1.84 ms;
+    - halo transfer +2.57 ms;
+    - the rest (fixes, neighbor, output) +2.17 ms.
+
+    With no waiting at either count it would be about 90%.
+  - Allocation papers' high figures usually measure something else: the
+    coupled solvers' balance, the chosen allocation against the best one,
+    or weak scaling.
+  - In those terms:
+    - At the balance (job 19048966, 286) md was busy 94% of the cycle and
+      the GPU rank 92%.
+    - This job's final cycle (6.85 ms at 374) is within about 1% of the
+      GPU's own (6.7 ms busy).
+    - End to end, 482 s against about 354 s for a static run at 374 from
+      the start is 73%. The 128 s break down as 53 s at 62 ranks before
+      the first growth (32 s of it the lazy gate), 48 s in four relaunches
+      (3-18 s each), 29 s at 242 below the balance, and 3 s at 190, less
+      7 s of start-up.
+  - On several nodes a relaunch spends 2-6 s in Python imports and 1-5.5 s
+    in read_restart's special-bonds build (4.0, 5.5 and 1.4 s here).
+  - The two papers the owner named (read 2026-11-04) report no 98%:
+    - **DMR@Jobs** (arXiv 2606.13266 v3) reports node-hours against
+      Slurm4DMR, which holds the maximum node count throughout: 74% fewer
+      for MPDATA, 25% and 55% for Alya (Table II's 55.15% recomputes as
+      54.95%). Its CE_POLICY grows Alya until TALP's communication
+      efficiency falls to 70-75%. CE peaks near 93% (Leonardo, 5 nodes)
+      in Figs. 3 and 5.
+    - **DPP/PSets** (Huber et al., HiPC 2025, preprint on
+      martin-schreiber.info) gets its top figure from Fig. 5: 96% system
+      utilization. That is the node-time allocated to any job,
+      Σt_util/(Σt_util+Σt_idle), for 100-job mixes on 100 Grid5000 nodes,
+      crowded queue, all jobs dynamic. EASY backfilling gets 82-85%. Its
+      jobs are modelled by Amdahl's law at a static parallel efficiency E
+      ~ N(0.75, 0.0049). In-place reconfiguration takes at most 4.0 s
+      blocking or 1.75 s non-blocking for up to 1,800 processes, data
+      redistribution excluded.
+  - Evaluation measures that need no new run (owner: "search more papers
+    about dynamic allocation ...", then "yes"):
+    - **Relaunch cost.** From segments.jsonl, 82 relaunches in 24 jobs,
+      stop to first exchange, mean +- sd: 4.7 +- 0.8 s on 1 node, 11.2
+      +- 3.3 on 2, 16.2 +- 4.5 on 3, 19.2 +- 4.5 on 4. On several nodes
+      it goes mostly to the script replay with read_restart (3.6-9.4 s
+      mean, up to 15 s) and to Python imports (3.7-4.8 s). Writing the
+      checkpoint takes at most 0.3 s.
+    - **Gap to hindsight.** The reference schedule requests the final
+      count at launch, takes the run's longest acquisition and its own
+      last relaunch, and then runs at the final segment's mean rate.
+      - Run 16: 509 s against 607 s, 1.19x. The gap breaks down as 36 s
+        at 62 ranks beyond the acquisition, 25 s on the slower node,
+        16 s at 126 ranks, and 23 s in the relaunches beyond one.
+      - Job 19268254: 376 s against 482 s, 1.28x.
+    - **Static noise floor.** The cadence-5 static runs at 62 ranks
+      (same code path, five different 8358 nodes) took 1293-1346 s, sd
+      about 1.5%.
+    - **One-step prediction error.** On clean example_couette steps
+      with the timer split it was 1.4-11.6%, mean 4.5%, over 9 steps.
+      The large errors fall on the 7713P class, on the wide case's 9x
+      extrapolations, and on 242 -> 374.
+    - **Replays** (cluster/e3_replay.py).
+      - Run 16 with its own code (7247896c): 93 of 93 consults decide
+        as the run did.
+      - Closed loop with the current code over 19 E3 jobs:
+        - Without the persistence requirement (`--lazy-off`) every job
+          finishes sooner, by 2.3-16.3% (median about 6.7%). Where every
+          count was measured: 7.5% for 19048966, and 6.5% for run 16 with
+          its own code.
+        - a/n + b in place of the timer split (`--timers-off`) changes
+          the wall time by -1% to +3%.
+        - Bursts cost 0-5%.
+
+      The persistence requirement has not paid in any E3 telemetry
+      (owner decision).
+    - **Manuscript.** Owner: "do as you recommend if that help review
+      understand the performance of our software". manuscript/main.tex
+      now carries these measures, all checked by audit_tables.py over
+      runs 1-20: the run count with Table 5 (runs 15-20), the gap to
+      hindsight, Table 2 (relaunch phases), Fig. 5 (prediction accuracy)
+      and Table 3 (replay ablations, written by replay_ablations.py).
+      manuscript/README.txt lists the changes. 16 -> 19 pages; the owner
+      syncs Overleaf.
+  - This run in those terms:
+    - 41.2 CPU-hours, against 60.0 for holding the final 448 cores for
+      the whole 482 s (31% fewer, DMR@Jobs' form).
+    - 6.5% fewer CPU-hours than a static run at 374 from the start
+      (44.1 CPU-hours, 354 s).
+    - The allocated cores ran ranks 84% of the time. The whole-node
+      satellites had 12-72 cores beyond the grid count, and the cores
+      idle during relaunches.
+- **Open (owner).**
+  - Re-consult on the windows that arrive during the acquisition (13-17 s
+    here, windows 140-153) before the relaunch. Here that would have seen
+    8.0 ms again and kept 242, holding the satellite or releasing it.
+    Done 2026-11-05 as a lowered saving bound, not a re-consult (Status
+    2026-11-05).
+  - Host costs from each host's maximum instead of its mean: 1-4% of the
+    slowest rank's Pair in this job's replay, within the model's error.
+  - Otherwise about 84% at the GPU's pace is what this static
+    decomposition leaves: the halo exchange, and the per-rank scatter at
+    130-270 atoms per rank. rcb repeated every ps gains 1-3% of Pair in
+    the replay (Status 2026-11-03, job 19207362).
+- **Results pruned (owner, 4 Nov: "remove previous runs that are not put
+  on the manuscript").** The local copies of the cluster runs the
+  manuscript does not use were deleted from `cluster/results` (1.57 GB):
+  - the E3 job 17460600 (before the pre-flight review);
+  - the example_couette_wide jobs 18674423, 18762665, 18769069, 18772556
+    and 19021762;
+  - E0 17228466, E1 17288394, the Gate A check 17356944 and the sizing
+    jobs 17166672 and 17180458;
+  - the pre-flight logs, `gatea.tgz` and `palmetto/` (build and check
+    logs);
+  - the queue surveys of 19 Oct, 20 Oct and 2 Nov.
+
+  Kept: runs 1-20, the E1 runs 17316682 and 17400913 (the mechanism runs
+  `manuscript/audit_tables.py` reads) and the three surveys of Table 4.
+  The audit still passes with an unchanged report. References to the
+  deleted runs elsewhere in this file are history; any copies left on
+  the cluster are the only ones. The desktop workflows' results
+  (`md_dpd_couette/`, `md_dpd_poiseuille/`, `sph_sph_coupling/`) were
+  not touched.
 
 ## Status 2026-11-03, job 19207362
 

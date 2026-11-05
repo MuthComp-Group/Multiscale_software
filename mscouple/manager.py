@@ -223,6 +223,7 @@ import pathlib
 import re
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import threading
@@ -354,6 +355,26 @@ def plan_stop(fresh_cycle, window, latency_s, cycle_s, horizon=None):
         return None, margin, (f"stop cycle {stop} lies beyond the {horizon} exchanges left in this run "
                               f"(or before the job's end)")
     return stop, margin, ""
+
+
+def saving_after_acquisition(lcb_ms, assumed_ms, fresh_ms):
+    """A growth's saving per exchange at its lower bound, once the windows of its acquisition are read.
+
+    The bound (lcb_ms) rests on the step the decision took for the count
+    running (assumed_ms). The run went on while the satellite started; when
+    the windows of that time run faster (fresh_ms, their median), the move
+    saves that much less, and the bound loses the difference. Slower windows
+    leave it as it was (a growth is not made more attractive after the
+    fact). E3's twentieth job decided 242 -> 374 on a 21-window regime of a
+    slowdown on the GPU node (10.11 ms; bound 1.26 ms) that had passed when
+    the satellite started (14 windows at 8.08 ms): the bound falls to
+    -0.77 ms and the run holds at 242. Without fresh windows, or without the
+    decision's numbers, the bound is returned as it was. cluster/e3_replay.py
+    applies this function to the runs it replays (2026-11-05).
+    """
+    if not _number(lcb_ms) or not _number(assumed_ms) or not fresh_ms:
+        return lcb_ms
+    return lcb_ms - max(0.0, assumed_ms - statistics.median(fresh_ms))
 
 
 def latest_cycle_s(rows):
@@ -1611,6 +1632,26 @@ class Manager:
         for tail in self.tails.values():
             tail.poll()
         return self.tails
+
+    def steps_since(self, segment, offset, cycle):
+        """The CPU peer's window means (ms) of the segment written after byte offset of its telemetry
+        file and begun after cycle: the windows of an acquisition (saving_after_acquisition)."""
+        try:
+            with open(self.seg_dir(segment) / f"{self.cpu}_monitor.jsonl", "rb") as f:
+                f.seek(offset)
+                data = f.read()
+        except OSError:
+            return []
+        steps = []
+        for line in data[:data.rfind(b"\n") + 1].splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(row, dict) and _number(row.get("cycle_ms_mean")) and _number(row.get("cycle_start"))
+                    and row["cycle_start"] > cycle):
+                steps.append(float(row["cycle_ms_mean"]))
+        return steps
 
     def windows(self, segment):
         """Windows both peers have written in the segment (read by offset)."""
@@ -4066,6 +4107,7 @@ class Manager:
                                      f"satellite's comes within reach before slots could be acquired)")
                             continue
                         t_asked, held_before = time.time(), self.held_ceiling()
+                        mark = self.tails_of(segment)[self.cpu].offset      # the windows read so far
                         secured = self.secure_slots(
                             choice, need_s=self.satellite_need_s(horizon),
                             stop=lambda: (exited.is_set() or self.signal_name is not None
@@ -4098,15 +4140,23 @@ class Manager:
                             reason += f"; with the slots granted: {again['reason']}"
                         # The gate charged the acquisition the run measured before, which this one
                         # may have outlasted: the saving over the exchanges left now, at its lower
-                        # bound, must still repay the transition. Else the run holds and the new
-                        # slots go back at once (fewer exchanges are left at any later consult).
+                        # bound, must still repay the transition. The bound loses what the windows
+                        # of the acquisition ran faster than the step the decision took for the
+                        # count running (saving_after_acquisition: a decision taken in a slowdown
+                        # that has passed). Else the run holds and the new slots go back at once
+                        # (fewer exchanges are left at any later consult).
                         rec = result.get("record") or {}
-                        lcb_ms, cost = rec.get("lcb_saving_ms"), rec.get("transition_cost_s")
+                        fresh = self.steps_since(segment, mark, cycle)
+                        lcb_ms = saving_after_acquisition(rec.get("lcb_saving_ms"), rec.get("t_current_ms"), fresh)
+                        cost = rec.get("transition_cost_s")
                         if _number(lcb_ms) and _number(cost):
                             left_now = self.horizon(self.statuses(segment), self.cycle_s)
                             if left_now * lcb_ms / 1000.0 <= cost:
+                                ran = (f"the {len(fresh)} windows meanwhile ran at {statistics.median(fresh):.2f} ms "
+                                       f"against the {rec['t_current_ms']:.2f} ms taken, and "
+                                       if lcb_ms != rec.get("lcb_saving_ms") else "")
                                 self.say(f"window {windows}, cycle {cycle}: hold ({reason}; after the "
-                                         f"{time.time() - t_asked:.0f} s acquisition the saving over the "
+                                         f"{time.time() - t_asked:.0f} s acquisition {ran}the saving over the "
                                          f"{left_now} exchanges left, {left_now * lcb_ms / 1000.0:.1f} s at its "
                                          f"lower bound, no longer repays the {cost:.1f} s transition)")
                                 self.pool.release(keep=n + self.acc_ranks + self.ceiling_reserve)
