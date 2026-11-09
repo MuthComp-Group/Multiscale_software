@@ -4,7 +4,9 @@
 # -np auto with growth on, the controller choosing every count and growing
 # into idle nodes while it pays; then the count -np auto starts at (62) on
 # this node for the whole run as the one-node baseline. Results in
-# cluster/results/e3_<job id>/, report.txt there. The baseline takes about
+# cluster/results/e3_<job id>/, report.txt there. E3_RUNS=plain runs only
+# the baseline's line under mpirun alone, without mscouple (since
+# 2026-11-09; cluster/README.md, E3). The baseline takes about
 # 21 min (43 min before 2026-10-26, when MD exchanged every 10 steps; it now
 # exchanges every 5, the DPD time step halved to match). The auto run starts at the derived 62 md ranks and may take
 # several nodes in one boundary (since 2026-10-20); replayed on the
@@ -69,7 +71,8 @@
 # Both runs at their bound (75 ms per exchange plus 10 min each) still fit.
 # example_couette_wide (E3_EXCHANGES=100000, E3_BOUND_MS=150) needs
 # --time=05:15:00 on sbatch's line, the auto run and the static run's bound
-# (cluster/README.md, E3).
+# (cluster/README.md, E3). E3_RUNS=plain alone fits in --time=01:30:00;
+# E3_RUNS="auto static plain" needs --time=03:45:00.
 #SBATCH --time=02:45:00
 # Owner jobs preempt work1 jobs, which Slurm requeues by default.
 #SBATCH --no-requeue

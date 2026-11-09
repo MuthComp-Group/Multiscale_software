@@ -24,16 +24,27 @@
 #           start-up transient (about 300 cycles, up to 6% slower) is the one
 #           auto's first segment shows, and E0's launch effect on the GPU
 #           rank's MUI work does not appear (E3's second and third jobs).
+#   plain   the static run's line under mpirun alone, without mscouple
+#           (run_plain, lib.sh; owner, 2026-11-09): the same count,
+#           executables, LAMMPS options and binding, the GPU peer first with
+#           its log named as Manager.command launches it, so every rank takes
+#           the static run's core, and the scripts' own run lines in one
+#           launch. It is the run a user makes without mscouple, and it
+#           measures what mscouple costs a run whose count never changes: the
+#           static run goes in chunks of the 20-exchange starting window and
+#           was 5% slower per exchange than auto's 62-rank segment in job
+#           19401733. Not in the default E3_RUNS: E3_RUNS=plain runs it alone.
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
-# (satellite_record, lib.sh). Both runs show each rank's cores in
+# (satellite_record, lib.sh). Every run shows each rank's cores in
 # coupling.log (--report-bindings, or --display bind with Open MPI 5).
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
-# "auto static"), E3_EXCHANGES (default 50000; a multiple of the scripts'
+# "auto static"; any of auto, static and plain, run in the order given),
+# E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
-# run, default the derived start the auto run launches at) and
+# and plain runs, default the derived start the auto run launches at) and
 # E3_INPUTS (the directory of in.md, in.dpd and their data, default
 # example_couette). A run an earlier job with the same E3_DIR finished is kept
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
@@ -66,7 +77,7 @@ static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static" "${job_files[@]}"
+lib_guard_settings "auto static plain" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -112,7 +123,7 @@ e3_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
 
 bound=$(( exchanges * bound_ms / 1000 + 600 ))
 log "E3: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${runs}; md rank ceiling ${ceiling}," \
-    "derived start ${start} on this job; static at ${static_ranks}; each run bounded at ${bound} s"
+    "derived start ${start} on this job; static and plain at ${static_ranks}; each run bounded at ${bound} s"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
 # each rank's cores in coupling.log, the md ranks on a satellite included (Open MPI 5
 # replaced --report-bindings with --display bind)
@@ -151,6 +162,12 @@ for run in ${runs}; do
             # one segment: a stop past the run's end, no controller, no pool
             run_mscouple static "${bound}" --no-grow --boundaries "$(( 2 * exchanges ))" \
                 "${mpi_opts[@]}" "${bindings[@]}" -np "${static_ranks}" "${cpu_lmp}" "${peers[@]}" ;;
+        plain)
+            # the static run's mpirun line without the drivers: the GPU peer first, each
+            # peer's log named as the manager names it
+            run_plain plain "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md ;;
         *)
             log "unknown run '${run}' in E3_RUNS" ;;
     esac

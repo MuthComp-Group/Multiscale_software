@@ -6,7 +6,9 @@
 DIR is an E3 directory (cluster/results/e3_<job id>) with the runs `auto`
 (the user's own -np auto line, growth on, the controller choosing every
 count) and `static` (md ranks on the job's node for the whole run, by
-default the count -np auto starts at). The
+default the count -np auto starts at), and `plain` when E3_RUNS names it
+(the static run's line under mpirun alone, no mscouple; run_plain in
+cluster/lib.sh). The
 inputs: the scripts' run lines as scaled (inputs.diff). Per run: its state
 with the reason it ended, the end of its output when it failed, and per
 segment the md ranks, the nodes each peer ran on, the steady telemetry
@@ -26,8 +28,13 @@ pending one's reason and the start Slurm expected for it, the ssh check);
 the manager's growth, shrink, schedule, satellite-boundary and failure
 lines; the satellites' nodes and Slurm's
 account of them (from DIR, or from the earlier job whose auto run a
-resubmission kept). Then the comparison: wall time of each run, auto's
-speedup over static (only when both finished with rc 0), the largest md
+resubmission kept). For plain: its wall time, each peer's processor grid,
+loop time and LAMMPS timer breakdown per exchange, and the core its first
+rank, the GPU peer, was bound to. Then the comparison: wall time of each
+run, md's time inside its LAMMPS loops and outside them, auto's
+speedup over static (only when both finished with rc 0), the static run's
+cost against plain (mscouple's at a fixed count) and auto's speedup over
+plain, the largest md
 count and node count auto reached and where it ended, CPU-hours (the
 job's CPUs for the run plus each satellite's CPUs for the time it was
 held) with their node equivalent, a static run at auto's final count from
@@ -52,8 +59,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import e1_report as e1      # noqa: E402  the segment table, failure lines, satellite records
 e0, sr = e1.e0, e1.sr
 
-RUNS = ("auto", "static")
+RUNS = ("auto", "static", "plain")
 STAMP = r"^\[manager [\d:]+\] "
+# mpirun's binding report (--report-bindings, --display bind)
+BOUND = re.compile(r"\brank (\d+) bound to (\S+)", re.I)
+# a peer's atom count before its first run: read_data's, create_atoms', delete_atoms' new total
+ATOMS = re.compile(r"^\s*(?:Created )?(\d+) atoms$|new total = (\d+)$", re.M)
 SEGMENT_LINE = re.compile(STAMP + r"segment (\d+): \S+ ranks (\d+), window")
 # a boundary the manager placed: 'window W, cycle C: <reason>; stop at cycle S (<detail>), next ranks N'
 LAUNCHED = re.compile(STAMP + r"window (\d+), cycle (\d+): (.*); stop at cycle (\d+) \((.*)\), next ranks (\d+)$")
@@ -93,6 +104,79 @@ def host_balance_note(seg):
 def segment_walls(run):
     return {r["segment"]: r.get("wall_s") for r in sr.jsonl(run / "segments.jsonl")
             if not r.get("event") and "segment" in r}
+
+
+def log_loops(path):
+    """[(seconds, procs, steps, atoms, {section: avg seconds})] of a LAMMPS log, one per 'Loop time' line;
+    the timer breakdown only when the run printed one (post yes) before the next run's line."""
+    raw = sr.text(path)
+    marks = list(sr.LOOP.finditer(raw))
+    out = []
+    for k, m in enumerate(marks):
+        end = marks[k + 1].start() if k + 1 < len(marks) else len(raw)
+        sections = {}
+        for s in sr.SECTION.finditer(raw, m.end(), end):
+            cells = [c.strip() for c in s.group(2).split("|")]
+            try:      # min | avg | max | %varavg | %total; the Other row leaves min and max empty
+                sections.setdefault(s.group(1), float(cells[1]))
+            except (ValueError, IndexError):
+                pass
+        out.append((float(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), sections))
+    return out
+
+
+def md_loop_s(run):
+    """Seconds md spent inside its LAMMPS loops over a run (its segments' md.log, or a plain run's own);
+    None without a loop."""
+    logs = sorted(p / "md.log" for p in run.iterdir() if p.is_dir() and e0.SEG.match(p.name))
+    loops = [loop for path in (logs or [run / "md.log"]) for loop in log_loops(path)]
+    return sum(loop[0] for loop in loops) if loops else None
+
+
+def plain_run(d, run, exchanges, bad):
+    """Print the plain run (run_plain, cluster/lib.sh) and return (wall seconds or None, (state, rc)).
+
+    A failure, a missing log, dangerous builds, error lines or a peer's atom
+    count that changed go into bad.
+    """
+    state = sr.load_json(run / "run.json") or {}
+    rc = sr.text(d / f"{run.name}.rc").strip() or "?"
+    wall = state.get("wall_s") if isinstance(state.get("wall_s"), (int, float)) else None
+    print(f"\n{run.name}: mpirun alone, no mscouple; state {state.get('state')}, rc {rc}"
+          + (f"; {state['reason']}" if state.get("reason") else "")
+          + (f"; wall {wall:.0f} s" if wall is not None else ""))
+    if rc != "0":
+        for line in e1.tail(run / "coupling.log"):
+            print(f"  out: {line}")
+    bound = dict(BOUND.findall(sr.text(run / "coupling.log")))
+    if bound:
+        print(f"  {len(bound)} ranks bound to cores; rank 0, the GPU peer: {bound.get('0', '?')}")
+    per = 1000.0 / exchanges if exchanges else None     # seconds over the run -> ms per exchange
+    dangerous, errors = 0, 0
+    for log in state.get("logs") or ("dpd.log", "md.log"):
+        raw = sr.text(run / log)
+        loops = log_loops(run / log)
+        if not loops:
+            print(f"  {log}: no run finished")
+            bad.append(f"{run.name} ({log}: no run finished)")
+        dangerous += sum(int(x) for x in e0.DANGEROUS.findall(raw))
+        errors += len(e0.ERROR_LINE.findall(raw))
+        grid = e0.PROCGRID.search(raw)
+        if len(loops) > 3:      # E3's scripts have one run each (e3.sh); another script may have more
+            print(f"  {log}: {len(loops)} runs, {sum(loop[2] for loop in loops)} steps in "
+                  f"{sum(loop[0] for loop in loops):.1f} s; the last three:")
+        for seconds, procs, steps, atoms, sections in loops[-3:]:
+            print(f"  {log}: {procs} procs" + (f" ({'x'.join(grid.groups())})" if grid else "")
+                  + f", {steps} steps with {atoms} atoms in {seconds:.1f} s"
+                  + (f", {seconds * per:.2f} ms per exchange" if per else "")
+                  + (": " + ", ".join(f"{k} {v * per:.2f}" for k, v in sections.items()) if per and sections else ""))
+        counts = [int(a or b) for a, b in ATOMS.findall(raw[:sr.LOOP.search(raw).start()])] if loops else []
+        if counts and counts[-1] != loops[-1][3]:
+            bad.append(f"{run.name} ({log}: {counts[-1]} atoms at the start, {loops[-1][3]} at the end)")
+    if rc != "0" or state.get("state") != "finished" or dangerous or errors:
+        bad.append(f"{run.name} (rc {rc}, state {state.get('state')}, {dangerous} dangerous builds, "
+                   f"{errors} error lines)")
+    return wall, (state.get("state"), rc)
 
 
 def elapsed_s(text):
@@ -334,13 +418,19 @@ def main(argv):
               f"{[f'{h} {n}' for h, n in pool.get('spare_nodes') or []][:8]}; reachable md ceiling "
               f"{offer.get('reachable_ceiling')}")
 
-    bad, walls, summary, ends, identity, last_op, unchecked = [], {}, {}, {}, {}, {}, {}
+    bad, walls, summary, ends, identity, last_op, unchecked, loop_s = [], {}, {}, {}, {}, {}, {}, {}
     for name in RUNS:
         run = d / name
         if not run.is_dir():
+            if name == "plain" and name not in (settings.get("runs") or ()):
+                continue        # not asked for (E3_RUNS), as in every job before 2026-11-09
             print(f"\n{name}: not run")
             if name in (settings.get("runs") or RUNS):
                 bad.append(f"{name} (not run)")
+            continue
+        loop_s[name] = md_loop_s(run)
+        if name == "plain":
+            walls[name], ends[name] = plain_run(d, run, settings.get("exchanges"), bad)
             continue
         state = sr.load_json(run / "run.json") or {}
         reason = state.get("reason")
@@ -509,6 +599,11 @@ def main(argv):
         print(f"  static: wall {static_wall:.0f} s{unfinished('static')}"
               + (f"; CPU-hours {cpus * static_wall / 3600:.1f}, {static_wall / 3600:.2f} node-hours of {cpus} CPUs"
                  if cpus else ""))
+    plain_wall = walls.get("plain")
+    if plain_wall is not None:
+        print(f"  plain: wall {plain_wall:.0f} s{unfinished('plain')}, mpirun alone at "
+              f"{settings.get('static_ranks', '?')} md ranks"
+              + (f"; CPU-hours {cpus * plain_wall / 3600:.1f}" if cpus else ""))
     if auto_wall and static_wall and not unfinished("auto") and not unfinished("static"):
         print(f"  auto against static: {static_wall / auto_wall:.2f}x faster ({static_wall - auto_wall:.0f} s saved)")
         exchanges = settings.get("exchanges")
@@ -526,6 +621,19 @@ def main(argv):
         print(f"  auto against static: not compared (auto state {ends.get('auto', ('-', '-'))[0]}, rc "
               f"{ends.get('auto', ('-', '-'))[1]}; static state {ends.get('static', ('-', '-'))[0]}, rc "
               f"{ends.get('static', ('-', '-'))[1]})")
+    if static_wall and plain_wall and not unfinished("static") and not unfinished("plain"):
+        print(f"  static against plain, mscouple at a fixed count: wall {static_wall / plain_wall - 1:+.1%} "
+              f"({static_wall - plain_wall:+.0f} s)"
+              + (f", md inside its loops {loop_s['static'] - loop_s['plain']:+.0f} s"
+                 if loop_s.get("static") is not None and loop_s.get("plain") is not None else ""))
+    if auto_wall and plain_wall and not unfinished("auto") and not unfinished("plain"):
+        print(f"  auto against plain: {plain_wall / auto_wall:.2f}x faster ({plain_wall - auto_wall:.0f} s saved)")
+    # where each run's wall time went: md inside its LAMMPS loops, or outside them (launches, set-up,
+    # mscouple's pauses between chunks and its relaunches)
+    for name in RUNS:
+        if walls.get(name) is not None and loop_s.get(name) is not None:
+            print(f"  {name}: md inside its LAMMPS loops {loop_s[name]:.0f} s, outside them "
+                  f"{walls[name] - loop_s[name]:.0f} s")
     wait = queue_wait(d)
     if wait:
         hours, rest = divmod(int(wait[0]), 3600)

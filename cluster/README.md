@@ -435,6 +435,34 @@ that ran it:
 sbatch --export=ALL,E3_DIR=cluster/results/e3_<J> cluster/job_e3.slurm
 ```
 
+Since 2026-11-09 E3 also has a plain baseline, `E3_RUNS=plain`: the static
+run's `mpirun` line without mscouple. It runs at the same count with the
+same executables, LAMMPS options and binding, the GPU peer first as the
+manager launches it, so every rank takes the static run's core (on node0370
+the A100 sits on package 0, where rank 0 lands), and it runs the scaled
+scripts, copied into `plain/` with the data file still a link, in one
+launch of their own run lines. It is the run a user makes without
+mscouple, and against it the static run shows what mscouple costs a run
+whose count never changes: the static run goes in chunks of its
+20-exchange starting window, and in job 19401733 it ran 5% slower per
+exchange than the auto run's 62-rank segment (REALLOCATION.md, Status
+2026-11-06). The default `E3_RUNS` leaves it out. For the paper's run, on
+its node:
+
+```bash
+sbatch --nodelist=node0370 --time=01:30:00 --export=ALL,E3_RUNS=plain cluster/job_e3.slurm   # job P
+```
+
+Leave out `--nodelist` if node0370 stays busy: any node of the type
+compares, up to the spread between nodes. Copy `e3_<P>` back like an E3
+directory (below). Its `report.txt` gives the plain run's wall time
+(mpirun's start to its exit, as the other runs count their first launch to
+their last exit), each peer's processor grid, loop time and LAMMPS timers
+per exchange, the core rank 0 was bound to, and its health; with auto or
+static in the same directory, also the static run's cost against it,
+auto's speed-up over it, and each run's md time inside and outside its
+LAMMPS loops. All three runs in one job need `--time=03:45:00`.
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto

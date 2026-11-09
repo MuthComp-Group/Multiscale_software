@@ -170,6 +170,13 @@ at cadence 5; the hosts' mean Pair times agreed within 1.5%, but the slowest
 rank's fell 0-6% against 5-12% predicted, md keeps the GPU's pace from about
 275 ranks as before, and 374 overshot that because a 25 s slowdown on the
 GPU node was read as a new level (Status 2026-11-04, job 19268254).
+The owner then had the lower bound on a growth's saving checked again after
+its acquisition; its first run (E3 job 19401733) grew 62 -> 190 -> 242,
+held there and finished 2.27x sooner than static, and it is the paper's run
+(Status 2026-11-05, 2026-11-06). Its static run, kept in chunks of the
+20-exchange starting window, ran 5% slower per exchange than the automatic
+run at the same count, so E3 has had a plain mpirun run of the same line
+since 2026-11-09, not yet run (Status 2026-11-09).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -202,6 +209,83 @@ releases near balance to counts not measured yet) and one elastic h_c_gpu
 light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
+
+## Status 2026-11-09, a plain mpirun baseline
+
+The owner chose a plain mpirun run as the answer to the static run's
+chunks (Status 2026-11-06; options were the static run at the automatic
+run's window or this). `cluster/e3.sh` has a third run, `plain`
+(`run_plain` in `cluster/lib.sh`), outside the default `E3_RUNS`: the
+static run's mpirun line without the drivers, at the same count, with the
+same executables, LAMMPS options and binding and the GPU peer first, as
+`Manager.command` launches it, so every rank takes the static run's core;
+the scaled scripts copied into `plain/` run their own run lines in one
+launch. Its `run.json` records the wall time from mpirun's start to its
+exit, as `run_wall` counts the other runs. `cluster/e3_report.py` prints
+it, the static run's cost against it (mscouple at a fixed count), auto's
+speed-up over it and each run's md time inside and outside its LAMMPS
+loops; on job 19401733 that split is 548 + 63 s (auto) and 1,291 + 96 s
+(static). Unrun: one job, `E3_RUNS=plain` on node0370
+(cluster/README.md, E3). Expected from job 19401733's chunk costs:
+about 1,200-1,280 s, so the automatic run about 2.0-2.1x faster than plain
+mpirun against 2.27x against the static run.
+
+## Status 2026-11-06, job 19401733 (the paper's run)
+
+E3 with 8f0e11af (the check after an acquisition), clean tree, node0370
+(Xeon 8358, A100), 5 Nov 22:14-22:53.
+
+- **Path.** 62 -> 190 -> 242, held to the end. The growth to 190 was
+  decided at exchange 2,122 (persistence met: regret 33.2 s against the
+  32.9 s bound; gain 751 s against 255 s required, 223 s of it deferred at
+  the 360 s bound; reach 62 x 25.33 / 8.03 = 196, so 190 was the largest
+  candidate). Whole idle node0528 (EPYC 9654, 192 cores) and the spare-core
+  alternative both started 152 s after sbatch; the whole node was kept.
+  The check after the acquisition passed unchanged (170 windows at
+  25.54 ms against the 25.37 ms taken). 190 -> 242 at exchange 9,277 on the
+  satellite's spare cores (286, the first count at the balance point of
+  267, needed a node and had not met persistence). At 242: 286 and later
+  322 predicted 0.6 and 0.9 ms faster with negative lower bounds and
+  25 / 14 s gain against 44 / 47 s required: hold. Balance point about 280.
+- **Times.** Steps 25.50 (62), 9.47 (190), 8.31 ms (242); MD busy 7.88 and
+  GPU 6.87 ms at 242. Automatic 611 s, static 1,387 s: 2.27x; CPU-hours
+  32.0 against 24.7. Best schedule from the same start 570 s (1.07x),
+  static at 242 from the start 448 s. Relaunches 4.7, 16.1, 22.2 s.
+  Predictions -2.3% (190) and +1.5% (242). Host test: node0528 6.4% and
+  9.7% less Pair per atom than node0370, no blame; host balance gave its
+  ranks 6% and 10% more atoms, Pair per exchange then 6.20/6.16 and
+  4.78/4.88 ms.
+- **Replays.** Exact: 103 of 103 consults as the run decided. Closed loop
+  624.5 s: e3_replay.py grants every acquisition as 64-core nodes, so it
+  has no spare slots for 242 and grows 190 -> 286 after a second
+  acquisition (decided at 18,135, stop 33,793). Ablations: persistence off
+  -7.8%, a/n + b -0.6%, no bursts -0.1%. Possible change (not made):
+  replay the run's own grant sizes.
+- **The static arm's chunks.** The static run's step was 26.86 ms over the
+  automatic 62-rank segment's exchanges against that segment's 25.50 ms.
+  The static run keeps the 20-exchange starting window (chunk), the
+  automatic run re-derives about 1 s windows (35 exchanges at 62). The
+  neighbour time per chunk is the same in both (6.63 against 6.64 ms) and
+  so is the time per chunk outside the LAMMPS loop (about 24-25 ms);
+  LAMMPS's loop time per exchange 25.62 against 24.82 ms. At the automatic
+  segment's step the static run would take 1,307 s (2.14x). The same
+  comparison over the earlier jobs, before their records were deleted
+  (static over seg01's exchanges against seg01, both at 62): 18303645
+  25.64/24.91, 18324031 25.34/25.07, 18977385 25.76/25.43, 19048966
+  26.06/25.53, 19268254 25.61/25.23 (19207362 balanced its static
+  launch: 26.88/26.49); so 0.3-0.7 ms before, 1.36 ms here. The paper
+  states it (Sections 6.2, 6.3, 7). Fix pending owner (chunk-pause biases,
+  2026-11-02): the static arm at the automatic run's window, or a plain
+  mpirun static arm.
+- **Paper.** manuscript/ switched to this run on 2026-11-06 (audit_tables.RUN;
+  the scripts read only this run and the three queue surveys).
+- **Results pruned (owner, 2026-11-06: "remove the results of runs that we
+  dont put on the manuscript").** cluster/results keeps e3_19401733 and
+  queue_20261021_170341, queue_20261022_181022, queue_20261027_131226
+  (Table 4). Deleted locally (the cluster keeps its copies): E3 jobs
+  17460600-19268254 (runs 1-20 and the wide and V100 runs), e1_17316682
+  (+ .out), e1_17400913, the three e3_preflight logs. Replays of later code
+  can use e3_19401733 only, unless the cluster copies are fetched again.
 
 ## Status 2026-11-05, the check after an acquisition
 

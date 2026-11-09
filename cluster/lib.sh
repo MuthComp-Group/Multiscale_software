@@ -2,7 +2,8 @@
 # Parts of the cluster measurement script e0.sh that later scripts can share:
 # the two executables, the provenance record and its keeping across a
 # resubmission, Slurm call spacing, a node-load sampler, the md rank ceiling,
-# and one static mscouple run with its own wall bound. size.sh predates this
+# one static mscouple run with its own wall bound, and one run under mpirun
+# alone (run_plain). size.sh predates this
 # file and keeps its own copy of these parts, as it ran for the sizing jobs
 # 17180458 and 17166672.
 #
@@ -292,6 +293,48 @@ run_mscouple() {
     if (( rc == 0 )) && run_finished "${out_dir}/${name}"; then
         find "${out_dir}/${name}" -name '*.restart' -type f -delete
     fi
+    log "${name} rc ${rc}$( (( rc != 124 )) || echo ": ended at its bound")"
+}
+
+# run_plain NAME BOUND MPIRUN_ARGS...: mpirun MPIRUN_ARGS... in OUT/NAME, ended after BOUND
+# seconds: coupled scripts without mscouple. OUT/NAME gets a copy of run_from's files (its links
+# stay links), so the scripts read their data and write their logs and outputs there; mpirun's
+# output goes to coupling.log. run.json records the command, the exit code and the wall time from
+# mpirun's start to its exit, with state finished when mpirun exited 0 and every log the command
+# names ends with LAMMPS's total wall time. Kept and set aside as run_mscouple's runs are.
+run_plain() {
+    local name="$1" bound="$2"
+    shift 2
+    local dir="${out_dir}/${name}" rc=0 t_launch t_exit
+    if [[ "$(cat "${out_dir}/${name}.rc" 2>/dev/null)" == 0 ]] && run_finished "${dir}"; then
+        log "${name}: finished in an earlier job; kept"
+        return 0
+    fi
+    [[ ! -e "${dir}" ]] || set_aside "${name}"
+    mkdir -p "${dir}"
+    cp -RP "${run_from}"/* "${dir}/"
+    t_launch="$(date +%s.%N)"
+    ( cd "${dir}" && timeout --kill-after=120 "${bound}" mpirun "$@" ) > "${dir}/coupling.log" 2>&1 || rc=$?
+    t_exit="$(date +%s.%N)"
+    echo "${rc}" > "${out_dir}/${name}.rc"
+    python - "${dir}" "${rc}" "${t_launch}" "${t_exit}" mpirun "$@" <<'PY'
+import json, pathlib, sys
+run, rc, t0, t1, cmd = pathlib.Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), sys.argv[5:]
+logs = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] in ("-log", "-l")]
+def complete(name):
+    try:
+        return "Total wall time:" in (run / name).read_text(errors="replace")
+    except OSError:
+        return False
+reason = (None if rc == 0 else "ended at its bound" if rc == 124 else f"mpirun exited {rc}")
+if reason is None and not logs:
+    reason = "the command names no log"
+if reason is None:
+    reason = next((f"{name} has no total wall time" for name in logs if not complete(name)), None)
+record = dict(launcher="mpirun", state="finished" if reason is None else "failed", reason=reason, rc=rc,
+              t_launch=t0, t_mpirun_exit=t1, wall_s=round(t1 - t0, 3), logs=logs, command=cmd)
+(run / "run.json").write_text(json.dumps(record, indent=1) + "\n")
+PY
     log "${name} rc ${rc}$( (( rc != 124 )) || echo ": ended at its bound")"
 }
 
