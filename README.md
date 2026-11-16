@@ -81,3 +81,13 @@ python -m unittest discover -s mscouple/tests
 They test the controller, the manager, the driver and the SLURM growth,
 mostly against fakes; a few driver tests run LAMMPS through `mpirun` and are
 skipped when the `lammps` module is missing.
+
+## License
+
+mscouple (`mscouple/`) and the example (`example_couette/`) are released under
+the MIT License (`LICENSE`). The bundled LAMMPS (`lammps/`) keeps its own
+license, the GNU GPL version 2 (`lammps/LICENSE`), and the MUI headers in
+`lammps/src/mui` are dual-licensed under the Apache License 2.0 and the GNU GPL
+version 3. The coupling fix in `mscouple/src` is compiled into LAMMPS, so a
+LAMMPS executable or library built with it is distributed under LAMMPS's
+license.
