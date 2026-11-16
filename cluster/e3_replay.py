@@ -735,7 +735,7 @@ def closed(run, C, M, policy, no_bursts):
     for s in segments:
         print(f"  seg{s['seg']:02d}: {s['n']:>4} md ranks on {s['nodes']} node(s), cycles {s['start']}-{s['stop']}, "
               f"wall {s['wall']:.1f} s" + (" (modelled telemetry)" if s["n"] in loop.modelled else ""))
-    line = f"  wall {wall:.1f} s"
+    line = f"  wall {wall:.3f} s"     # to the millisecond: manuscript/replay_ablations.py reads it (a tenth rounded 624.52 to 624)
     if run.static_wall:
         line += f" against the static run's {run.static_wall:.1f} s: {run.static_wall / wall:.2f}x"
     print(line + (f"; modelled counts {sorted(loop.modelled)}" if loop.modelled else "; every count measured")

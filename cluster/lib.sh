@@ -94,6 +94,17 @@ lib_provenance() {
         nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader
         nvidia-smi topo -m
         lscpu | grep -E '^(Model name|Socket\(s\)|Core\(s\) per socket|Thread\(s\) per core|CPU\(s\)|NUMA node)'
+        echo "thp:     $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null); defrag $(cat /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null)"
+        echo "glibc:   $(ldd --version 2>/dev/null | head -1)"
+        # the library each process type binds liblammps's libm calls to (the 2.9% pair-time gap
+        # between plain and static, REALLOCATION.md Status 2026-11-16): the executable, and the
+        # library opened in this Python as the driver opens it
+        echo "bindings, lmp:"
+        LD_BIND_NOW=1 LD_DEBUG=bindings timeout 60 "${cpu_lmp}" -h 2>&1 >/dev/null \
+            | grep -E "liblammps[^ ]* .*normal symbol \`(log|exp|sqrt|pow|erfc)'" | sed -E 's/^ *[0-9]+: *//' | sort -u
+        echo "bindings, python:"
+        LD_BIND_NOW=1 LD_DEBUG=bindings timeout 60 python -c "import ctypes, mpi4py; mpi4py.rc.initialize = False; from mpi4py import MPI; import lammps; ctypes.CDLL('$(dirname "${cpu_lmp}")/liblammps.so.0', ctypes.RTLD_GLOBAL)" 2>&1 >/dev/null \
+            | grep -E "liblammps[^ ]* .*normal symbol \`(log|exp|sqrt|pow|erfc)'" | sed -E 's/^ *[0-9]+: *//' | sort -u
         python -c "import lammps, mpi4py; mpi4py.rc.initialize = False; mpi4py.rc.finalize = False; from mpi4py import MPI; print('lammps module:', lammps.__file__); print('mpi4py:', MPI.Get_library_version().splitlines()[0])"
         # what a launch across nodes can use: the MPI's transports and launchers, the
         # locked-memory limit InfiniBand needs, and the site's MPI settings in the environment
@@ -196,7 +207,8 @@ lib_guard_settings() {
 # lib_load_sampler: every 30 s, one line of node_load.jsonl with the node's
 # load average and how busy the cores inside and outside this job's cpuset
 # were since the last line (from /proc, no Slurm call): the cores outside are
-# other jobs on a shared node. Stopped by lib_stop_sampler.
+# other jobs on a shared node. Since 2026-11-16 also the mean clock of the
+# cores inside and the node's anonymous huge pages. Stopped by lib_stop_sampler.
 lib_load_sampler() {
     [[ -r /proc/stat ]] || return 0
     python - "${out_dir}/node_load.jsonl" <<'PY' &
@@ -204,6 +216,30 @@ import json, os, sys, time
 
 def allowed():
     return {int(c) for c in os.sched_getaffinity(0)}
+
+def meminfo_kb(key):
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith(key + ":"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return None
+
+def mean_mhz(cpus):
+    # the cores' current clock as /proc/cpuinfo reports it, averaged over this job's cpuset
+    values, cpu = [], None
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("processor"):
+                    cpu = int(line.split(":")[1])
+                elif line.startswith("cpu MHz") and cpu in cpus:
+                    values.append(float(line.split(":")[1]))
+    except (OSError, ValueError):
+        pass
+    return round(sum(values) / len(values), 1) if values else None
 
 def ticks():
     out = {}
@@ -232,7 +268,8 @@ with open(sys.argv[1], "a") as log:
         log.write(json.dumps({"t": round(time.time(), 1), "load1": load[0],
                               "busy_inside": round(busy["inside"], 2),
                               "busy_outside": round(busy["outside"], 2),
-                              "cores_inside": len(mine), "cores_outside": len(now) - len(mine)}) + "\n")
+                              "cores_inside": len(mine), "cores_outside": len(now) - len(mine),
+                              "mhz_inside": mean_mhz(mine), "anon_huge_kb": meminfo_kb("AnonHugePages")}) + "\n")
         log.flush()
 PY
     load_pid=$!

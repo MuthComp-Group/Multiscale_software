@@ -34,6 +34,13 @@
 #           static run goes in chunks of the 20-exchange starting window and
 #           was 5% slower per exchange than auto's 62-rank segment in job
 #           19401733. Not in the default E3_RUNS: E3_RUNS=plain runs it alone.
+#   plain_heap, lib, lib_both  diagnostics of the 2.9% pair-time gap
+#           between plain and static (2026-11-16): plain's line with LAMMPS's
+#           arrays taken from the heap (glibc's mmap threshold at 32 MiB), and
+#           with the MD peer (lib) or both peers (lib_both) run by LAMMPS's
+#           Python module in one file call (cluster/lib_md.py, the
+#           communicator split as the driver splits it), so without the
+#           driver's chunks, telemetry and replay.
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
@@ -41,7 +48,7 @@
 # coupling.log (--report-bindings, or --display bind with Open MPI 5).
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
-# "auto static"; any of auto, static and plain, run in the order given),
+# "auto static"; any of auto, static, plain, plain_heap, lib and lib_both, in the order given),
 # E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
 # and plain runs, default the derived start the auto run launches at) and
@@ -77,7 +84,7 @@ static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static plain" "${job_files[@]}"
+lib_guard_settings "auto static plain plain_heap lib lib_both" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -168,6 +175,27 @@ for run in ${runs}; do
             run_plain plain "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
                 -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
                 : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md ;;
+        plain_heap)
+            # diagnostic (2026-11-16): plain with glibc's mmap threshold at its 32 MiB maximum, so that
+            # LAMMPS's arrays come from the heap, which transparent huge pages can back, and not from
+            # mappings of their own
+            run_plain plain_heap "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -x MALLOC_MMAP_THRESHOLD_=33554432 \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md ;;
+        lib)
+            # diagnostic (2026-11-16): plain, with the MD peer run by LAMMPS's Python module in one
+            # file call (cluster/lib_md.py), no driver: the library path without chunks or telemetry
+            run_plain lib "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" python "${repo_root}/cluster/lib_md.py" \
+                --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
+        lib_both)
+            # diagnostic (2026-11-16): as lib, the GPU peer through the module too
+            run_plain lib_both "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 python "${repo_root}/cluster/lib_md.py" --lib "$(dirname "${gpu_lmp}")/liblammps.so.0" \
+                -- -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" python "${repo_root}/cluster/lib_md.py" \
+                --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
         *)
             log "unknown run '${run}' in E3_RUNS" ;;
     esac

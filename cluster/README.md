@@ -463,6 +463,37 @@ static in the same directory, also the static run's cost against it,
 auto's speed-up over it, and each run's md time inside and outside its
 LAMMPS loops. All three runs in one job need `--time=03:45:00`.
 
+Since 2026-11-16 E3 has two diagnostic runs for the pair-time gap between
+plain and static (on node0370 the plain run's MD pair time per exchange was
+2.9% above the static run's, and already 1.1% above in the minimization,
+which is the same work in both; REALLOCATION.md, Status 2026-11-16):
+`plain_heap` runs plain's line with glibc's mmap threshold at 32 MiB, so
+LAMMPS's arrays come from the heap, which transparent huge pages can back;
+`lib` runs plain's line with the MD peer started by `cluster/lib_md.py`,
+which runs `in.md` through LAMMPS's Python module in one `file` call with
+the communicator split as the driver splits it, and `lib_both` does so for
+both peers. Neither has the driver's chunks, telemetry or replay. Since then
+every E3 job also records the node's transparent-huge-page setting, glibc,
+and the library that liblammps's `log`, `exp`, `sqrt`, `pow` and `erfc` bind
+to in the `lmp` executable and in the venv's Python (env.txt), and
+node_load.jsonl samples the cores' mean clock and the node's anonymous huge
+pages every 30 s. The comparison, about 30 minutes on any node of the type:
+
+```bash
+git pull --ff-only                       # scripts only, no rebuild
+E3_RUNS="plain plain_heap lib lib_both static" E3_EXCHANGES=10000 sbatch --time=00:50:00 cluster/job_e3.slurm   # job G
+```
+
+Copy `e3_<G>` back like an E3 directory, then
+`python cluster/gap_report.py cluster/results/e3_<G>` prints, per run, the
+minimization's pair time, the production run's pair, communication and
+modify time per exchange, the MD loop time, the wall time, the cores' clock
+and the huge pages: plain_heap near static puts the gap in where LAMMPS's
+memory lies (and the huge pages show whether they back it), lib near static
+puts it in running LAMMPS as a library in Python, lib near plain in the
+driver (chunks, telemetry, replayed commands), and lib_both against lib
+tests the GPU peer's part.
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto

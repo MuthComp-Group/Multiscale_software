@@ -1,0 +1,139 @@
+"""Compare the E3 arms that differ only in how LAMMPS is launched (the 2.9% pair-time gap).
+
+    python cluster/gap_report.py DIR
+
+DIR is an E3 directory whose runs include some of plain (the `lmp`
+executables under mpirun), plain_heap (the same with LAMMPS's arrays taken
+from the heap), lib (the MD peer run by LAMMPS's Python module,
+cluster/lib_md.py), lib_both (both peers so) and static (mscouple at a fixed
+count: the driver, its chunks and telemetry). For each run it prints the MD
+minimization's mean pair time (the same work in every run, before the coupling
+fix exists), the production run's pair, communication and modify time per
+exchange (LAMMPS's timer breakdown; the static run's from its telemetry, which
+reads the same timers), the MD loop time, the wall time, and the cores' mean
+clock and the node's anonymous huge pages while it ran (node_load.jsonl).
+It also prints the huge-page setting and the libm bindings the job recorded
+(env.txt). Standard library only.
+"""
+import json
+import pathlib
+import re
+import statistics
+import sys
+
+ARMS = ("plain", "plain_heap", "lib", "lib_both", "static")
+LOOP = re.compile(r"^Loop time of ([\d.]+) on (\d+) procs for (\d+) steps", re.M)
+ROW = re.compile(r"^(Pair|Comm|Modify|Other)\s*\|\s*([\d.]+)?\s*\|?\s*([\d.]+)", re.M)
+
+
+def text(path):
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def jsonl(path):
+    return [json.loads(line) for line in text(path).splitlines() if line.strip()]
+
+
+def breakdowns(log):
+    """(loop seconds, steps, {section: mean seconds}) for each LAMMPS run that printed a breakdown."""
+    out = []
+    for m in LOOP.finditer(log):
+        rest = log[m.end():]
+        nxt = LOOP.search(rest)
+        block = rest[:nxt.start()] if nxt else rest
+        rows = {r.group(1): float(r.group(3)) for r in ROW.finditer(block)}     # the mean over processes
+        out.append((float(m.group(1)), int(m.group(3)), rows))
+    return out
+
+
+def arm_record(run, exchanges):
+    """Times of one arm; None when it did not run."""
+    if not run.is_dir():
+        return None
+    static = (run / "seg00").is_dir()
+    log = text(run / ("seg00/md.log" if static else "md.log"))
+    blocks = breakdowns(log)
+    rec = {"minimize_pair_s": None, "pair_ms": None, "comm_ms": None, "modify_ms": None, "loop_s": None,
+           "wall_s": None, "t0": None, "t1": None, "source": "telemetry" if static else "breakdown"}
+    loops = [(float(m.group(1)), int(m.group(3))) for m in LOOP.finditer(log)]
+    if loops:
+        rec["loop_s"] = sum(t for t, _ in loops)
+    if blocks:
+        first = blocks[0][2]
+        rec["minimize_pair_s"] = first.get("Pair")
+    if static:
+        windows = [r for r in jsonl(run / "seg00/md_monitor.jsonl") if "cycle_start" in r and "timer_pair_ms_mean" in r]
+        cycles = sum(r["cycles"] for r in windows)
+        if cycles:
+            for key, name in (("timer_pair_ms_mean", "pair_ms"), ("timer_comm_ms_mean", "comm_ms"),
+                              ("timer_modify_ms_mean", "modify_ms")):
+                rec[name] = sum(r[key] * r["cycles"] for r in windows) / cycles
+        segs = jsonl(run / "segments.jsonl")
+        if segs:
+            rec["t0"], rec["t1"] = segs[0].get("t_launch"), segs[-1].get("t_mpirun_exit")
+    else:
+        if len(blocks) >= 2 and exchanges:
+            rows = blocks[-1][2]
+            for key, name in (("Pair", "pair_ms"), ("Comm", "comm_ms"), ("Modify", "modify_ms")):
+                if rows.get(key) is not None:
+                    rec[name] = rows[key] / exchanges * 1000
+        state = json.loads(text(run / "run.json") or "{}")
+        rec["t0"], rec["t1"] = state.get("t_launch"), state.get("t_mpirun_exit")
+    if rec["t0"] and rec["t1"]:
+        rec["wall_s"] = rec["t1"] - rec["t0"]
+    return rec
+
+
+def load_during(samples, t0, t1):
+    inside = [s for s in samples if t0 and t1 and t0 + 30 <= s["t"] <= t1]
+    mhz = [s["mhz_inside"] for s in inside if s.get("mhz_inside")]
+    huge = [s["anon_huge_kb"] for s in inside if s.get("anon_huge_kb") is not None]
+    return (statistics.median(mhz) if mhz else None, statistics.median(huge) if huge else None, len(inside))
+
+
+def main(argv):
+    if len(argv) != 2 or not pathlib.Path(argv[1]).is_dir():
+        print(__doc__.strip().splitlines()[2].strip())
+        return 2
+    d = pathlib.Path(argv[1])
+    settings = json.loads(text(d / "settings.json") or "{}")
+    exchanges = settings.get("exchanges")
+    env = text(d / "env.txt")
+    for line in env.splitlines():
+        if line.startswith(("host:", "thp:", "glibc:", "python:")):
+            print(line)
+    for title in ("bindings, lmp:", "bindings, python:"):
+        if title in env:
+            block = env.split(title, 1)[1].split("\n")
+            lines = [b.strip() for b in block[1:] if b.startswith(("\t", " ")) and "binding file" in b]
+            print(title)
+            for b in lines:
+                print("  " + re.sub(r"binding file \S*/", "", b))
+    samples = jsonl(d / "node_load.jsonl")
+    print(f"\n{exchanges} exchanges per run; per exchange in ms; minimization pair in s (the same work in every run)")
+    print(f"{'run':9s} {'min pair':>9s} {'pair':>8s} {'comm':>7s} {'modify':>7s} {'MD loops':>9s} {'wall':>8s} "
+          f"{'MHz':>7s} {'huge MB':>8s}  source")
+    base = None
+    for name in ARMS:
+        rec = arm_record(d / name, exchanges)
+        if rec is None:
+            continue
+        mhz, huge, n = load_during(samples, rec["t0"], rec["t1"])
+        fmt = lambda v, spec: format(v, spec) if v is not None else "-"
+        print(f"{name:9s} {fmt(rec['minimize_pair_s'], '9.4f')} {fmt(rec['pair_ms'], '8.3f')} {fmt(rec['comm_ms'], '7.3f')} "
+              f"{fmt(rec['modify_ms'], '7.3f')} {fmt(rec['loop_s'], '9.1f')} {fmt(rec['wall_s'], '8.1f')} "
+              f"{fmt(mhz, '7.0f')} {fmt(huge / 1024 if huge is not None else None, '8.0f')}  {rec['source']} ({n} load samples)")
+        if name == "plain":
+            base = rec
+        elif base and base["pair_ms"] and rec["pair_ms"]:
+            print(f"{'':9s} pair {100 * (rec['pair_ms'] / base['pair_ms'] - 1):+.1f}% against plain"
+                  + (f", minimization pair {100 * (rec['minimize_pair_s'] / base['minimize_pair_s'] - 1):+.1f}%"
+                     if rec["minimize_pair_s"] and base["minimize_pair_s"] else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

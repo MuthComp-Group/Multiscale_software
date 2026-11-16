@@ -176,7 +176,11 @@ held there and finished 2.27x sooner than static, and it is the paper's run
 (Status 2026-11-05, 2026-11-06). Its static run, kept in chunks of the
 20-exchange starting window, ran 5% slower per exchange than the automatic
 run at the same count, so E3 has had a plain mpirun run of the same line
-since 2026-11-09, not yet run (Status 2026-11-09).
+since 2026-11-09; it took 1,281 s (job 19894940, on another node of the
+type), the automatic run 2.10x faster (Status 2026-11-09). Its rerun on the
+run's own node0370 (job 19915644) took 1,285 s with the same pair time, so the
+nodes do not differ; it replaced job 19894940 as the paper's baseline, 2.10x
+(Status 2026-11-16).
 Gate B was
 implemented on 2026-09-25 and verified on the desktop in the night to
 2026-09-26 (integration round 3, a simulator of 1010 runs and a final
@@ -210,6 +214,154 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-11-16, the ordinary launch on the run's node
+
+The plain mpirun run pinned to node0370, submitted 2026-11-09, ran as job
+19915644 on 2026-11-13 after a 97.6 h queue wait (34e84e79;
+`cluster/results/e3_19915644`). It finished with rc 0 in 1,285.2 s: 63
+processes bound (the GPU peer on package 0 core 0), the 31x2x1 MD grid, no
+dangerous builds or errors, atom counts unchanged, inputs identical to the
+run's (md5). MD loops 1,281.6 s (production 1,280.3 s, 25.61 ms per
+exchange), 3.6 s outside them. The automatic run (610.7 s) is 2.104x faster
+(2.098x against job 19894940).
+
+- **The nodes do not differ.** The MD pair time per exchange (LAMMPS's
+  breakdown, mean over processes) is 21.590 ms here and 21.594 ms on
+  node0413, and the walls differ by 0.3%. The 2026-11-09 reading that
+  node0413 was 2.9% slower in pair work is withdrawn.
+- **The 2.9% is between the launches.** On node0370 the ordinary launch's
+  pair time is still 2.9% above the static run's (20.99 ms, telemetry mean
+  weighted by exchanges, job 19401733). The instruments agree on the same
+  steps: the static run's last chunk reads 21.46 ms in LAMMPS's breakdown and
+  21.48 ms in the telemetry. The static run's pair time rose from 20.5 to
+  21.2 ms over its run (tenths of the exchanges), below the ordinary launch's
+  mean throughout. The cause is not established. Besides the chunks, mscouple
+  runs LAMMPS as a library under the Python driver with telemetry on, the
+  ordinary launch as the `lmp` executable of the same build. It is worth
+  about 30 s of the ordinary launch's wall time and about 11 s of the
+  automatic run's pair time.
+- **Static against plain on one node:** +101.5 s (7.9%), of which 92.2 s
+  are outside the LAMMPS loops (92.0 s of pauses between the 2,500 chunks)
+  and 9.3 s inside them. Inside, that is the net of about 30 s less pair time
+  and about 40 s more in the rest of the step.
+- **Paper (manuscript/README.txt, History, 16 Nov):** PLAIN = 19915644;
+  headline unchanged at 2.1x. 6.1 now says the baseline ran on the node the
+  automatic run started on, and that its 2.9% longer pair time has a cause
+  not identified and is included in the speed-ups. Table 5 shows 1285; the
+  queue arms are 52 s and 43 s later in samples 1-2. Fig. 3b regenerated.
+  The data statement's code link is corrected to
+  github.com/MuthComp-Group/Multiscale_software (it had named a repository
+  that does not exist). Audit passed; 20 pages.
+- **Diagnosis (later on 2026-11-16; owner: "find the cause of 2.9% gap").**
+  - *The processes carry it.* The energy minimization is the same work in
+    both runs (equal energies to every digit) and runs before `fix mui`
+    exists, in one command. Its mean Pair time is already longer in the
+    `lmp` executable: 1.0568 s (node0370) and 1.0579 s (node0413), against
+    1.0462 s (static) and 1.0448 s (auto), +1.0 to 1.3%. Bond is +6%.
+  - *Not the chunks.* Over the same exchanges (303-8,142) the pair time at
+    20 exchanges per chunk (static) and 35 (auto) differs by +0.2%.
+  - *Binding and node load are the same.* The core binding is identical
+    (coupling.log). node_load.jsonl shows 62.9 busy cores (static) and 63.0
+    (plain).
+  - *Desktop (THP `madvise`, glibc 2.43, CPython 3.12).* An MD-only copy of
+    in.md was run in pairs at the same time on 4+4 P-cores, cores swapped.
+    The `lmp` executable and LAMMPS under the Python module with mpi4py
+    took the same pair time (-0.2%, +0.1%, -0.2%). Both processes keep
+    LAMMPS's large arrays in mappings of their own (heap 16 and 19 MiB).
+    The `lmp` executable with glibc's heap on huge pages
+    (`glibc.malloc.hugetlb=1`, mmap threshold 32 MiB, 180 MiB of huge
+    pages) took 0.6-1.2% less pair time in four of four pairs, and 5-25%
+    less communication time.
+  - *Reading.* Transparent huge pages are the leading explanation: Rocky 8
+    nodes may use `always`, and the conda-based Python process may place or
+    back LAMMPS's memory differently. This is not shown on the cluster yet.
+    libm bindings are equal on the desktop (both glibc).
+  - *Decisive job G, prepared and not run.* E3 runs `plain`, `plain_heap`
+    (glibc's mmap threshold at 32 MiB), `lib` and `lib_both`
+    (`cluster/lib_md.py`: in.md through LAMMPS's Python module in one `file`
+    call, no driver) and `static`, at 10,000 exchanges, on any node of the
+    type. env.txt now records the THP setting, glibc and the libm bindings
+    of both process types. node_load.jsonl now samples the cores' clock and
+    the anonymous huge pages. `cluster/gap_report.py` compares the runs.
+    Command in cluster/README.md, E3.
+- **Paper (manuscript/README.txt, History, "16 Nov, later").**
+  - Condensed from 20 to 17 pages.
+  - The best schedule is charged the run's own time outside its steady
+    exchanges: 554 s, so the run took 1.10x as long, not 1.07x.
+  - 6.1 states the minimization's 1% and that at least part of the gap lies
+    in the processes, not in chunks or telemetry.
+  - The data statement names the MIT license.
+- **Deleted (owner).** `cluster/results/e3_19894940`, the node0413 launch
+  (the cluster keeps its copy), and the 10 Nov Section 6 backup.
+- **License.** `mscouple/` is MIT: `mscouple/LICENSE` and pyproject, on
+  cluster-gate-a as f5ba1fa4. Main has `LICENSE` and a README License
+  section as d4db0535. That sits on 5d84fb83, which brings main's
+  `mscouple/` to the paper's revision 8f0e11af. All local and unpushed.
+- **Next (owner).**
+  1. Commit the cluster scripts and REALLOCATION.md.
+  2. `git push origin cluster-gate-a main`.
+  3. On the cluster, `git pull --ff-only`.
+  4. Submit job G: `E3_RUNS="plain plain_heap lib lib_both static" E3_EXCHANGES=10000 sbatch --time=00:50:00 cluster/job_e3.slurm`.
+- **main** (local, unpushed): 5d84fb83 brings `mscouple/` to 8f0e11af on top
+  of 562915d4, and d4db0535 adds the MIT license. `example_couette` keeps its
+  velocity output for `plot_coupled.py`.
+
+## Status 2026-11-10, the paper checked against the records and the code
+
+The owner asked for a fresh check of the whole paper (manuscript/README.txt,
+10 Nov, lists every correction). What it found that concerns the software
+and the measurements, not only the wording:
+
+- **Wall time.** A run's wall is its first launch to its last mpirun exit
+  (`segments.jsonl`); the manager's start-up before the first launch is
+  stamped nowhere. From the job script's 60 s spacing of scheduler calls
+  (`slurm_gap`) the automatic run's `python -m mscouple` started 1.4-2.4 s
+  before its first launch (about 1.8 s; under 0.8 s for the static run,
+  which ran second and found the package compiled), while the plain run's
+  1,281.2 s is stamped around its whole mpirun command. Counted end to
+  end the automatic run is about 2.09x faster than plain mpirun, 2.10x by
+  the wall as defined; the paper now defines the wall and gives both.
+  (Later the same day the paper's results section was rewritten from an
+  account of the run into an analysis of it, on the owner's review request;
+  it quotes speed-ups to two figures, so both read 2.1 and the paper gives
+  that. The relaunch table below became Table 3. manuscript/README.txt,
+  History, "10 Nov, later".)
+  Not done (owner's call): a `t_start` of the manager's own process in
+  `run.json`, or a stamp around the command in `cluster/lib.sh`
+  `run_mscouple`, would make the next run's figure exact.
+- **Relaunch cost.** `cost_s` (3.91, 14.70, 19.13 s) is the span from the
+  stop to the end of the first chunk that exchanged, less that chunk's
+  exchanges at the first window's mean; the paper's Table 2 had shown the
+  spans (4.7, 16.1, 22.2 s) as "to the first exchange". The first chunk
+  after the two-node relaunches ran 0.40 and 2.07 s longer than at the
+  segment's median step (13.4 and 25.3 against 9.5 and 8.3 ms per
+  exchange), which `cost_s` leaves out by construction.
+- **Where a two-node relaunch goes** (seg02, seg03 `md.log` and driver
+  logs): Python's imports with MPI_Init and the communicator split 5.2
+  and 5.4 s (2.1 s on one node); `read_restart` 3.6 and 5.4 s, of which
+  LAMMPS's special-bond lists ("Finding 1-2 1-3 1-4 neighbors") 3.5 and
+  5.3 s against 0.003 s on one node; about 3 s from the coupling fix's
+  command to the run (1 s stamps; MUI's interface creation is the likely
+  part); the balance commands 0.01 s. The file read and the balance,
+  which the paper had named, are negligible.
+- **Replay.** `cluster/e3_replay.py --closed` prints its wall to the
+  millisecond (was a tenth): the base replay is 624.524 s, which the
+  paper's table had as 624.
+- **What the paper had wrong about the code** (two independent reads of
+  mscouple at 8f0e11af, each finding verified): `manager.py` is not free
+  of LAMMPS (command lines, `grid.py` counts, thermo rows at the null
+  relaunch, script scans), only the controller and the pool are; consults
+  back off to 64 windows in a converged hold; the lazy gate also holds a
+  move back to a measured count; the first admissible count at or above
+  the balance joins the pool; the slow-core saving is `balanced_saving`
+  once the host balance applied; the start snap, the probe, safety
+  boundaries and a forced release are not verified; several constants
+  besides the two 7% ones are design constants.
+
+The plain run pinned to node0370, which the owner submitted, was still
+pending on 2026-11-10; job 19894940 stays the paper's baseline until it
+arrives.
+
 ## Status 2026-11-09, a plain mpirun baseline
 
 The owner chose a plain mpirun run as the answer to the static run's
@@ -225,10 +377,36 @@ exit, as `run_wall` counts the other runs. `cluster/e3_report.py` prints
 it, the static run's cost against it (mscouple at a fixed count), auto's
 speed-up over it and each run's md time inside and outside its LAMMPS
 loops; on job 19401733 that split is 548 + 63 s (auto) and 1,291 + 96 s
-(static). Unrun: one job, `E3_RUNS=plain` on node0370
-(cluster/README.md, E3). Expected from job 19401733's chunk costs:
-about 1,200-1,280 s, so the automatic run about 2.0-2.1x faster than plain
-mpirun against 2.27x against the static run.
+(static). Expected from job 19401733's chunk costs: about 1,200-1,280 s,
+so the automatic run about 2.0-2.1x faster than plain mpirun against
+2.27x against the static run.
+
+Result, job 19894940 (34e84e79, submitted without `--nodelist`, so it ran
+on node0413, the same Xeon 8358 + A100 80GB type as node0370;
+`cluster/results/e3_19894940`): finished, rc 0, 1,281.2 s from mpirun's
+start to its exit, 63 processes bound (the GPU peer on package 0 core 0),
+the run's 31x2x1 MD grid, no dangerous builds or errors, atom counts
+unchanged. MD loops 1,278.4 s (the production run 1,277.1 s, 25.54 ms per
+exchange), 2.9 s outside them. The automatic run (611 s) is 2.10x faster
+than it; the static run took 105.4 s (8.2%) longer: 92.9 s outside the
+LAMMPS loops, of which 92.0 s are the pauses between its 2,500 chunks
+(its windows' time less its production loops, 36.8 ms each), and 12.5 s
+inside them. Two caveats:
+- node0413 is slower in pair work: the MD pair time per exchange was
+  21.59 ms against the static run's 20.99 ms (telemetry, time-weighted;
+  +2.9%, about 30 s). At node0370's pair speed the plain run would take
+  about 1,250 s, about 2.05x. Thermodynamics match (temperature 235.6-
+  235.7, pressure -6,180 to -6,300 in both over the last 200,000 steps).
+- The 6 Nov reading that each chunk boundary carries a neighbour-list
+  build is wrong: time-weighted, neighbour time per exchange is the same
+  at 20 and 35 exchanges per chunk (0.20/0.19 ms) and in the plain run
+  (0.19 ms, 1,457 builds); the medians of 20-exchange windows, which hold
+  no build or one, made it look like one build per chunk.
+The paper (manuscript/README.txt, 9 Nov) now uses the plain run as the
+baseline: 2.10x over the ordinary launch, 2.27x over the static run, the
+static run's 105 s split as above, Table 4 and the hindsight's static arm
+at 242 ranks recomputed as ordinary launches (412 s predicted from the
+final segment's 8.15 ms per exchange inside the loops plus 4 s).
 
 ## Status 2026-11-06, job 19401733 (the paper's run)
 
