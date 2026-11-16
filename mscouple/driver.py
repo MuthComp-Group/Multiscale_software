@@ -59,6 +59,27 @@ What the driver adds to a plain `lmp -in SCRIPT`:
   (`processors_notice`) for the manager's log, and the factors the user
   pinned (`processors_pinned`, before any fit) let the manager prefer rank
   counts that keep them.
+* Before the first run of each launch, a peer of several ranks has its
+  ranks' pair work balanced once (balance_ranks): `run 0`, then `balance
+  1.0 shift z 20 1.0 weight neigh 1.0` over the dimensions the grid splits
+  and the box does not wrap (balance_dims), which moves LAMMPS's cuts until
+  every slab of ranks holds the same number of neighbor pairs. With
+  `newton on`, a cut through a non-periodic dimension leaves every pair
+  across it to the ranks on one side, so a grid of two layers there runs
+  at the pace of the heavier layer. Periodic dimensions keep their cuts:
+  a fluid's load along them moves with the atoms. Only the owner of each
+  atom changes, not the physics. Skipped with KOKKOS, for a first run with
+  `pre no`, when no dimension qualifies, and when the script balances or
+  sets a comm style itself.
+* When the peer's ranks span several hosts, the first chunk of a launch
+  also measures each host's Pair time per atom (fix mui's first window),
+  and balance_hosts narrows the slabs of slower hosts along the periodic
+  dimension that separates them (`balance 1.0 x ...`, host_speed_cuts),
+  so every rank's pair work takes about as long; the next chunk runs with
+  a setup. The controller drops that first window as the post-restart
+  transient. The outcome is written to every later status record
+  (`host_balance`), from which the manager prices replacing a slow host
+  (manager.slow_cores).
 * Every status record also carries the geometry the manager builds its
   candidate rank counts from: `box` (lo, hi, periodic), `dimension`, the grid
   LAMMPS built (`procgrid`) and `ghost_cutoff`, the communication cutoff
@@ -80,13 +101,21 @@ import time
 T_START = time.time()   # phase t_start, taken before every other import
 
 import argparse  # noqa: E402
+import bisect  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import os  # noqa: E402
 import pathlib  # noqa: E402
 import re  # noqa: E402
 import shlex  # noqa: E402
 import socket  # noqa: E402
+import statistics  # noqa: E402
 import sys  # noqa: E402
+
+# Two-sided bound of the host balance's test, at the controller's decision
+# rate (controller.FALSE_DECISION_RATE; this script imports the standard
+# library only).
+Z_HOSTS = statistics.NormalDist().inv_cdf(1.0 - 0.025)
 
 # Commands that define the simulation box or its global settings. They are
 # stored in the restart and may not be repeated after read_restart. The
@@ -705,6 +734,94 @@ def processor_name():
     return socket.gethostname()
 
 
+def kokkos_enabled(cmdargs):
+    """Whether a LAMMPS command line turns KOKKOS on (`-k on` or `-kokkos on`)."""
+    return any(a in ("-k", "-kokkos") and i + 1 < len(cmdargs) and cmdargs[i + 1] == "on"
+               for i, a in enumerate(cmdargs))
+
+
+def host_speed_cuts(rank_hosts, rank_lo, rank_atoms, box_lo, box_hi, procgrid, periodic, by_host):
+    """Cuts along one dimension that give every host's ranks pair work in proportion to its speed.
+
+    rank_hosts, rank_lo (sub-domain lower corner) and rank_atoms hold one
+    entry per rank of the peer; by_host is a monitor window's
+    solver_by_host (fix mui), keyed like rank_hosts. A host's cost is its
+    ranks' mean Pair time per exchange per atom. Its error comes from the
+    spread of its ranks' Pair times (their maximum over the mean, as the
+    largest of n normal draws), pooled over the hosts and divided by the
+    root of the host's ranks. The ranks of each host form a block of the
+    processor grid (the manager's hostfile places them contiguously, and
+    LAMMPS's default map numbers the grid with x slowest), so along one
+    dimension most slabs lie on one host. Every step waits for
+    the slowest rank, so a slab's width becomes inversely proportional to
+    the largest cost among the hosts its ranks run on. Only periodic
+    dimensions are cut this way: their load moves with the atoms and is the
+    same from slab to slab on average, so a slab's work follows its width.
+    Of those that the grid splits, the one with the largest predicted gain
+    is cut: the slowest slab's time now (width x cost), over the time all
+    slabs share after.
+
+    Returns dict(axis, fractions (the cut positions as fractions of the box,
+    inner ones only), gain, costs (us of Pair per exchange per atom, by
+    host), cost_se (relative)), or dict(reason) when the hosts do not
+    differ beyond Z_HOSTS errors, a host's numbers are missing, or no
+    dimension separates them.
+    """
+    hosts = sorted(set(rank_hosts))
+    if len(hosts) < 2:
+        return dict(reason="one host")
+    ranks = {h: rank_hosts.count(h) for h in hosts}
+    atoms = {h: 0 for h in hosts}
+    for h, n in zip(rank_hosts, rank_atoms):
+        atoms[h] += n
+    costs, spreads = {}, []
+    for h in hosts:
+        v = (by_host or {}).get(h)
+        mean = v.get("pair_ms_mean") if isinstance(v, dict) else None
+        top = v.get("pair_ms_max") if isinstance(v, dict) else None
+        if not isinstance(mean, (int, float)) or not isinstance(top, (int, float)) or mean <= 0 \
+                or atoms[h] <= 0:
+            return dict(reason=f"no Pair time per host for {h}")
+        costs[h] = mean * ranks[h] / atoms[h]
+        if ranks[h] >= 2:
+            spreads.append((top - mean) / mean / math.sqrt(2.0 * math.log(ranks[h])))
+    if not spreads:
+        return dict(reason="no host runs two ranks, so no error of the costs")
+    sigma = statistics.median(spreads)
+    se = {h: sigma / math.sqrt(ranks[h]) for h in hosts}
+    slow, fast = max(hosts, key=costs.get), min(hosts, key=costs.get)
+    rise = costs[slow] / costs[fast] - 1.0
+    numbers = dict(costs={h.split(".", 1)[0]: round(1000.0 * c, 3) for h, c in costs.items()},
+                   cost_se=round(math.hypot(se[slow], se[fast]), 4))
+    if rise <= Z_HOSTS * math.hypot(se[slow], se[fast]):
+        return dict(reason=f"hosts within their errors ({rise:.1%} apart)", **numbers)
+    best = None
+    for d, p in enumerate(procgrid):
+        if p < 2 or not periodic[d]:
+            continue
+        starts = sorted({round(lo[d], 9) for lo in rank_lo})
+        if len(starts) != p:
+            continue
+        length = box_hi[d] - box_lo[d]
+        widths = [b - a for a, b in zip(starts, starts[1:] + [box_hi[d]])]
+        worst = [0.0] * p
+        for h, lo in zip(rank_hosts, rank_lo):
+            i = bisect.bisect_right(starts, round(lo[d], 9)) - 1
+            worst[i] = max(worst[i], costs[h])
+        gain = max(w * c for w, c in zip(widths, worst)) * sum(1.0 / c for c in worst) / length
+        if best is None or gain > best[0]:
+            best = (gain, d, worst)
+    if best is None or best[0] <= 1.0 + 1e-9:
+        return dict(reason="no periodic dimension of the grid separates the hosts", **numbers)
+    gain, d, worst = best
+    inverse = [1.0 / c for c in worst]
+    total, run, fractions = sum(inverse), 0.0, []
+    for x in inverse[:-1]:
+        run += x
+        fractions.append(run / total)
+    return dict(axis="xyz"[d], fractions=fractions, gain=round(gain, 4), **numbers)
+
+
 def write_json_atomic(path, rec):
     """Replace a JSON file in one step so a concurrent reader sees old or new, never part."""
     path = pathlib.Path(path)
@@ -761,7 +878,14 @@ class Driver:
                            t_replay_done=None, t_first_exchange=None)
         self.phases.update(phases or {})
         self.hosts = None            # {host: ranks} of this peer, on rank 0
+        self.rank_hosts = None       # every rank's host, in rank order, on rank 0
         self.checkpoint_record = None
+        self.kokkos = kokkos_enabled(self.cmdargs)
+        self.balanced = False           # balance_ranks ran in this launch
+        self.own_decomposition = False  # the script issued balance, fix balance or comm_style
+        self.live_chunks = 0            # run chunks executed in this launch
+        self.host_balance = None        # balance_hosts' outcome in this launch (status), None before it
+        self.setup_next = False         # the next chunk needs a run setup (atoms moved between ranks)
 
     # -- setup -----------------------------------------------------------------
 
@@ -812,6 +936,7 @@ class Driver:
         names = self.comm.gather(processor_name(), root=0)
         if self.rank != 0:
             return None
+        self.rank_hosts = list(names)
         hosts = {}
         for name in names:
             hosts[name] = hosts.get(name, 0) + 1
@@ -961,7 +1086,7 @@ class Driver:
                    wall=time.time(), every=self.every, run_total_steps=self.run_total,
                    run_done_steps=self.run_done, **fields)
         rec.setdefault("stop", self.stop)
-        rec.update(phases=dict(self.phases), hosts=self.hosts)
+        rec.update(phases=dict(self.phases), hosts=self.hosts, host_balance=self.host_balance)
         rec.update(self.geometry(), ghost_cutoff=self.ghost_cutoff,
                    processors_pinned=self.processors_pinned, processors_notice=self.processors_notice)
         write_json_atomic(self.seg_dir / f"{self.peer}.status.json", rec)
@@ -1037,7 +1162,8 @@ class Driver:
             elif self.args.uncoupled_chunk > 0:
                 chunk = min(chunk, self.args.uncoupled_chunk)
             last = done + chunk >= total
-            self.lmp.command(f"run {chunk}" + self.run_suffix(opts, first=first, last=last))
+            setup, self.setup_next = self.setup_next, False
+            self.lmp.command(f"run {chunk}" + self.run_suffix(opts, first=first, last=last, setup=setup))
             if self.fix_id:
                 self.manifest_stale = False   # the coupling fix rewrote it at the end of the chunk
             if first:
@@ -1053,9 +1179,12 @@ class Driver:
             self.steps_total += chunk
             self.sim_total += chunk
             self.run_done = done
+            self.live_chunks += 1
             self.after_chunk()
             if self.stopped:
                 return
+            if self.live_chunks == 1 and done < total:
+                self.balance_hosts(opts)
 
     def cycle_before_chunk(self, manifest):
         """The coupling cycle LAMMPS is at before a chunk.
@@ -1074,13 +1203,15 @@ class Driver:
         return self.current_step() // self.every
 
     @staticmethod
-    def run_suffix(opts, first, last):
+    def run_suffix(opts, first, last, setup=False):
+        """The chunk's run keywords: the run's own start/stop, pre for its first chunk (or `pre yes`
+        where setup is needed, after balance_hosts), post for its last; `pre no` and `post no` between."""
         parts = []
         if opts["start"] is not None:
             parts.append(f"start {opts['start']}")
         if opts["stop"] is not None:
             parts.append(f"stop {opts['stop']}")
-        pre = opts["pre"] if first else "no"
+        pre = opts["pre"] if first else ("yes" if setup else "no")
         post = opts["post"] if last else "no"
         if pre is not None and (not first or pre != "yes"):
             parts.append(f"pre {pre}")
@@ -1228,6 +1359,9 @@ class Driver:
             return
         if word == "dimension":
             self.dimension = self.read_dimension(line)
+        if word in ("balance", "comm_style") or (word == "fix" and len(tokenize(line)) > 3
+                                                  and tokenize(line)[3][0] == "balance"):
+            self.own_decomposition = True   # the script manages its decomposition (balance_ranks)
         if word == "processors" and not self.created:
             # issued once the dimension is known, right before the box exists
             self.pending_processors.append(line)
@@ -1369,11 +1503,163 @@ class Driver:
             if self.current_step() != int(self.checkpoint["timestep"]):
                 raise RuntimeError(f"replay misaligned: LAMMPS at {self.current_step()}, "
                                    f"checkpoint at {self.checkpoint['timestep']}")
+        if n > 0:
+            self.balance_ranks(opts)
         if self.phases["t_replay_done"] is None:
             # the first run this process executes: setup and replay are over
             self.phases["t_replay_done"] = time.time()
         self.run_steps(n, opts)
         self.sim_step = self.current_step()
+
+    def balance_ranks(self, opts):
+        """Even out the ranks' pair work once per launch, before its first run.
+
+        LAMMPS cuts the box into equal volumes, and with `newton on` (its
+        default) a pair across a cut is computed by one of its two ranks
+        only: the stencil keeps the neighbors above, so where the grid splits
+        a non-periodic dimension into two layers, the lower layer computes
+        every pair across the cut and the upper none. In E3's job 19048966
+        (example_couette, 286 md ranks as 13 x 11 x 2, the cut at mid z)
+        the ranks held 178 atoms each on average with one spread, but their
+        neighbor pairs fell into two groups, about 70,000 and 53,000 per rank
+        (end of run, md.log). Every step waits for the slowest rank, so the
+        step ran at the heavier layer's pace: the Pair time's maximum over
+        ranks was 1.31 times its mean, 1.08 at 62 ranks (31 x 2 x 1, no z
+        cut). `balance ... shift ... weight neigh` weights every atom by its
+        rank's neighbor pairs per atom and moves the cuts until each slab of
+        ranks holds the same weight. It changes which rank owns an atom, not
+        the physics. The lists it weighs exist only after a run's setup (a
+        resumed launch has none before its first run), hence the `run 0`.
+
+        Only the dimensions balance_dims names: walls and the box's edges
+        give a non-periodic dimension a load profile that lasts, while along
+        a periodic one a fluid's load moves with the atoms, and cuts fitted
+        to one moment fit that motion or a passing structure. In job
+        19207362 the 62 ranks shifted x as well, at step 0, whose starting
+        configuration was uneven along x (imbalance 1.17 in LAMMPS's log),
+        and kept a neighbor pair imbalance of 1.15 to the end of the run
+        against 1.06 unbalanced in job 19048966. Replayed through LAMMPS's
+        neighbor rule on that example's trajectories (one frame per ps),
+        shifting z alone left 190 and 286 ranks as even as shifting x, y
+        and z did (about 1.12 and 1.14 instead of 1.26 and 1.28). Once per
+        launch: what is left, about 3% per rank, moves with the atoms and
+        changes within a few ps. In the same replay rcb fitted at launch
+        did no better, and rcb repeated every ps (comm_style tiled) reached
+        1.10-1.11.
+
+        Skipped for one rank; with KOKKOS (LAMMPS skips the neighbor weight
+        when the lists are on a GPU); when the script issued balance, fix
+        balance or comm_style itself (shift needs the brick comm style, and
+        its own choice stands); when the run says `pre no`, which would
+        skip the setup the moved atoms need; and when no dimension
+        qualifies, which skips the `run 0` as well.
+        """
+        if (self.balanced or self.own_decomposition or self.kokkos or self.comm.Get_size() < 2
+                or opts.get("pre") == "no"):
+            return
+        self.balanced = True
+        dims = self.balance_dims()
+        if not dims:
+            return
+        self.lmp.command("run 0 post no")
+        self.lmp.command(f"balance 1.0 shift {dims} 20 1.0 weight neigh 1.0")
+        self.say(f"balanced the {self.comm.Get_size()} ranks' neighbor pairs before the run "
+                 f"(balance shift {dims}, weight neigh; LAMMPS logs the imbalance factor before and after)")
+
+    def balance_dims(self):
+        """The dimensions balance_ranks shifts, as in "z": those the processor grid splits and
+        the box does not wrap. "" when there are none, or when the grid or the box cannot
+        be read (geometry); the same on every rank, since all read the same global state."""
+        geo = self.geometry()
+        grid, box = geo["procgrid"], geo["box"]
+        if not grid or not box:
+            return ""
+        return "".join(axis for d, axis in enumerate("xyz"[:geo["dimension"]])
+                       if grid[d] > 1 and not box["periodic"][d])
+
+    def balance_hosts(self, opts):
+        """After the first chunk of a launch over several hosts, give faster hosts' ranks more atoms.
+
+        Hosts' cores differ in speed. In E3's jobs the GPU node's ranks took
+        24.4-24.9 us of Pair time per exchange per atom against 20.0-24.1 on
+        the satellites (EPYC 9654: 22.4), and every step waits for the
+        slowest rank: at 190 ranks (job 19207362) the GPU node's ranks
+        reached 7.39 ms of Pair per exchange, the satellite's 6.95. The
+        first window measures every host's Pair time per atom (fix mui's
+        solver_by_host), and host_speed_cuts turns it into cuts along the
+        periodic dimension that separates the hosts, each slab's width in
+        inverse proportion to its slowest host's cost. `balance 1.0 x ...`
+        sets those cuts alone (the z cut balance_ranks set stays), and the
+        next chunk runs with a setup, which rebuilds the neighbor lists of the
+        moved atoms. The controller drops a launch's first window as the
+        post-restart transient, so its regime holds only windows with the new
+        cuts; the manager reads the outcome from the status (host_balance)
+        to price replacing a slow host by its lost speed (slow_cores).
+
+        Once per launch, after its first chunk, when the run goes on past it.
+        Skipped as balance_ranks is (one rank, KOKKOS, the script's own
+        decomposition, `pre no`), without the coupling fix's window record,
+        and when host_speed_cuts finds nothing to gain. Collective.
+        """
+        if self.host_balance is not None:
+            return
+        reason = None
+        if self.kokkos or self.comm.Get_size() < 2 or self.own_decomposition or opts.get("pre") == "no":
+            reason = "not balanced in this launch (one rank, KOKKOS, the script's own decomposition or pre no)"
+        elif not (self.fix_id and self.every):
+            reason = "no coupling fix, so no window record"
+        elif self.on_rank0(lambda: len(self.hosts or {})) < 2:
+            reason = "one host"
+        if reason:
+            self.host_balance = dict(applied=False, reason=reason)
+            return
+        try:
+            mine = (list(self.lmp.extract_global("sublo")), int(self.lmp.extract_global("nlocal")))
+        except (AttributeError, TypeError, ValueError):
+            mine = None          # every rank still joins the gather; rank 0 then declines
+        ranks = self.comm.gather(mine, root=0)
+
+        def decide():
+            geo = self.geometry()
+            by_host = self.first_window_hosts()
+            if by_host is None or not geo["box"] or not geo["procgrid"] or any(r is None for r in ranks):
+                return dict(applied=False, reason="no first window record, box, processor grid or "
+                                                  "sub-domain"), None
+            out = host_speed_cuts(self.rank_hosts, [lo for lo, _ in ranks], [n for _, n in ranks],
+                                  geo["box"]["lo"], geo["box"]["hi"], geo["procgrid"],
+                                  geo["box"]["periodic"], by_host)
+            if "axis" not in out:
+                return dict(applied=False, **out), None
+            command = f"balance 1.0 {out['axis']} " + " ".join(f"{f:.8f}" for f in out["fractions"])
+            return dict(applied=True, **out), command
+        outcome, command = self.on_rank0(decide)
+        self.host_balance = outcome
+        if command:
+            self.lmp.command(command)
+            self.setup_next = True
+            self.say(f"balanced the hosts' speeds along {outcome['axis']} after the first window: Pair "
+                     f"per exchange per atom (us) {outcome['costs']}; the slowest ranks' pair time "
+                     f"predicted {1.0 - 1.0 / outcome['gain']:.1%} shorter")
+        else:
+            self.say(f"hosts not balanced: {outcome['reason']}")
+
+    def first_window_hosts(self):
+        """solver_by_host of this launch's first monitor window (fix mui), None if it is not the latest.
+
+        Rank 0, right after the first chunk, whose end the fix's first window
+        shares (the chunk is one window long): the last line of the monitor
+        file must be window 0 and end at the manifest's cycle.
+        """
+        try:
+            lines = (self.seg_dir / f"{self.peer}_monitor.jsonl").read_text().splitlines()
+            rec = json.loads(lines[-1]) if lines else {}
+        except (OSError, ValueError):
+            return None
+        manifest = self.read_manifest() or {}
+        if rec.get("window") != 0 or rec.get("cycle_end") != manifest.get("cycle"):
+            return None
+        hosts = rec.get("solver_by_host")
+        return hosts if isinstance(hosts, dict) and hosts else None
 
     # -- main --------------------------------------------------------------------
 

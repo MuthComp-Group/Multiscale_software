@@ -4,11 +4,14 @@
 The mscouple manager holds one ``Controller`` for the run and consults it
 in process after each telemetry window; the Couette experiment launcher
 calls this file between segments (``SEGMENT_DECIDER``), a thin command
-line around the same class. The objective is wall time in every mode:
-slots already held are free, so inside them the controller never gives up
-predicted speed to save ranks (pick tolerance 0), and a change there to a
-count not measured yet does not wait to accrue regret (owner decision of
-2026-10-08); a count beyond them costs a transition onto new nodes, and
+line around the same class. The objective is wall time in every mode, up
+to the balance point: slots already held are free, so below it the
+controller never gives up predicted speed to save ranks (pick tolerance
+0), and a change inside them to a count not measured yet does not wait to
+accrue regret (owner decision of 2026-10-08); past it, where the
+accelerator sets the pace, growth stops, inside the slots held as beyond
+them (owner, 2026-10-29; Decision, below); a count beyond the slots held
+costs a transition onto new nodes, and
 every change, growth or release, must be predicted faster by more than
 the noise and repay its transition over the exchanges left. Ranks are
 released only when fewer are predicted (and then verified) to be faster,
@@ -171,8 +174,9 @@ so lowers s, to zero when the excess stays at the near-balance level,
 rather than raising s; a count nearer balance with less excess bounds s
 by its own inversion. So head room past the balance point is predicted
 where the excess shows it (the desktop's 3.19% at 3 ranks against 0.06%
-at 2), and one count alone, or counts that contradict it, predict as the
-window scatter alone.
+at 2), which prices the first count at or above the balance and the
+releases toward it but moves no growth farther (Decision), and one count
+alone, or counts that contradict it, predict as the window scatter alone.
 Savings compare model with model (the measured cycle's remaining excess
 cancels); the predicted cycle time reported carries it.
 When b >= G - Z SE(b) and no observed
@@ -183,11 +187,35 @@ chosen by wall time.
 Decision. Among the allowed counts (grid candidates when the manager
 passes them, not banned, at most the reachable ceiling) within the trust
 region, from n_min / TRUST_FACTOR to TRUST_FACTOR x the largest count
-observed or the zero-floor balance estimate (below), the pick is the count with the smallest predicted cycle, ties
-going to a measured count, then to the count nearest the current one.
+observed or the zero-floor balance estimate (below), the pick is the
+count with the smallest predicted cycle among those a growth may reach
+(the balance stops it), ties going to a measured count, then to the
+count nearest the current one.
+Growth stops at the balance (owner, 2026-10-29): a growth goes no farther
+than the first of those counts at or above the balance count, where the
+model anchored on the current count has the CPU peer's service reach the
+accelerator's measured service (``_balance``), and a balance at or below
+the current count allows none (``_balance_cap``). When the manager passes
+every count the grid allows (consult's grid_counts), the first of them at
+or above the balance joins those counts, so a growth beyond the slots held
+stops at the balance count instead of the next whole node's candidate
+(owner, 2026-11-02; ``_balance_count``). Past it the accelerator
+sets the pace, and a larger count only trims the expected maximum of the
+two services (the CPU peer's scatter makes the accelerator wait less
+often): with the imbalance scatter calibrated the smallest predicted cycle
+lies at the trust region's edge (TRUST_FACTOR x the largest count
+observed, twice the count running after a growth, or the zero-floor
+reach), which a long run's expected gain would buy with about twice the
+CPUs for a few percent of the cycle (E3's fifteenth and sixteenth jobs
+held 242 ranks only because the step to 442 did not repay its
+transition). Releases, reverts and a probe's return are not capped; with
+no balance nothing is: the CPU peer the slower at any allocation, or a
+rollover or flat fit (telemetry without the LAMMPS timers), for which
+``_balance`` computes none.
 Above the slots held the candidates step in whole nodes and one boundary
-may take several of them (owner, 2026-10-20; before, one node per
-boundary): a larger step is priced as a launch onto more nodes and must
+may take several of them, up to the first at or above the balance
+(owner, 2026-10-20; before, one node per boundary): a larger step is
+priced as a launch onto more nodes and must
 pass the same gates. When no
 candidate lies between the current count and a trust bound, the region
 is snapped to the nearest candidate beyond it (a whole-node step can be
@@ -403,7 +431,12 @@ change left (``revert_home``), measured faster; a replacement lying
 between those two counts bans its own count alone, since its region
 would cover the count it returns to. A revert record carries
 ``reverted_from``, is never verified itself and never returns a banned
-count. A relaunch on replacement hosts (a comm excess) that measures
+count. A growth that stands is relaunched at its count on other hosts
+(action ``replace``) when the hosts it added slow it, and that repays the
+transition: a comm excess (the cycle missed its prediction, with the rest
+of the cycle or the pair work risen), or, after any growth, slower cores
+the manager's per-host Pair test names (consult's slow_hosts,
+_slow_core_excess). A relaunch on replacement hosts that measures
 slower than the count the growth left and than the blamed hosts at the
 same count, with an excess of its own (_replacement_excess), is reverted
 without a ban and its measurement set aside (``replacement_excess``,
@@ -1883,7 +1916,8 @@ class Controller:
     count running, the known-good count a failed change left, and the count
     a probe left, which a user's -np N or the manager's derived start may
     have put off the grid); any other choice is a member of ``candidates``
-    when they are given. Every choice but the hold is at most
+    when they are given, or the balance count, a member of ``grid_counts``
+    (``_balance_count``). Every choice but the hold is at most
     ``reachable_ceiling`` and not banned: a revert never returns a banned
     count, and the count a probe left is offered only while it is unbanned
     and reachable. The exception is a forced release when every count the
@@ -1964,7 +1998,8 @@ class Controller:
         # when the failed segment died before the controller read it
         self._unpaired = False
         # a comm excess (verification of a growth: the cycle missed its prediction and the rest
-        # of the cycle outside the pair compute rose, _comm_excess) awaiting the manager's replacement
+        # of the cycle outside the pair compute rose, _comm_excess), or slower cores the manager's
+        # per-host test found among the hosts it added (_slow_core_excess), awaiting the manager's replacement
         # of the hosts the boundary added: the change verified, the segment, the prediction; the
         # segments whose measurement that replacement set aside (replace_hosts); and whether a
         # replacement ran no faster than the blamed hosts, which refutes the blame for the run
@@ -2917,7 +2952,8 @@ class Controller:
     def consult(self, segment_dir, current_ranks, applied_ranks, remaining_cycles, held_ceiling,
                 reachable_ceiling, candidates=None, transition_cost_s=None,
                 transition_cost_source="prior", segment_index=0, planned_ranks=None, geometry=None,
-                node_slots=None, new_nodes=None, launch_path=None, acquisition_s=None, probe=True):
+                node_slots=None, new_nodes=None, launch_path=None, acquisition_s=None, slow_hosts=None,
+                probe=True, grid_counts=None):
         """Decide the rank count for the next segment from the telemetry so far.
 
         current_ranks: the malleable peer's count in the segment consulted;
@@ -2940,10 +2976,18 @@ class Controller:
         of a boundary that adds one node's slots (a further node per
         node_slots beyond), or a {count: node count} mapping of the counts a
         boundary may reach, which also places a count inside the slots held
-        on the held nodes at their own sizes; probe: name a probe of the
+        on the held nodes at their own sizes; slow_hosts: optional, the
+        manager's per-host Pair test of the hosts the segment's launch added
+        (Manager.slow_core_finding: hosts, saving_ms, se_saving_ms,
+        host_times), which the verification of the growth that added them
+        weighs for a replacement when the cycle shows no comm excess
+        (_slow_core_excess); probe: name a probe of the
         release direction in a converged hold (O1) for a manager's safety
         boundary to act on; the Couette harness's command line, which has no
-        safety boundaries, passes False.
+        safety boundaries, passes False; grid_counts: optional, every count
+        the CPU peer's grid allows (grid.candidates without the node bands),
+        from which a growth's last count is the first at or above the balance
+        (_balance_count), not the first whole node's candidate there.
         """
         n = int(current_ranks)
         applied = n if applied_ranks is None else int(applied_ranks)
@@ -3183,15 +3227,20 @@ class Controller:
                     self._replacement_verdict(check, record)
                 else:
                     record["replacement_clean"] = True
-            elif outcome is None and (verification or {}).get("comm_excess", {}).get("excess") \
-                    and not self._blame_refuted:
+            elif outcome is None and verification is not None and not self._blame_refuted and (
+                    (verification.get("comm_excess") or {}).get("excess")
+                    or ((slow_hosts or {}).get("hosts") and verified["to"] > verified["from"])):
+                # a comm excess, else slower cores among the hosts the growth added that the cycle
+                # cannot show (a step of many times the ranks): their replacement is weighed below
+                excess = (verification["comm_excess"] if (verification.get("comm_excess") or {}).get("excess")
+                          else self._slow_core_excess(verification, slow_hosts))
                 self._replace = {"segment_dir": str(segment_dir), "from": verified["from"], "to": verified["to"],
                                  "wanted": verified.get("wanted"), "previous_dir": verified.get("previous_dir"),
                                  "predicted_saving": verified.get("predicted_saving"),
                                  "before": verified.get("before"),
                                  "t_predicted_ms": verified.get("t_predicted_ms"),
                                  "se_predicted_ms": verified.get("se_predicted_ms"),
-                                 "excess": verification["comm_excess"]}
+                                 "excess": excess}
             if outcome == "wait":
                 return finish(n, f"verifying {verification['from']} -> {verification['to']}: "
                                  f"{verification['change']:+.1%} (bound {verification['bound']:.1%}) over "
@@ -3251,6 +3300,34 @@ class Controller:
         if reach is not None and reach > TRUST_FACTOR * max(observed):
             record["reach"] = reach
         pool = self._pool(n, held, reachable, candidates, observed, reach)
+        # the balance count stays within the counts the manager offers: its null relaunch offers
+        # only n, and its consult after a partial grant only the counts the slots now place (a
+        # pick beyond them would hand the granted slots back)
+        offered = max((int(c) for c in candidates), default=None) if candidates is not None else None
+        exact = self._balance_count(n, balance, grid_counts, pool, self._trust(observed, reach)[1],
+                                    lambda m: (self.min_ranks <= m <= reachable and not self.is_banned(m)
+                                               and (offered is None or m <= offered)))
+        stand_in = None
+        if exact is not None:
+            # the growth stops at the balance count itself (owner, 2026-11-02). For the lazy
+            # gate's range of counts seen it stands for the count the pool would stop at without
+            # it (the first at or above the balance, else the largest growth admitted), so the
+            # balance estimate's creep from consult to consult does not make it a newly admitted
+            # count each time, which credits every exchange since the launch (E3 job 18772556's
+            # replay grew six windows early that way)
+            record["balance_count"] = exact
+            above = [m for m in pool if m >= balance]
+            beyond = [m for m in pool if m > n]
+            stand_in = min(above) if above else (max(beyond) if beyond else None)
+            pool = sorted(pool + [exact])
+        cap = self._balance_cap(pool, n, balance)
+        stop = ""
+        if cap is not None:
+            # growth stops at the balance (owner, 2026-10-29)
+            record["balance_cap"] = cap
+            pool = [m for m in pool if m <= cap]
+            if cap <= n:
+                stop = f"the balance point {balance} ranks lies at or below the {n} running, so growth stops there; "
         if failed and failed[0] is not None and failed[0] not in pool:
             pool = sorted(pool + [failed[0]])      # a revert may return to a count off the grid set
         home = self.probe_home
@@ -3261,7 +3338,7 @@ class Controller:
         if not pool:
             if failed:
                 return revert()
-            return finish(n, prefix + "no allowed rank count other than the current one; holding",
+            return finish(n, (stop or prefix) + "no allowed rank count other than the current one; holding",
                           converged=True)
 
         def mapped_nodes(m):
@@ -3282,6 +3359,14 @@ class Controller:
                 target, path = mapped_nodes(m), (launch_path if new_nodes is not None else None)
                 if target is None and new_nodes is not None and not isinstance(new_nodes, dict):
                     target = int(new_nodes) + bands - 1
+                if target is None and mapping:
+                    # a count the manager's mapping leaves out (the balance count between two whole
+                    # nodes' candidates, 2026-11-02): the nodes of the smallest mapped count at or
+                    # above it, the pool's plan for at least its slots (more ranks never run on
+                    # fewer nodes), as the step it shortens is priced
+                    cover = [c for c in mapping if c >= m]
+                    if cover:
+                        target = mapping[min(cover)]
                 if target is None:
                     now = current_transition_key(records, segment_index)
                     target = now[0] + bands if now and isinstance(now[0], int) else None
@@ -3333,7 +3418,13 @@ class Controller:
         credit = max(0, exchanges_at_count - self._lazy_mark)
         seen = self._lazy_seen
         self._lazy_mark = exchanges_at_count
-        self._lazy_seen = (min(pool + ([seen[0]] if seen else [])), max(pool + ([seen[1]] if seen else [])))
+
+        def ranged(m):
+            """m as the lazy gate's range of counts seen takes it (the balance count as its stand-in)."""
+            return stand_in if stand_in is not None and m == exact else m
+
+        span = [ranged(m) for m in pool]
+        self._lazy_seen = (min(span + ([seen[0]] if seen else [])), max(span + ([seen[1]] if seen else [])))
         # A growth is decided on its expected gain (owner, 2026-10-25). A growth that runs no
         # faster is measured at the next stationary consult and undone (_verify), so it is taken
         # when its saving is resolved at the declared rate under the normal quantile Z, not at
@@ -3422,7 +3513,7 @@ class Controller:
         # one side of the count running: a pick on the other side starts it afresh.
         regret, side = self._regret, self._regret_side
         if lazy is not None:
-            new = seen is None or not seen[0] <= lazy[0] <= seen[1]
+            new = seen is None or not seen[0] <= ranged(lazy[0]) <= seen[1]
             direction = 1 if lazy[0] > n else -1
             if side is not None and direction != side:
                 regret = 0.0
@@ -3544,43 +3635,59 @@ class Controller:
             # repays the transition and the saving the acquisition defers (the gain gate; no lazy
             # wait: the windows the verification matched were run at the slow cycle already). The
             # manager blames and replaces the hosts (replacement_ready) or refuses
-            # (replacement_refused), after which the measurement stands.
+            # (replacement_refused), after which the measurement stands. Slower cores among the hosts
+            # the growth added (_slow_core_excess) take the same gate with the cycle their ranks hold
+            # every step back by in place of the miss.
             # The relaunch is judged like a growth (owner, 2026-10-25): its outcome is measured
             # against the blamed segment and a refuted blame is undone (_replacement_check), so the
             # miss is resolved at Z and its expected value over the exchanges left must repay the
             # transition and the saving the acquisition defers.
             rep = self._replace
             ex = rep["excess"]
-            saving = float(ex["miss_ms"])
-            lcb = saving - Z * float(ex["se_miss_ms"])
-            expected = expected_positive(saving, float(ex["se_miss_ms"]))
+            # a comm excess saves its miss (the cycle returns to its prediction); slower cores save what
+            # their ranks hold every step back by (_slow_core_excess)
+            slow = ex.get("signal") == "slow cores"
+            saving = float(ex["saving_ms"] if slow else ex["miss_ms"])
+            se_saving = float(ex["se_saving_ms"] if slow else ex["se_miss_ms"])
+            t_after = float(ex["t_replaced_ms"] if slow else ex["t_predicted_ms"])
+            lcb = saving - Z * se_saving
+            expected = expected_positive(saving, se_saving)
             c = cost_for(n)[0]
             acq, acq_source = acquisition_cost(records, acquisition_s)
             deferred = acq * expected / op["cycle"] if acq and op["cycle"] > 0.0 else 0.0
             gain_s = remaining * expected / 1000.0
-            detail = dict(comm_excess=ex, pick=n, t_pick_ms=float(ex["t_predicted_ms"]), saving_ms=saving,
-                          se_saving_ms=float(ex["se_miss_ms"]), lcb_saving_ms=lcb,
+            detail = dict(comm_excess=ex, pick=n, t_pick_ms=t_after, saving_ms=saving,
+                          se_saving_ms=se_saving, lcb_saving_ms=lcb,
                           relative_saving=saving / op["cycle"] if op["cycle"] else 0.0,
                           predicted_gain_s=gain_s, required_gain_s=c + deferred, transition_cost_s=c,
                           acquisition_s=acq, acquisition_source=acq_source)
             if acq:
                 detail["deferred_s"] = deferred
             if lcb > 0.0 and gain_s > c + deferred:
-                state["predicted_ms"] = float(ex["t_predicted_ms"])
-                if ex.get("signal") == "pair work":
-                    where = (f"the pair work (ranks x Pair time) rose {ex['pair_work_rise']:.1%} "
-                             f"({ex['pair_before_ms']:.2f} ms at {rep['from']} -> {ex['pair_after_ms']:.2f} ms at {n})")
+                state["predicted_ms"] = t_after
+                if slow:
+                    head = (f"slow cores: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms, and the "
+                            f"ranks on {', '.join(ex['hosts'])} take {ex['pair_rise']:.0%} longer per atom for the "
+                            f"pair interactions than those of every host held before ({ex['per_katom']:.1f} "
+                            f"against {ex['reference_per_katom']:.1f} ms per 1,000 atoms), which every cycle "
+                            f"waits {saving:.2f} ms for")
                 else:
-                    where = (f"the rest of the cycle outside the pair compute rose {ex['rise_ms']:.2f} ms "
-                             f"({ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms, "
-                             f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle)")
+                    if ex.get("signal") == "pair work":
+                        where = (f"the pair work (ranks x Pair time) rose {ex['pair_work_rise']:.1%} "
+                                 f"({ex['pair_before_ms']:.2f} ms at {rep['from']} -> {ex['pair_after_ms']:.2f} ms "
+                                 f"at {n})")
+                    else:
+                        where = (f"the rest of the cycle outside the pair compute rose {ex['rise_ms']:.2f} ms "
+                                 f"({ex['rest_before_ms']:.2f} -> {ex['rest_after_ms']:.2f} ms, "
+                                 f"{ex['rise_ms'] / ex['t_measured_ms']:.1%} of the cycle)")
+                    head = (f"comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms against "
+                            f"{ex['t_predicted_ms']:.2f} ms predicted, and {where}")
                 cost_text = f"{c:.2f} s" + (f" plus the {deferred:.2f} s of saving its {acq:.0f} s acquisition "
                                             f"defers" if acq else "")
-                return finish(n, f"{prefix}comm excess: {rep['from']} -> {n} measured {ex['t_measured_ms']:.2f} ms "
-                                 f"against {ex['t_predicted_ms']:.2f} ms predicted, and {where}; a relaunch "
-                                 f"at {n} on other hosts, predicted saving {detail['relative_saving']:.1%} (lower "
-                                 f"bound {lcb / op['cycle']:.1%}), expected gain {gain_s:.2f} s over {remaining} "
-                                 f"exchanges exceeds the transition cost {cost_text}",
+                return finish(n, f"{prefix}{head}; a relaunch at {n} on other hosts, predicted saving "
+                                 f"{detail['relative_saving']:.1%} (lower bound {lcb / op['cycle']:.1%}), expected "
+                                 f"gain {gain_s:.2f} s over {remaining} exchanges exceeds the transition cost "
+                                 f"{cost_text}",
                               action="replace", **detail)
             self._replace = None
             record["comm_excess"] = dict(ex, replacement="does not pay", predicted_gain_s=gain_s,
@@ -3618,11 +3725,11 @@ class Controller:
                               converged=True, pick=n)
             probe = self._probe_pick(scored, observed, n, lo, model.model_n + tie, cpu_fit, acc_fit) if probe else None
             if probe is not None:
-                return finish(n, f"{prefix}pick equals the current allocation; holding (a safety boundary may "
-                                 f"probe {probe[0]} ranks, predicted no slower, to measure the release "
+                return finish(n, f"{stop or prefix}pick equals the current allocation; holding (a safety boundary "
+                                 f"may probe {probe[0]} ranks, predicted no slower, to measure the release "
                                  f"direction)", converged=True, pick=n, probe_pick=probe[0],
                               t_probe_ms=probe[1] * ratio)
-            return finish(n, prefix + "pick equals the current allocation; holding", converged=True, pick=n)
+            return finish(n, (stop or prefix) + "pick equals the current allocation; holding", converged=True, pick=n)
         detail = describe(point)
         detail.update(cost_for(point[0])[2])
         m, _, saving, se, lcb, gain_s, regret_s, c, gates = point[:9]
@@ -3676,14 +3783,60 @@ class Controller:
 
     @staticmethod
     def _balance(op, n, cpu_fit):
-        """Balance count A / (G - b) from the current operating point (record and ceiling reason); with
-        the timer split, the count at which its prediction from the current count reaches G."""
+        """Balance count A / (G - b) from the current operating point (record, ceiling reason and the
+        growth cap, _balance_cap), against the accelerator's measured service G; with the timer split,
+        the count at which its prediction from the current count reaches G. None for the rollover and
+        flat fits and when the CPU peer is the slower at any allocation."""
         if cpu_fit["kind"] == "timers":
             return cpu_fit["balance"](op["gpu"]) if op.get("gpu") else None
         floor = cpu_fit["b"] if cpu_fit["kind"] in ("prior", "fit") else None
         if floor is None or op["cpu"] <= floor or op["gpu"] <= floor:
             return None
         return int(math.ceil((op["cpu"] - floor) * n / (op["gpu"] - floor) - 1e-9))
+
+    @staticmethod
+    def _balance_count(n, balance, grid_counts, pool, hi, allowed):
+        """The first of grid_counts at or above the balance count, for the pool, else None.
+
+        Growth stops at the balance count itself (owner, 2026-11-02). Above
+        the slots held the candidates step in whole nodes, and the first of
+        them at or above the balance can lie most of a node's slots past it:
+        E3's job 19021762 grew to 957 for a balance of 902, where the node
+        below gave 893. None without grid_counts, with the balance at or
+        below n, when the count is the pool's already or not allowed (banned,
+        unreachable, beyond the largest count the manager offers), and beyond
+        the trust region's upper bound hi unless a
+        count of the pool lies beyond it too (an exception _pool makes): the
+        count then shortens that step to the balance.
+        """
+        if not grid_counts or balance is None or balance <= n:
+            return None
+        exact = min((int(m) for m in grid_counts if int(m) >= balance), default=None)
+        if exact is None or exact in pool or not allowed(exact):
+            return None
+        if exact > hi and not any(m > exact for m in pool):
+            return None
+        return exact
+
+    @staticmethod
+    def _balance_cap(pool, n, balance):
+        """The largest count a growth may take, when that leaves a count of the pool out, else None.
+
+        Growth stops at the balance (owner, 2026-10-29): the first count of
+        the pool at or above the balance count (_balance), or n itself when
+        the balance lies at or below it. None without a balance or with no
+        count of the pool at or above it (the trust region bounds the step).
+        """
+        if balance is None:
+            return None
+        if balance <= n:
+            cap = n
+        else:
+            above = [m for m in pool if m >= balance]
+            if not above:
+                return None
+            cap = min(above)
+        return cap if any(m > cap for m in pool) else None
 
     @staticmethod
     def _trust(observed, reach=None):
@@ -3987,6 +4140,35 @@ class Controller:
             out["comm_before_ms"] = statistics.median(comm_before)
             out["comm_after_ms"] = statistics.median(comm_after)
         return out
+
+    @staticmethod
+    def _slow_core_excess(verification, slow):
+        """Slower cores among the hosts a growth added, as the excess their replacement is weighed on.
+
+        slow: the manager's per-host Pair test of the hosts the growth added
+        (Manager.slow_core_finding, consult's slow_hosts): the hosts whose
+        ranks take at least PAIR_WORK_RISE longer per atom for the pair
+        interactions than those of every host held before, and the cycle
+        that replacing them saves (the ranks synchronize every step, so the
+        step waits for the slowest ranks' Pair time). It names them after
+        any growth, also where _comm_excess cannot: a step of many times the
+        ranks lowers the rest of the cycle, and one slow node among many
+        raises the pair work by a few percent only (the wide case's first
+        step, about 11x; owner, 2026-10-30). The cycle, rest and Pair time
+        measured come from _comm_excess when it ran (blamed_numbers: the
+        replacement is compared with this segment), with the saving
+        (saving_ms, its error) and the cycle predicted without the named
+        hosts (t_replaced_ms).
+        """
+        ex = dict(verification.get("comm_excess") or {})
+        t_measured = ex.get("t_measured_ms", verification.get("t_after_ms"))
+        saving = float(slow["saving_ms"])
+        ex.update(excess=True, signal="slow cores", t_measured_ms=t_measured, saving_ms=saving,
+                  se_saving_ms=float(slow.get("se_saving_ms") or 0.0), t_replaced_ms=float(t_measured) - saving,
+                  hosts=list(slow["hosts"]), host_times=slow.get("host_times") or {},
+                  per_katom=slow.get("per_katom"), reference_per_katom=slow.get("reference_per_katom"),
+                  pair_rise=slow.get("pair_rise"))
+        return ex
 
     def _replacement_excess(self, p, seg, relaunch_var):
         """A replacement's own excess over the hosts it replaced, at the same count; None without numbers.

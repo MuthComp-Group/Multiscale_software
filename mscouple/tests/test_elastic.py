@@ -299,8 +299,9 @@ class SlurmPacingTests(unittest.TestCase):
             os.mkdir(run_dir)
             pool, _ = make_pool(FakeSlurm(), run_dir=run_dir)
             script = pool.satellite_script().split("; while ")[0]      # the announcement alone
+            outside = {k: v for k, v in os.environ.items() if k != "SLURMD_NODENAME"}   # no batch host named
             subprocess.run(["sh", "-c", script], check=True, timeout=30,
-                           env=dict(os.environ, SLURM_JOB_ID="321", SLURM_JOB_NODELIST="c[01-02]",
+                           env=dict(outside, SLURM_JOB_ID="321", SLURM_JOB_NODELIST="c[01-02]",
                                     SLURM_TASKS_PER_NODE="20,15", SLURM_JOB_CPUS_PER_NODE="40,30"))
             self.assertEqual(pathlib.Path(run_dir, "satellite.321.nodes").read_text(), "c[01-02] 20,15 40,30 0\n")
             self.assertFalse(pathlib.Path(run_dir, "satellite.321.tmp").exists())

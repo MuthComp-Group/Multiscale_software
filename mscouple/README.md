@@ -109,7 +109,9 @@ allocation from the scheduler (`SLURM_TASKS_PER_NODE`, or
   one that is kept for mscouple's own process when every core of the node
   carries a slot (so a 64-slot GPU node with one GPU rank starts 62 CPU
   ranks). It grows across nodes only when the model predicts that the extra
-  ranks shorten the run, and a growth that does not deliver is reverted. If
+  ranks shorten the run, and no farther than the balance point, where its
+  time per exchange meets the accelerator peer's (slots your job holds
+  beyond it stay idle); a growth that does not deliver is reverted. If
   that count forms a poor processor grid for your box (a prime count gives
   LAMMPS a thin slab), it moves to a grid-good count below it when that is
   needed or pays, or with the first safety checkpoint when the controller
@@ -246,13 +248,19 @@ check). When its pick needs more slots than the job holds:
   whose ranks compute the pair interactions slower per atom or spend more
   time communicating; without them (an older build) it falls on the node
   class (core layout and `scontrol` features) the segment before did not
-  run. A replacement that runs slower than the hosts it replaced is blamed
-  in turn and the growth undone. Classes blamed on such evidence are
-  remembered between runs of the same cluster in
-  `~/.cache/mscouple/slow_node_classes.json` (`$XDG_CACHE_HOME` if set):
-  later runs use their nodes only when no other node can fill a request,
-  and a class leaves the file once a run measures it clean. Delete the file
-  to forget them.
+  run. After every growth the hosts it added are also checked on their own:
+  a host whose ranks take at least 7% longer per atom for the pair
+  interactions than those of every host held before is replaced whenever
+  that pays, also after a growth of many times the ranks, whose cycle
+  cannot show one slow node. The slow host alone leaves its satellite job
+  (`scontrol update` shrinks the job to its other nodes) and only its slots
+  are acquired anew, unless it is the job's first node, which runs the
+  job's script: then the whole satellite goes, as before. Where the site
+  refuses that shrink, the replacement is given up and satellites leave
+  whole from then on. A replacement that
+  runs slower than the hosts it replaced is blamed in turn and the growth
+  undone. Blames last for the run only: nothing is kept between runs, so
+  every run finds its slow nodes anew.
 
 Segments that fit in the job's own allocation launch exactly as before. A
 pick of 70 ranks in a 64-slot job needs 8 more slots (one is the GPU
@@ -274,6 +282,21 @@ let a resubmitted job continue the previous one.
   a manifest and resume keywords to the `fix mui` line; your
   physics commands are unchanged. It splits `run` commands into chunks of
   one telemetry window, so the run can stop after any coupling exchange.
+  Before the first run of each launch it balances the CPU ranks' pair work
+  once (`run 0`, then LAMMPS's `balance ... shift ... weight neigh`) along
+  the dimensions the processor grid splits and the box does not wrap: with
+  `newton on`, the pairs across a cut through a non-periodic dimension are
+  all computed on its lower side, so a grid with two layers there would run
+  at the pace of the lower layer. Periodic dimensions keep their cuts,
+  since a fluid's load along them moves with the atoms. Balancing moves
+  only the cuts between ranks. It is skipped with KOKKOS, for a first run
+  with `pre no`, when the grid splits no non-periodic dimension, and when
+  your script issues `balance`, `fix balance` or `comm_style` itself. When
+  the CPU ranks span several hosts, the first window of each launch also
+  measures every host's Pair time per atom, and the driver then narrows
+  the slower hosts' slabs along a periodic dimension (`balance 1.0 x ...`)
+  so that every rank's pair work takes about as long; the controller drops
+  that first window anyway, as the post-restart transient.
 - **Manager:** `manager.py` reads both peers' telemetry files by offset
   and asks the controller (`controller.py`, in the same process) for a rank
   count after every new window. The controller keeps each measured count's
@@ -309,7 +332,13 @@ let a resubmitted job continue the previous one.
   CPU peer is the slower, one step may reach the count that would match
   the accelerator if the CPU code scaled perfectly (never past the true
   balance point), or twice the largest count measured, whichever is
-  larger. A growth beyond the slots you hold, and a move back to a count already
+  larger. Growth stops at the balance: no step goes past the first
+  candidate count at or above the count where the CPU peer's predicted
+  time per exchange meets the accelerator's, and none is made once the
+  CPU peer is the faster, inside your allocation as beyond it (past that
+  point more ranks only make the accelerator wait less often, a few
+  percent of the cycle for about twice the CPUs). A growth beyond the
+  slots you hold, and a move back to a count already
   measured, must also have been predicted for long enough that the time it
   would have saved repays that cost (lazy capacity provisioning); a change
   inside your allocation to a count not measured yet is made at once.

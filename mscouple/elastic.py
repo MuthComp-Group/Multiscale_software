@@ -128,20 +128,15 @@ and features) of an added host whose class the segment before did not run,
 and no node of that class is offered again (mark_class): E3's eighth job
 replaced node0611 by node0612, a node of the same purchase and CPU model,
 which showed the same excess. A blame the replacement refutes (it ran no
-faster than the blamed hosts) returns its hosts and class (unmark).
-
-Slow node classes are also remembered between runs on the same cluster
-(Slurm's ClusterName), in slow_node_classes.json under the user's cache
-directory ($XDG_CACHE_HOME, else ~/.cache, then mscouple/): the classes a
-blame named on specific evidence (the hosts' own Pair or Comm times, a
-replacement that confirmed it, or a replacement that ran slower than the
-hosts it replaced), not the classes a blame took only because they were new
-to the segment (E3's fourteenth job met both slow node kinds of the jobs
-before it again: an EPYC 7713P node and, as its replacement, the two EPYC
-7543 nodes). Their nodes are a last resort, offered only when the other
-nodes cannot fill a request (plan), and a remembered class leaves the record
-when a blame of it is refuted or a growth onto one of its nodes shows no
-excess (forget). Deleting the file forgets them all.
+faster than the blamed hosts) returns its hosts and class (unmark). Blames
+last for the run only: every run finds its slow nodes anew, with no record
+kept between runs (owner, 2026-10-30). The blamed hosts leave at the
+replacement's boundary: a satellite whose hosts all go is cancelled
+(blacklist), and one that holds other hosts too gives up the blamed ones
+alone (release_hosts: `scontrol update` to the hosts it keeps, its batch
+host among them, can_release), so a growth's satellite of several nodes
+loses only its slow node; after a site refused such a shrink, satellites
+go whole.
 
 When the manager keeps a core of the first node for itself (a single-node
 base job whose cores all carry slots), the hostfile lists the first node
@@ -151,7 +146,6 @@ Outside SLURM, or without sbatch/sinfo, the pool is inactive and the run keeps
 the slots of its allocation. Standard library only.
 """
 
-import json
 import math
 import os
 import re
@@ -207,52 +201,6 @@ def scheduler_grace_s(config):
     interval = float(m.group(1)) if m else BF_INTERVAL_S
     m = re.search(r"\bbf_max_time=(\d+)", text)
     return GRACE_S + interval + (float(m.group(1)) if m else interval)
-
-
-def cluster_name(config, env):
-    """The cluster's name (`scontrol show config` ClusterName, else SLURM_CLUSTER_NAME); None."""
-    m = re.search(r"^ClusterName\s*=\s*(\S+)", config or "", re.M)
-    return m.group(1) if m else (env.get("SLURM_CLUSTER_NAME") or None)
-
-
-def site_record_path(env):
-    """slow_node_classes.json in the user's cache directory ($XDG_CACHE_HOME, else $HOME/.cache); None
-    without either variable."""
-    base = env.get("XDG_CACHE_HOME") or (os.path.join(env["HOME"], ".cache") if env.get("HOME") else None)
-    return os.path.join(base, "mscouple", "slow_node_classes.json") if base else None
-
-
-def read_site_record(path):
-    """{cluster: {class: entry}} of the record file, {} when it is missing or unreadable."""
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    clusters = data.get("clusters") if isinstance(data, dict) else None
-    return {k: v for k, v in clusters.items() if isinstance(v, dict)} if isinstance(clusters, dict) else {}
-
-
-def write_site_record(path, cluster, change):
-    """Apply change(classes) to this cluster's entry of the record file, read afresh (another run may have
-    written it since), and replace the file atomically; returns the error message, else ''."""
-    try:
-        clusters = read_site_record(path)
-        classes = dict(clusters.get(cluster) or {})
-        change(classes)
-        if classes:
-            clusters[cluster] = classes
-        else:
-            clusters.pop(cluster, None)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
-            json.dump({"version": 1, "clusters": clusters}, f, indent=1, sort_keys=True)
-            f.write("\n")
-        os.replace(tmp, path)
-    except OSError as e:
-        return str(e)
-    return ""
 
 
 def acquisition_bound_s(ssh_checked=False, grace_s=None):
@@ -467,6 +415,7 @@ class SlurmPool:
         self.passed_over = set()  # nodes a satellite did not start on within its wait; never offered again
         self.classes = {}         # node -> node_class, of every node a scan read (the base job's too)
         self.blamed_classes = set()   # classes a comm excess blamed (mark_class); none of their nodes is offered
+        self.shrink_refused = None    # why the site refused to shrink a satellite (release_hosts); none tried again
         self.ssh_checked = False
         self._scan = (None, ([], []))
         self.backoff_until = 0.0
@@ -476,12 +425,6 @@ class SlurmPool:
         self.flavor = mpi_flavor(runner) if self.active else None
         config = runner(["scontrol", "show", "config"]) if self.active else ""
         self.grace_s = scheduler_grace_s(config) if self.active else GRACE_S
-        # slow node classes remembered from earlier runs on this cluster (a last resort, plan), and where
-        # they are kept: none without the cluster's name or a cache directory
-        self.cluster = cluster_name(config, self.env) if self.active else None
-        self.site_path = site_record_path(self.env) if self.cluster else None
-        self.remembered = dict(read_site_record(self.site_path).get(self.cluster) or {}) if self.site_path else {}
-        self._remembered_said = False
         # the base job's fabrics: the features of its matching-OR constraint all its nodes carry, in the
         # constraint's order, read from the first node scan; satellites must carry every one (None: no
         # such constraint)
@@ -543,16 +486,6 @@ class SlurmPool:
             offers = (sorted(whole, key=lambda o: -o["slots"]), sorted(spare, key=lambda o: -o["slots"]))
             stamp = self.clock()
             self._scan = (stamp, offers)
-            if self.remembered and not self._remembered_said:
-                self._remembered_said = True
-                kinds = []
-                for cls in sorted(self.remembered):
-                    nodes = sorted(h for h, c in self.classes.items() if c == cls)
-                    listed = ", ".join(nodes[:6]) + (f" and {len(nodes) - 6} more" if len(nodes) > 6 else "")
-                    base = [self.classes.get(h) for h, _ in self.base]
-                    kinds.append(f"{self.class_text(cls, base)} ({listed or 'no node of this partition'})")
-                self.say(f"elastic: node classes earlier runs on cluster {self.cluster} found slow ({self.site_path}) "
-                         f"are offered only when the other nodes cannot fill a request: " + "; ".join(kinds))
         mine = self.mine()
 
         def offered(o):
@@ -601,9 +534,10 @@ class SlurmPool:
         return os.path.join(self.run_dir, f"satellite.{job}.nodes") if self.run_dir else None
 
     def satellite_script(self):
-        # Announce the nodes, tasks and CPUs per node (start_file, written whole by a rename), then
-        # hold them while the parent job exists: squeue once per SLURM_POLL_S, letting go only after
-        # HOLD_MISSES empty answers in a row, so a scheduler timeout does not end the satellite.
+        # Announce the nodes, tasks and CPUs per node, end and the node the script runs on, its batch
+        # host (start_file, written whole by a rename), then hold them while the parent job exists:
+        # squeue once per SLURM_POLL_S, letting go only after HOLD_MISSES empty answers in a row, so a
+        # scheduler timeout does not end the satellite.
         hold = (f"n=0; while [ $n -lt {HOLD_MISSES} ]; do "
                 f"if squeue -h -j {self.job} -o %T 2>/dev/null | grep -q .; then n=0; else n=$((n+1)); fi; "
                 f"sleep {SLURM_POLL_S:.0f}; done")
@@ -612,14 +546,15 @@ class SlurmPool:
         prefix = shlex.quote(os.path.join(self.run_dir, "satellite."))
         return (f'f={prefix}"$SLURM_JOB_ID"; '
                 f'echo "$SLURM_JOB_NODELIST $SLURM_TASKS_PER_NODE $SLURM_JOB_CPUS_PER_NODE '
-                f'${{SLURM_JOB_END_TIME:-0}}" > "$f.tmp" && mv "$f.tmp" "$f.nodes"; ' + hold)
+                f'${{SLURM_JOB_END_TIME:-0}}${{SLURMD_NODENAME:+ $SLURMD_NODENAME}}" > "$f.tmp" && '
+                f'mv "$f.tmp" "$f.nodes"; ' + hold)
 
     def read_start(self, job, started):
         """wait_for_starts' entry of satellite `job` from its start file, None before the file exists.
 
         The file holds its node list, tasks and CPUs per node and its end
         (SLURM_JOB_END_TIME, 0 when unset; an older satellite wrote three
-        fields).
+        fields), then its batch host when Slurm names it (batch_host).
         """
         try:
             with open(self.start_file(job)) as f:
@@ -726,11 +661,9 @@ class SlurmPool:
         The rest from spare cores, from the nodes with the most of them, only
         the slots still needed. Every satellite names its nodes, so Slurm
         cannot put it on a node the scan did not offer (an idle GPU node,
-        another fabric). The nodes of a class remembered slow from earlier
-        runs (remember) are left out while the other offers, whole and spare,
-        hold the slots.
+        another fabric).
         """
-        whole, spare = self.clean_first(*self.scan(), slots)
+        whole, spare = self.scan()
         plans, need = [], slots
         if whole:
             chosen, total, rest = [], 0, list(whole)     # most slots first, the scan's order among equals
@@ -753,72 +686,6 @@ class SlurmPool:
         if need > 0 and spare:
             plans.append(self.spare_plan(spare, need))
         return plans
-
-    def is_remembered(self, host):
-        """Whether a node belongs to a class remembered slow from earlier runs on this cluster."""
-        return bool(self.remembered) and self.classes.get(host) in self.remembered
-
-    def clean_first(self, whole, spare, slots):
-        """(whole, spare) offers without the remembered classes' nodes when the rest hold `slots`, else all."""
-        if not self.remembered:
-            return whole, spare
-        clean = ([o for o in whole if not self.is_remembered(o["name"])],
-                 [o for o in spare if not self.is_remembered(o["name"])])
-        if sum(o["slots"] for o in clean[0] + clean[1]) >= slots:
-            return clean
-        return whole, spare
-
-    def remember(self, classes, hosts=(), evidence=""):
-        """Record node classes as slow on this cluster for later runs; returns the ones not recorded before.
-
-        The record file (site_record_path) is read afresh and replaced, so
-        runs on one cluster share it; each class keeps the day first and last
-        recorded, the jobs and hosts that showed it and the latest evidence.
-        A failure to write is logged and changes nothing else.
-        """
-        classes = [c for c in dict.fromkeys(classes) if c]
-        if not self.site_path or not classes:
-            return []
-        day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
-        entries = {}
-
-        def change(record):
-            for cls in classes:
-                entry = dict(record.get(cls) or {})
-                entry.setdefault("first", day)
-                entry["last"] = day
-                entry["jobs"] = sorted(set(entry.get("jobs") or []) | {str(self.job)})
-                entry["hosts"] = sorted(set(entry.get("hosts") or []) |
-                                        {h for h in hosts if self.classes.get(h) == cls})
-                entry["evidence"] = evidence
-                record[cls] = entries[cls] = entry
-
-        new = [c for c in classes if c not in self.remembered]
-        error = write_site_record(self.site_path, self.cluster, change)
-        if error:
-            self.say(f"elastic: could not record slow node classes in {self.site_path}: {error}")
-            return []
-        self.remembered.update(entries)
-        return new
-
-    def forget(self, classes):
-        """Drop node classes from this cluster's record (a refuted blame, a clean growth onto one); returns
-        those it held."""
-        held = [c for c in dict.fromkeys(classes) if c in self.remembered]
-        if not self.site_path or not held:
-            return []
-
-        def change(record):
-            for cls in held:
-                record.pop(cls, None)
-
-        error = write_site_record(self.site_path, self.cluster, change)
-        if error:
-            self.say(f"elastic: could not update {self.site_path}: {error}")
-            return []
-        for cls in held:
-            self.remembered.pop(cls, None)
-        return held
 
     def spare_plan(self, spare, need):
         """(kind, sbatch options, offers, slots asked) of spare cores for `need` slots: the nodes with the
@@ -857,7 +724,7 @@ class SlurmPool:
         if not plans or plans[0][0] != "whole":
             return None
         named = {o["name"] for _, _, chosen, _ in plans for o in chosen}
-        spare = [o for o in self.scan()[1] if o["name"] not in named and not self.is_remembered(o["name"])]
+        spare = [o for o in self.scan()[1] if o["name"] not in named]
         if sum(o["slots"] for o in spare) < slots:
             return None
         return self.spare_plan(spare, slots)
@@ -947,14 +814,8 @@ class SlurmPool:
                          f"{self.partition}" + (f" carrying {' and '.join(self.fabric)}" if self.fabric else "")
                          + " (node scan at most a minute old)")
             return 0
-        last_resort = [o["name"] for _, _, chosen, _ in plans for o in chosen if self.is_remembered(o["name"])]
-        if last_resort:
-            self.say(f"grow: the other nodes cannot fill {slots} slots, so the plan takes {', '.join(last_resort)}, "
-                     f"of node classes earlier runs found slow")
         limit = max(self.grace_s, wait_s or 0.0)
         self.last_acquisition = dict(wait_s=round(limit, 1), starts={})
-        if last_resort:
-            self.last_acquisition["remembered_slow"] = last_resort
         common = [f"--cpus-per-task={self.cpus_per_task}", "--output=/dev/null", "--no-requeue"]
         if self.partition:
             common.append(f"--partition={self.partition}")
@@ -1284,6 +1145,64 @@ class SlurmPool:
             shared = set.intersection(*common)
             own = [f for f in own if f not in shared] or own
         return f"{sockets}x{cores} cores" + (f"; {', '.join(own)}" if own else "")
+
+    def batch_host(self, job):
+        """The node satellite `job`'s batch script runs on: the one its start file names (SLURMD_NODENAME),
+        else the first of its nodes, where Slurm runs it; None for a satellite the pool does not hold."""
+        s = next((s for s in self.satellites if s["job"] == job), None)
+        if s is None:
+            return None
+        try:
+            with open(self.start_file(job)) as f:
+                fields = f.read().split()
+        except (OSError, TypeError):
+            fields = []
+        return fields[4] if len(fields) > 4 else (s["hosts"][0][0] if s["hosts"] else None)
+
+    def can_release(self, job, hosts):
+        """Whether satellite `job` can give up `hosts` alone and keep its other hosts (release_hosts): it
+        holds others, its batch host is among them, and the site has not refused a shrink this run."""
+        s = next((s for s in self.satellites if s["job"] == job), None)
+        if s is None or self.shrink_refused:
+            return False
+        kept = [h for h, _ in s["hosts"] if h not in set(hosts)]
+        return bool(kept) and self.batch_host(job) in kept
+
+    def release_hosts(self, job, hosts):
+        """Shrink satellite `job` to its other hosts, `hosts` returning to the cluster; '' once done, else why not.
+
+        `scontrol update JobId=<job> NodeList=<the hosts kept>`: Slurm lets a
+        job's owner shrink a running job to a subset of its nodes, ending the
+        job's steps on the nodes it gives up (none run at a boundary, between
+        segments, and the batch script that holds the satellite runs on a
+        node kept: can_release). The hosts given up are never offered again.
+        A refusal (a site may forbid it) is logged, and no shrink is tried
+        again this run (can_release). scontrol run inside a job writes
+        slurm_job_<job>_resize.sh and .csh into its working directory (the
+        user's run directory); they are removed.
+        """
+        s = next((s for s in self.satellites if s["job"] == job), None)
+        if s is None:
+            return f"satellite {job} is not held"
+        gone = set(hosts)
+        kept = [(h, n) for h, n in s["hosts"] if h not in gone]
+        _, error = self.capture(["scontrol", "update", f"JobId={job}", "NodeList=" + ",".join(h for h, _ in kept)])
+        for ext in ("sh", "csh"):
+            try:
+                os.remove(f"slurm_job_{job}_resize.{ext}")
+            except OSError:
+                pass
+        if error:
+            self.shrink_refused = error
+            self.say(f"shrink: satellite {job} could not give up {', '.join(sorted(gone))} alone: {error}; "
+                     f"no satellite is shrunk again this run")
+            return error
+        size = sum(n for h, n in s["hosts"] if h in gone)
+        s["hosts"] = kept
+        self.blacklisted |= gone
+        self.say(f"shrink: {', '.join(sorted(gone))} left satellite {job} ({size} slots returned to the cluster); "
+                 f"it keeps {', '.join(h for h, _ in kept)}")
+        return ""
 
     def blacklist(self, host):
         """Stop using a host a failed segment named or a comm excess blamed; returns the slots given up.

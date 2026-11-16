@@ -181,6 +181,9 @@ FixMUI::FixMUI(LAMMPS *lmp, int narg, char **arg) :
     mean_point({0.0, 0.0, 0.0}),
     timings({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}),
     last_cycle(std::numeric_limits<long long>::min()),
+    talks_to_peer(true),
+    opt_out_pending(false),
+    receive_sums({0.0, 0.0, 0.0, 0.0}),
     monitor_enabled(false),
     monitor_file(nullptr),
     monitor_window(100),
@@ -305,6 +308,10 @@ FixMUI::FixMUI(LAMMPS *lmp, int narg, char **arg) :
 
   velocity_scale = length_scale / time_scale;
   force_scale = mass_scale * length_scale / (time_scale * time_scale);
+
+  // In mean mode rank 0 alone exchanges with the peer (see finish_opt_out).
+  talks_to_peer = exchange_mode == MODE_ATOM || comm->me == 0;
+  opt_out_pending = !talks_to_peer;
 
   const std::string field_prefix = "mui_ms";
   for (int dim = 0; dim < 3; dim++) {
@@ -489,21 +496,39 @@ void FixMUI::end_of_step()
   const MUIReal interface_time = static_cast<MUIReal>(cycle);
   const double bytes_before = timed_comm ? timed_comm->bytes_sent : 0.0;
   phase_start = now;
-  const int peers = interface->commit(interface_time);
+  const int peers = talks_to_peer ? interface->commit(interface_time) : 0;
   now = MPI_Wtime();
   const double commit_s = now - phase_start;
   timings[2] += commit_s;
   const double bytes = timed_comm ? timed_comm->bytes_sent - bytes_before : 0.0;
 
+  // The barrier phase lasts until this rank holds the peer's values for this
+  // cycle. In mean mode that includes rank 0's broadcast of the peer's
+  // sample, which the other ranks wait for instead of a MUI barrier; rank
+  // 0's fetch before the broadcast is work and is moved to the fetch phase.
   const double wait_before = timed_comm ? timed_comm->wait_s : 0.0;
   const double transfer_before = timed_comm ? timed_comm->transfer_s : 0.0;
   phase_start = now;
-  interface->barrier(interface_time);
+  if (talks_to_peer)
+    interface->barrier(interface_time);
+  else if (opt_out_pending)
+    finish_opt_out(interface_time);
   now = MPI_Wtime();
-  const double barrier_s = now - phase_start;
+  const double mui_barrier_s = now - phase_start;
+  PeerSample sample;
+  double sample_fetch_s = 0.0;
+  if (exchange_mode == MODE_MEAN) {
+    if (comm->me == 0) {
+      sample = fetch_peer_sample(interface_time);
+      sample_fetch_s = MPI_Wtime() - now;
+    }
+    broadcast_peer_sample(sample);
+    now = MPI_Wtime();
+  }
+  const double barrier_s = now - phase_start - sample_fetch_s;
   timings[3] += barrier_s;
   const double recv_s =
-      timed_comm ? std::max(0.0, barrier_s - (timed_comm->wait_s - wait_before)) : 0.0;
+      timed_comm ? std::max(0.0, mui_barrier_s - (timed_comm->wait_s - wait_before)) : 0.0;
   const double recv_mpi_s = timed_comm ? timed_comm->transfer_s - transfer_before : 0.0;
   if (timed_comm && timed_comm->foreign_tags > 0 && !foreign_tag_warned) {
     foreign_tag_warned = true;
@@ -513,21 +538,21 @@ void FixMUI::end_of_step()
   }
 
   phase_start = now;
-  {
+  if (exchange_mode == MODE_ATOM) {
     SpatialSampler spatial(static_cast<MUIReal>(sample_radius));
     TemporalSampler temporal(0.0);
-    if (exchange_mode == MODE_ATOM)
-      fetch_atom_fields(interface_time, spatial, temporal);
-    else
-      fetch_mean_fields(interface_time, spatial, temporal);
+    fetch_atom_fields(interface_time, spatial, temporal);
     fetch_stop_request(cycle, interface_time, spatial, temporal);
+  } else {
+    apply_mean_sample(sample);
+    note_stop_request(cycle, sample.stop);
   }
   now = MPI_Wtime();
-  const double fetch_s = now - phase_start;
+  const double fetch_s = now - phase_start + sample_fetch_s;
   timings[4] += fetch_s;
 
   phase_start = now;
-  if (cycle > 2) interface->forget(static_cast<MUIReal>(cycle - 2));
+  if (talks_to_peer && cycle > 2) interface->forget(static_cast<MUIReal>(cycle - 2));
   now = MPI_Wtime();
   timings[5] += now - phase_start;
   timings[0] += 1.0;
@@ -927,22 +952,80 @@ void FixMUI::push_atom_fields()
 
 /* ---------------------------------------------------------------------- */
 
+/* ----------------------------------------------------------------------
+   a region's bounding box, valid where LAMMPS computes one (an interior
+   region of fixed shape and position) and the region has no open face,
+   since match() accepts every point for an open region
+------------------------------------------------------------------------- */
+
+FixMUI::RegionBox FixMUI::region_box(const Region *region)
+{
+  RegionBox box;
+  box.valid = region->bboxflag && region->interior && !region->dynamic && !region->varshape &&
+      !region->openflag;
+  if (box.valid) {
+    box.lo = {region->extent_xlo, region->extent_ylo, region->extent_zlo};
+    box.hi = {region->extent_xhi, region->extent_yhi, region->extent_zhi};
+  }
+  return box;
+}
+
+/* ----------------------------------------------------------------------
+   region->match for one atom, which an atom outside a valid bounding box
+   skips: the box contains the region, so the result is match()'s
+------------------------------------------------------------------------- */
+
+bool FixMUI::in_region(Region *region, const RegionBox &box, const double *xi)
+{
+  if (box.valid &&
+      (xi[0] < box.lo[0] || xi[0] > box.hi[0] || xi[1] < box.lo[1] || xi[1] > box.hi[1] ||
+       xi[2] < box.lo[2] || xi[2] > box.hi[2]))
+    return false;
+  return region->match(xi[0], xi[1], xi[2]) != 0;
+}
+
+/* ----------------------------------------------------------------------
+   mean mode, one pass over the local atoms: the push region's sums, which
+   rank 0 pushes as the mean, and, when this peer receives, the receive
+   region's atoms and velocity sums for apply_mean_sample. Nothing moves the
+   atoms or changes their velocities between the two, so recording them
+   here gives the sums and the atoms a second and third pass would; the
+   additions run in the same order, so the results are the same to the bit.
+   The bounding boxes keep the region match to the atoms inside them: a
+   peer with one rank and many atoms (an accelerator peer) would otherwise
+   test every atom three times per exchange on one host core.
+------------------------------------------------------------------------- */
+
 void FixMUI::push_mean_fields()
 {
   double **x = atom->x;
   double **v = atom->v;
   double **f = atom->f;
   int *mask = atom->mask;
+  const int nlocal = atom->nlocal;
   double local[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   double global[7];
+  const RegionBox push_box = region_box(push_region);
+  const RegionBox receive_box = region_box(receive_region);
+  const bool receives = receive_fields != FIELD_NONE;
+  receive_atoms.clear();
+  receive_sums.fill(0.0);
 
-  for (int i = 0; i < atom->nlocal; i++) {
-    if (!(mask[i] & groupbit) || !push_region->match(x[i][0], x[i][1], x[i][2])) continue;
-    for (int dim = 0; dim < 3; dim++) {
-      if (send_fields & FIELD_VELOCITY) local[dim] += v[i][dim];
-      if (send_fields & FIELD_FORCE) local[3 + dim] += f[i][dim];
+  for (int i = 0; i < nlocal; i++) {
+    if (!(mask[i] & groupbit)) continue;
+    if (in_region(push_region, push_box, x[i])) {
+      for (int dim = 0; dim < 3; dim++) {
+        if (send_fields & FIELD_VELOCITY) local[dim] += v[i][dim];
+        if (send_fields & FIELD_FORCE) local[3 + dim] += f[i][dim];
+      }
+      local[6] += 1.0;
     }
-    local[6] += 1.0;
+    if (receives && in_region(receive_region, receive_box, x[i])) {
+      receive_atoms.push_back(i);
+      for (int dim = 0; dim < 3; dim++)
+        if (component_mask & (1 << dim)) receive_sums[dim] += v[i][dim];
+      receive_sums[3] += 1.0;
+    }
   }
 
   MPI_Allreduce(local, global, 7, MPI_DOUBLE, MPI_SUM, world);
@@ -977,28 +1060,81 @@ void FixMUI::push_stop_request()
 }
 
 /* ----------------------------------------------------------------------
-   after the barrier, rank 0 fetches the peer's request for this cycle and
-   broadcasts it inside the peer. Both peers push before they fetch at the
-   same integer timestamp, so each sees the other's request of this cycle;
-   an absent sample (a peer that pushes none) reads as 0, no request. A stop
-   at S is agreed when both requests are S at an exchange c <= S: each
-   side's request was handed over at a run boundary at or before S-1, so
-   both peers' runs end exactly at S, and both judge the same pair of
-   values at the same cycle.
+   mean mode, ranks other than 0, at their first exchange: leave the MUI
+   exchange to rank 0. Without this, every rank commits a timestamp to
+   every peer rank and receives every peer rank's messages on each
+   exchange, although only rank 0 pushes or fetches data; one peer rank
+   facing many ranks then receives one message per rank, and MUI's barrier
+   rescans all its peers after each message, so its receive cost grows with
+   the square of this application's rank count.
+
+   The bundled uniface wires the two announcements crosswise: the
+   "sendingDisable" message (announce_send_disable) makes the receiver stop
+   sending to this rank, and "receivingDisable" (announce_recv_disable)
+   makes its barrier stop waiting for this rank. Both are announced, so the
+   opt-out holds whichever way a MUI version wires them.
+
+   No message is left unreceived. The peer's ranks receive only inside
+   their barrier and commit before it, so each peer rank that exchanges
+   commits its first cycle to this rank too; the barrier here receives
+   that commit. A peer rank's barrier of that cycle cannot finish before
+   it has handled this rank's "receivingDisable", which follows its
+   "sendingDisable" on the same ordered channel, so from the next cycle on
+   the peer sends nothing to this rank and does not wait for it. A peer
+   rank that opted out as well sends only its two announcements, which the
+   barrier here receives before it can finish. After that this rank never
+   touches the interface again.
+------------------------------------------------------------------------- */
+
+void FixMUI::finish_opt_out(MUIReal time)
+{
+  interface->announce_send_disable();
+  interface->announce_recv_disable();
+  interface->barrier(time);
+  interface->forget(time);
+  opt_out_pending = false;
+}
+
+/* ----------------------------------------------------------------------
+   rank 0: the peer's stop request for this cycle, 0 for none. Both peers
+   push before they fetch at the same integer timestamp, so each sees the
+   other's request of this cycle; an absent sample (a peer that pushes
+   none) reads as 0, no request.
+------------------------------------------------------------------------- */
+
+long long FixMUI::peer_stop_value(MUIReal time, SpatialSampler &spatial,
+                                  TemporalSampler &temporal)
+{
+  const MUIReal value =
+      interface->fetch(stop_tag, MUIPoint(mean_point.data()), time, spatial, temporal, false);
+  // one sample at the fetch point: the Shepard average returns it up to rounding,
+  // and a cycle count is exactly representable
+  return std::isfinite(value) && value > 0.5 ? std::llround(value) : 0;
+}
+
+/* ----------------------------------------------------------------------
+   atom mode: after the barrier, rank 0 fetches the peer's request and
+   broadcasts it inside this application (mean mode sends it with the
+   peer's sample instead)
 ------------------------------------------------------------------------- */
 
 void FixMUI::fetch_stop_request(long long cycle, MUIReal time,
                                 SpatialSampler &spatial, TemporalSampler &temporal)
 {
-  long long peer = 0;
-  if (comm->me == 0) {
-    const MUIReal value =
-        interface->fetch(stop_tag, MUIPoint(mean_point.data()), time, spatial, temporal, false);
-    // one sample at the fetch point: the Shepard average returns it up to rounding,
-    // and a cycle count is exactly representable
-    if (std::isfinite(value) && value > 0.5) peer = std::llround(value);
-  }
+  long long peer = comm->me == 0 ? peer_stop_value(time, spatial, temporal) : 0;
   MPI_Bcast(&peer, 1, MPI_LONG_LONG, 0, world);
+  note_stop_request(cycle, peer);
+}
+
+/* ----------------------------------------------------------------------
+   record the peer's request of this exchange. A stop at S is agreed when
+   both requests are S at an exchange c <= S: each side's request was
+   handed over at a run boundary at or before S-1, so both peers' runs end
+   exactly at S, and both judge the same pair of values at the same cycle.
+------------------------------------------------------------------------- */
+
+void FixMUI::note_stop_request(long long cycle, long long peer)
+{
   stop_peer = peer;
   if (stop_request > 0 && peer == stop_request && cycle <= stop_request)
     stop_agreed = stop_request;
@@ -1027,33 +1163,63 @@ void FixMUI::fetch_atom_fields(MUIReal time, SpatialSampler &spatial,
   }
 }
 
-/* ---------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------
+   mean mode, rank 0: the peer's sample and stop request at the internal
+   mean point
+------------------------------------------------------------------------- */
 
-void FixMUI::fetch_mean_fields(MUIReal time, SpatialSampler &spatial,
-                               TemporalSampler &temporal)
+FixMUI::PeerSample FixMUI::fetch_peer_sample(MUIReal time)
 {
-  std::array<double, 3> velocity = {0.0, 0.0, 0.0};
-  std::array<double, 3> force = {0.0, 0.0, 0.0};
-  const int available_fields =
-      fetch_values(mean_point.data(), time, spatial, temporal, velocity, force);
+  SpatialSampler spatial(static_cast<MUIReal>(sample_radius));
+  TemporalSampler temporal(0.0);
+  PeerSample sample;
+  sample.fields = fetch_values(mean_point.data(), time, spatial, temporal, sample.velocity,
+                               sample.force);
+  sample.stop = peer_stop_value(time, spatial, temporal);
+  return sample;
+}
+
+/* ----------------------------------------------------------------------
+   mean mode: rank 0's sample to every rank, in one broadcast. The stop
+   request travels as a double, exact for any cycle count below 2^53, as
+   it already did through MUI.
+------------------------------------------------------------------------- */
+
+void FixMUI::broadcast_peer_sample(PeerSample &sample)
+{
+  double packed[8];
+  packed[0] = static_cast<double>(sample.fields);
+  for (int dim = 0; dim < 3; dim++) {
+    packed[1 + dim] = sample.velocity[dim];
+    packed[4 + dim] = sample.force[dim];
+  }
+  packed[7] = static_cast<double>(sample.stop);
+  MPI_Bcast(packed, 8, MPI_DOUBLE, 0, world);
+  sample.fields = static_cast<int>(packed[0]);
+  for (int dim = 0; dim < 3; dim++) {
+    sample.velocity[dim] = packed[1 + dim];
+    sample.force[dim] = packed[4 + dim];
+  }
+  sample.stop = static_cast<long long>(packed[7]);
+}
+
+/* ----------------------------------------------------------------------
+   mean mode: the uniform shift and the force impulse, on the receive
+   region's atoms and from the sums push_mean_fields recorded this callback
+------------------------------------------------------------------------- */
+
+void FixMUI::apply_mean_sample(const PeerSample &sample)
+{
+  const int available_fields = sample.fields;
+  const std::array<double, 3> &velocity = sample.velocity;
+  const std::array<double, 3> &force = sample.force;
   if (available_fields == FIELD_NONE) return;
 
-  double **x = atom->x;
   double **v = atom->v;
-  int *mask = atom->mask;
-  double local[4] = {0.0, 0.0, 0.0, 0.0};
   double global[4];
 
   if (available_fields & FIELD_VELOCITY) {
-    for (int i = 0; i < atom->nlocal; i++) {
-      if (!(mask[i] & groupbit) ||
-          !receive_region->match(x[i][0], x[i][1], x[i][2]))
-        continue;
-      for (int dim = 0; dim < 3; dim++)
-        if (component_mask & (1 << dim)) local[dim] += v[i][dim];
-      local[3] += 1.0;
-    }
-    MPI_Allreduce(local, global, 4, MPI_DOUBLE, MPI_SUM, world);
+    MPI_Allreduce(receive_sums.data(), global, 4, MPI_DOUBLE, MPI_SUM, world);
     if (global[3] == 0.0) return;
   }
 
@@ -1066,13 +1232,12 @@ void FixMUI::fetch_mean_fields(MUIReal time, SpatialSampler &spatial,
           velocity_relaxation * (target - global[dim] / global[3]);
     }
 
-  for (int i = 0; i < atom->nlocal; i++)
-    if ((mask[i] & groupbit) && receive_region->match(x[i][0], x[i][1], x[i][2])) {
-      for (int dim = 0; dim < 3; dim++)
-        if (component_mask & (1 << dim)) v[i][dim] += velocity_increment[dim];
-      if (available_fields & FIELD_FORCE)
-        apply_values(i, velocity, force, FIELD_FORCE);
-    }
+  for (const int i : receive_atoms) {
+    for (int dim = 0; dim < 3; dim++)
+      if (component_mask & (1 << dim)) v[i][dim] += velocity_increment[dim];
+    if (available_fields & FIELD_FORCE)
+      apply_values(i, velocity, force, FIELD_FORCE);
+  }
 }
 
 /* ---------------------------------------------------------------------- */
