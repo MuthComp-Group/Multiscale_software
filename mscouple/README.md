@@ -605,3 +605,10 @@ channel: 2000 uncoupled equilibration steps and 6000 coupled steps at 600
 exchanges. To run the DPD peer on the CPU, drop the Kokkos options and use
 `lammps/build/lmp` for both peers. `-var production_steps 200` shortens the
 run without editing the scripts.
+
+## License
+
+mscouple is released under the MIT License (`LICENSE`). The coupling fix in
+`src/` is compiled into LAMMPS, which is licensed under the GNU GPL version 2,
+so a LAMMPS executable or library built with it is distributed under
+LAMMPS's license.
