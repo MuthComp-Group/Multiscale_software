@@ -494,6 +494,26 @@ puts it in running LAMMPS as a library in Python, lib near plain in the
 driver (chunks, telemetry, replayed commands), and lib_both against lib
 tests the GPU peer's part.
 
+Job G ran as 20750317 (node0373, 2026-11-16): the runs without the driver agree
+in pair time to 0.4% and the static run is 2.0% below them, with the same
+thermodynamics, huge pages (`always`, 4.8-4.9 GB in every run), clock and libm
+bindings; so the gap arises under the driver (REALLOCATION.md, Status
+2026-11-17). Job H separates the driver's two remaining parts with plain's
+line on input variants (`variant_inputs` in e3.sh): `plain_monitor`, the
+fix's telemetry on (`monitor <peer>_monitor.jsonl window 20`), which also
+gives the plain run a telemetry pair time to set beside the static run's;
+`plain_chunks`, both scripts' production in chunks of 20 exchanges as the
+driver runs it (`run C pre no` in a LAMMPS loop, each chunk `post yes` so
+LAMMPS prints its timers); and `plain_chunks_monitor`, both:
+
+```bash
+git pull --ff-only                       # scripts only, no rebuild
+E3_RUNS="plain plain_monitor plain_chunks plain_chunks_monitor static" E3_EXCHANGES=10000 sbatch --time=00:50:00 cluster/job_e3.slurm   # job H
+```
+
+`python cluster/gap_report.py cluster/results/e3_<H>`: a run that comes down
+to the static run's pair time names the part of the driver that causes it.
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto

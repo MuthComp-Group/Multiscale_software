@@ -41,6 +41,12 @@
 #           Python module in one file call (cluster/lib_md.py, the
 #           communicator split as the driver splits it), so without the
 #           driver's chunks, telemetry and replay.
+#   plain_monitor, plain_chunks, plain_chunks_monitor  diagnostics of
+#           2026-11-17, after job 20750317 left the gap to the driver alone:
+#           plain's line on input variants whose fix mui writes its telemetry
+#           (monitor <peer>_monitor.jsonl window 20), whose production runs in
+#           chunks of 20 exchanges (run C pre no in a LAMMPS loop, post yes),
+#           or both, without the driver.
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
@@ -48,7 +54,8 @@
 # coupling.log (--report-bindings, or --display bind with Open MPI 5).
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
-# "auto static"; any of auto, static, plain, plain_heap, lib and lib_both, in the order given),
+# "auto static"; any of auto, static, plain, plain_heap, lib, lib_both, plain_monitor,
+# plain_chunks and plain_chunks_monitor, in the order given),
 # E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
 # and plain runs, default the derived start the auto run launches at) and
@@ -84,7 +91,7 @@ static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static plain plain_heap lib lib_both" "${job_files[@]}"
+lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -141,6 +148,44 @@ case "$(mpirun --version 2>/dev/null | head -1)" in
 esac
 peers=(-in in.md : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
 
+# variant_inputs NAME MONITOR CHUNKS: out_dir/inputs_NAME, a copy of the run's inputs (links kept) whose
+# scripts carry the coupling fix's telemetry (MONITOR=1: monitor <peer>_monitor.jsonl window 20) and/or
+# run their production in chunks of 20 exchanges as the driver does (CHUNKS=1: run C pre no in a LAMMPS
+# loop, each chunk post yes so LAMMPS prints its timers), for the diagnostic runs of 2026-11-17
+variant_inputs() {
+    local dst="${out_dir}/inputs_$1"
+    rm -rf "${dst}"
+    mkdir -p "${dst}"
+    cp -RP "${run_from}"/. "${dst}/"
+    python - "${dst}" "$2" "$3" "${exchanges}" <<'PY'
+import pathlib, re, sys
+dst, monitor, chunks, exchanges = pathlib.Path(sys.argv[1]), sys.argv[2] == "1", sys.argv[3] == "1", int(sys.argv[4])
+if exchanges % 20:
+    sys.exit(f"e3.sh: {exchanges} exchanges are not whole chunks of 20")
+for name, peer in (("in.md", "md"), ("in.dpd", "dpd")):
+    path = dst / name
+    text = path.read_text()
+    if monitor:
+        fixes = list(re.finditer(r"(?m)^fix\s+\S+\s+\S+\s+mui\b(?:[^\n]*&[ \t]*\n)*[^\n]*", text))
+        if len(fixes) != 1:
+            sys.exit(f"e3.sh: {name} has {len(fixes)} fix mui commands; expected one")
+        end = fixes[0].end()
+        text = text[:end].rstrip() + f" monitor {peer}_monitor.jsonl window 20" + text[end:]
+    if chunks:
+        runs = list(re.finditer(r"(?m)^[ \t]*run[ \t]+(\d+)[ \t]*$", text))
+        if len(runs) != 1:
+            sys.exit(f"e3.sh: {name} has {len(runs)} run lines; expected one")
+        steps, n = int(runs[0].group(1)), exchanges // 20
+        if steps % n:
+            sys.exit(f"e3.sh: {name}: run {steps} is not {n} equal chunks")
+        per = steps // n
+        loop = (f"run {per} post yes\nvariable e3chunk loop {n - 1}\nlabel e3chunks\n"
+                f"run {per} pre no post yes\nnext e3chunk\njump SELF e3chunks")
+        text = text[:runs[0].start()] + loop + text[runs[0].end():]
+    path.write_text(text)
+PY
+}
+
 for run in ${runs}; do
     case "${run}" in
         auto)
@@ -182,6 +227,20 @@ for run in ${runs}; do
             run_plain plain_heap "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -x MALLOC_MMAP_THRESHOLD_=33554432 \
                 -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
                 : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md ;;
+        plain_monitor|plain_chunks|plain_chunks_monitor)
+            # diagnostics (2026-11-17): plain's line on input variants with the fix's telemetry, with
+            # the production in chunks of 20 exchanges, or both (variant_inputs above)
+            case "${run}" in
+                plain_monitor)        variant_inputs "${run}" 1 0 ;;
+                plain_chunks)         variant_inputs "${run}" 0 1 ;;
+                plain_chunks_monitor) variant_inputs "${run}" 1 1 ;;
+            esac
+            saved_from="${run_from}"
+            run_from="${out_dir}/inputs_${run}"
+            run_plain "${run}" "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md
+            run_from="${saved_from}" ;;
         lib)
             # diagnostic (2026-11-16): plain, with the MD peer run by LAMMPS's Python module in one
             # file call (cluster/lib_md.py), no driver: the library path without chunks or telemetry

@@ -214,6 +214,50 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-11-17, the gap arises under the driver (job 20750317)
+
+Job G ran as 20750317 on node0373 (code 8cd799d7, 10,000 exchanges per run,
+one job, every run rc 0 and healthy). Per exchange, the runs without mscouple's
+driver agree in pair time to 0.4%: plain 21.225 ms, plain_heap 21.296 (+0.3%),
+lib 21.212 (-0.1%) and lib_both 21.242 (+0.1%), all from LAMMPS's breakdown.
+The static run is at 20.791 ms (-2.0%), from its telemetry. LAMMPS's breakdown
+of its last chunk matches that (21.21 against 21.22 ms), and the telemetry's
+categories add up to its loop time.
+
+- **Not huge pages.** The node runs THP `always` (defrag `madvise`). Every
+  run held the same 4.8-4.9 GB of anonymous huge pages, and moving LAMMPS's
+  arrays into the heap changed nothing (+0.3%).
+- **Not the process type, nor libm.** LAMMPS through its Python module,
+  without the driver, matches the executable. Both process types bind
+  liblammps's log, exp, sqrt, pow and erfc to glibc's libm 2.28.
+- **Not the clock.** The cores' mean clock was 3,032-3,048 MHz in every run.
+- **Not the physics.** Temperature, pair and bonded energies and pressure
+  agree among all five runs, by fifths of the run and over the whole.
+- **The minimization argument is withdrawn.** In one job the minimization's
+  pair time differs by up to 0.7% between runs without the driver (static:
+  -0.5%). The 1% of the 16 Nov reading compared runs of different jobs.
+- **Not chunks alone.** On the desktop the lmp executable ran an MD-only
+  input as one run and as 100-step chunks (`run 100 pre no post yes`, paired,
+  concurrent, cores swapped) at the same pair time: +0.46, -0.16, -0.49 and
+  -0.10%.
+
+So the gap arises under the driver. The driver's per-chunk work is rank 0
+reading the manifest and control files, writing a status file and
+broadcasting the decision, which leaves LAMMPS's loop alone. That leaves two
+parts: the fix's telemetry (`monitor ... window 20`, on only under the
+driver) and the chunked execution of the coupled run (uncoupled on the
+desktop).
+
+- **Job H, prepared and not run.** e3.sh's `variant_inputs` builds plain's
+  scripts with the telemetry (`plain_monitor`), with both productions in
+  chunks of 20 exchanges as the driver runs them (`plain_chunks`: a LAMMPS
+  loop of `run C pre no post yes`), or both (`plain_chunks_monitor`).
+  `cluster/gap_report.py` sums LAMMPS's breakdowns over chunks and sets the
+  telemetry beside them where a run wrote it. Command in cluster/README.md,
+  E3 (scripts only, no rebuild).
+- **Paper.** 6.1 again says "for a reason we have not identified"; the 16
+  Nov sentence that put the gap in the processes is withdrawn.
+
 ## Status 2026-11-16, the ordinary launch on the run's node
 
 The plain mpirun run pinned to node0370, submitted 2026-11-09, ran as job

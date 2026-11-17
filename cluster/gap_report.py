@@ -21,7 +21,7 @@ import re
 import statistics
 import sys
 
-ARMS = ("plain", "plain_heap", "lib", "lib_both", "static")
+ARMS = ("plain", "plain_heap", "lib", "lib_both", "plain_monitor", "plain_chunks", "plain_chunks_monitor", "static")
 LOOP = re.compile(r"^Loop time of ([\d.]+) on (\d+) procs for (\d+) steps", re.M)
 ROW = re.compile(r"^(Pair|Comm|Modify|Other)\s*\|\s*([\d.]+)?\s*\|?\s*([\d.]+)", re.M)
 
@@ -49,37 +49,46 @@ def breakdowns(log):
     return out
 
 
+def telemetry(path):
+    """Exchange-weighted means of the coupling fix's window records: pair, comm and modify per exchange."""
+    windows = [r for r in jsonl(path) if "cycle_start" in r and "timer_pair_ms_mean" in r]
+    cycles = sum(r["cycles"] for r in windows)
+    if not cycles:
+        return None
+    return {name: sum(r[key] * r["cycles"] for r in windows) / cycles
+            for key, name in (("timer_pair_ms_mean", "pair"), ("timer_comm_ms_mean", "comm"),
+                              ("timer_modify_ms_mean", "modify"))}
+
+
 def arm_record(run, exchanges):
-    """Times of one arm; None when it did not run."""
+    """Times of one arm; None when it did not run. LAMMPS's own figures sum every production run's
+    breakdown (one run, or one per chunk printed with post yes); the driver's chunks print none, so the
+    static run has its telemetry only. A run whose fix wrote telemetry shows that beside."""
     if not run.is_dir():
         return None
     static = (run / "seg00").is_dir()
     log = text(run / ("seg00/md.log" if static else "md.log"))
     blocks = breakdowns(log)
     rec = {"minimize_pair_s": None, "pair_ms": None, "comm_ms": None, "modify_ms": None, "loop_s": None,
-           "wall_s": None, "t0": None, "t1": None, "source": "telemetry" if static else "breakdown"}
+           "wall_s": None, "t0": None, "t1": None, "tele": None, "chunks": 0}
     loops = [(float(m.group(1)), int(m.group(3))) for m in LOOP.finditer(log)]
     if loops:
         rec["loop_s"] = sum(t for t, _ in loops)
+        rec["chunks"] = len(loops) - 1
     if blocks:
-        first = blocks[0][2]
-        rec["minimize_pair_s"] = first.get("Pair")
+        rec["minimize_pair_s"] = blocks[0][2].get("Pair")
+    production = blocks[1:]
+    if production and exchanges and not static:
+        for key, name in (("Pair", "pair_ms"), ("Comm", "comm_ms"), ("Modify", "modify_ms")):
+            rec[name] = sum(b[2].get(key, 0.0) for b in production) / exchanges * 1000
+    rec["tele"] = telemetry(run / ("seg00/md_monitor.jsonl" if static else "md_monitor.jsonl"))
+    if static and rec["tele"]:
+        rec["pair_ms"], rec["comm_ms"], rec["modify_ms"] = (rec["tele"][k] for k in ("pair", "comm", "modify"))
     if static:
-        windows = [r for r in jsonl(run / "seg00/md_monitor.jsonl") if "cycle_start" in r and "timer_pair_ms_mean" in r]
-        cycles = sum(r["cycles"] for r in windows)
-        if cycles:
-            for key, name in (("timer_pair_ms_mean", "pair_ms"), ("timer_comm_ms_mean", "comm_ms"),
-                              ("timer_modify_ms_mean", "modify_ms")):
-                rec[name] = sum(r[key] * r["cycles"] for r in windows) / cycles
         segs = jsonl(run / "segments.jsonl")
         if segs:
             rec["t0"], rec["t1"] = segs[0].get("t_launch"), segs[-1].get("t_mpirun_exit")
     else:
-        if len(blocks) >= 2 and exchanges:
-            rows = blocks[-1][2]
-            for key, name in (("Pair", "pair_ms"), ("Comm", "comm_ms"), ("Modify", "modify_ms")):
-                if rows.get(key) is not None:
-                    rec[name] = rows[key] / exchanges * 1000
         state = json.loads(text(run / "run.json") or "{}")
         rec["t0"], rec["t1"] = state.get("t_launch"), state.get("t_mpirun_exit")
     if rec["t0"] and rec["t1"]:
@@ -114,24 +123,30 @@ def main(argv):
                 print("  " + re.sub(r"binding file \S*/", "", b))
     samples = jsonl(d / "node_load.jsonl")
     print(f"\n{exchanges} exchanges per run; per exchange in ms; minimization pair in s (the same work in every run)")
-    print(f"{'run':9s} {'min pair':>9s} {'pair':>8s} {'comm':>7s} {'modify':>7s} {'MD loops':>9s} {'wall':>8s} "
-          f"{'MHz':>7s} {'huge MB':>8s}  source")
+    print(f"{'run':21s} {'min pair':>9s} {'pair':>8s} {'comm':>7s} {'modify':>7s} {'tele pair':>9s} {'MD loops':>9s} "
+          f"{'wall':>8s} {'MHz':>7s} {'huge MB':>8s}")
     base = None
     for name in ARMS:
         rec = arm_record(d / name, exchanges)
         if rec is None:
             continue
         mhz, huge, n = load_during(samples, rec["t0"], rec["t1"])
-        fmt = lambda v, spec: format(v, spec) if v is not None else "-"
-        print(f"{name:9s} {fmt(rec['minimize_pair_s'], '9.4f')} {fmt(rec['pair_ms'], '8.3f')} {fmt(rec['comm_ms'], '7.3f')} "
-              f"{fmt(rec['modify_ms'], '7.3f')} {fmt(rec['loop_s'], '9.1f')} {fmt(rec['wall_s'], '8.1f')} "
-              f"{fmt(mhz, '7.0f')} {fmt(huge / 1024 if huge is not None else None, '8.0f')}  {rec['source']} ({n} load samples)")
+        fmt = lambda v, spec: format(v, spec) if v is not None else format("-", ">" + spec.split(".")[0])
+        tele = rec["tele"]["pair"] if rec["tele"] else None
+        label = name + (f" ({rec['chunks']})" if rec["chunks"] > 1 else "")
+        print(f"{label:21s} {fmt(rec['minimize_pair_s'], '9.4f')} {fmt(rec['pair_ms'], '8.3f')} {fmt(rec['comm_ms'], '7.3f')} "
+              f"{fmt(rec['modify_ms'], '7.3f')} {fmt(tele, '9.3f')} {fmt(rec['loop_s'], '9.1f')} {fmt(rec['wall_s'], '8.1f')} "
+              f"{fmt(mhz, '7.0f')} {fmt(huge / 1024 if huge is not None else None, '8.0f')}")
         if name == "plain":
             base = rec
         elif base and base["pair_ms"] and rec["pair_ms"]:
-            print(f"{'':9s} pair {100 * (rec['pair_ms'] / base['pair_ms'] - 1):+.1f}% against plain"
+            print(f"{'':21s} pair {100 * (rec['pair_ms'] / base['pair_ms'] - 1):+.1f}% against plain"
                   + (f", minimization pair {100 * (rec['minimize_pair_s'] / base['minimize_pair_s'] - 1):+.1f}%"
-                     if rec["minimize_pair_s"] and base["minimize_pair_s"] else ""))
+                     if rec["minimize_pair_s"] and base["minimize_pair_s"] else "")
+                  + (f"; telemetry against its own LAMMPS pair {100 * (tele / rec['pair_ms'] - 1):+.1f}%"
+                     if tele and not (d / name / 'seg00').is_dir() else ""))
+    print("pair, comm, modify: LAMMPS's timer breakdown summed over the production runs (static: its telemetry); "
+          "tele pair: the coupling fix's telemetry where the run wrote it; (n): chunks")
     return 0
 
 
