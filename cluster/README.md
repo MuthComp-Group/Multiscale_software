@@ -514,6 +514,28 @@ E3_RUNS="plain plain_monitor plain_chunks plain_chunks_monitor static" E3_EXCHAN
 `python cluster/gap_report.py cluster/results/e3_<H>`: a run that comes down
 to the static run's pair time names the part of the driver that causes it.
 
+Job H ran as 20895727 (node0284, 2026-11-17): plain 21.080 ms of pair time
+per exchange, plain_monitor 21.069 (its telemetry equal to LAMMPS's own
+timers), plain_chunks 21.080, plain_chunks_monitor 21.140, static 20.563
+(-2.5%); the static run is below the others by a near-constant 0.5 ms from
+the first fifth of the exchanges to the last, every rank alike (minimum,
+mean and maximum), with the same neighbour count. Neither the telemetry nor
+the chunks cause it. What only the runs under mscouple have is the driver and
+the manager pinned to CPU 63, which the plain runs leave idle. Job I
+separates them: `plain_core63` runs plain with a stand-in for the manager's
+thread on CPU 63 (a process that wakes every 0.5 s, `core63_start` in
+e3.sh), `driver` runs mscouple's drivers under mpirun alone without the
+manager (no control file, so the scripts run to their end), and
+`driver_core63` both:
+
+```bash
+git pull --ff-only                       # scripts only, no rebuild
+E3_RUNS="plain plain_core63 driver driver_core63 static" E3_EXCHANGES=10000 sbatch --time=00:50:00 cluster/job_e3.slurm   # job I
+```
+
+driver near static puts the gap in the driver; plain_core63 near static puts
+it in the busy core 63; driver_core63 alone near static in both together.
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto

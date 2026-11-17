@@ -21,7 +21,8 @@ import re
 import statistics
 import sys
 
-ARMS = ("plain", "plain_heap", "lib", "lib_both", "plain_monitor", "plain_chunks", "plain_chunks_monitor", "static")
+ARMS = ("plain", "plain_heap", "lib", "lib_both", "plain_monitor", "plain_chunks", "plain_chunks_monitor",
+        "plain_core63", "driver", "driver_core63", "static")
 LOOP = re.compile(r"^Loop time of ([\d.]+) on (\d+) procs for (\d+) steps", re.M)
 ROW = re.compile(r"^(Pair|Comm|Modify|Other)\s*\|\s*([\d.]+)?\s*\|?\s*([\d.]+)", re.M)
 
@@ -62,35 +63,39 @@ def telemetry(path):
 
 def arm_record(run, exchanges):
     """Times of one arm; None when it did not run. LAMMPS's own figures sum every production run's
-    breakdown (one run, or one per chunk printed with post yes); the driver's chunks print none, so the
-    static run has its telemetry only. A run whose fix wrote telemetry shows that beside."""
+    breakdown (one run, or one per chunk printed with post yes); where the chunks print none (the
+    driver's post no), the pair, comm and modify times come from the telemetry. A run whose fix wrote
+    telemetry shows it beside. The wall comes from the run's own record (run.json), else from the
+    manager's segments."""
     if not run.is_dir():
         return None
-    static = (run / "seg00").is_dir()
-    log = text(run / ("seg00/md.log" if static else "md.log"))
+    log_path = run / "md.log" if (run / "md.log").is_file() else run / "seg00/md.log"
+    log = text(log_path)
     blocks = breakdowns(log)
     rec = {"minimize_pair_s": None, "pair_ms": None, "comm_ms": None, "modify_ms": None, "loop_s": None,
-           "wall_s": None, "t0": None, "t1": None, "tele": None, "chunks": 0}
+           "wall_s": None, "t0": None, "t1": None, "tele": None, "chunks": 0, "source": "LAMMPS"}
     loops = [(float(m.group(1)), int(m.group(3))) for m in LOOP.finditer(log)]
     if loops:
         rec["loop_s"] = sum(t for t, _ in loops)
         rec["chunks"] = len(loops) - 1
     if blocks:
         rec["minimize_pair_s"] = blocks[0][2].get("Pair")
-    production = blocks[1:]
-    if production and exchanges and not static:
+    production = [b for b in blocks[1:] if "Pair" in b[2]]      # the production runs that printed a breakdown
+    tele_path = run / "seg00/md_monitor.jsonl" if (run / "seg00/md_monitor.jsonl").is_file() else run / "md_monitor.jsonl"
+    rec["tele"] = telemetry(tele_path)
+    if production and exchanges and len(production) == rec["chunks"]:
         for key, name in (("Pair", "pair_ms"), ("Comm", "comm_ms"), ("Modify", "modify_ms")):
             rec[name] = sum(b[2].get(key, 0.0) for b in production) / exchanges * 1000
-    rec["tele"] = telemetry(run / ("seg00/md_monitor.jsonl" if static else "md_monitor.jsonl"))
-    if static and rec["tele"]:
+    elif rec["tele"]:
         rec["pair_ms"], rec["comm_ms"], rec["modify_ms"] = (rec["tele"][k] for k in ("pair", "comm", "modify"))
-    if static:
+        rec["source"] = "telemetry"
+    state = json.loads(text(run / "run.json") or "{}")
+    if state.get("t_launch") and state.get("t_mpirun_exit"):
+        rec["t0"], rec["t1"] = state["t_launch"], state["t_mpirun_exit"]
+    else:
         segs = jsonl(run / "segments.jsonl")
         if segs:
             rec["t0"], rec["t1"] = segs[0].get("t_launch"), segs[-1].get("t_mpirun_exit")
-    else:
-        state = json.loads(text(run / "run.json") or "{}")
-        rec["t0"], rec["t1"] = state.get("t_launch"), state.get("t_mpirun_exit")
     if rec["t0"] and rec["t1"]:
         rec["wall_s"] = rec["t1"] - rec["t0"]
     return rec
@@ -144,8 +149,8 @@ def main(argv):
                   + (f", minimization pair {100 * (rec['minimize_pair_s'] / base['minimize_pair_s'] - 1):+.1f}%"
                      if rec["minimize_pair_s"] and base["minimize_pair_s"] else "")
                   + (f"; telemetry against its own LAMMPS pair {100 * (tele / rec['pair_ms'] - 1):+.1f}%"
-                     if tele and not (d / name / 'seg00').is_dir() else ""))
-    print("pair, comm, modify: LAMMPS's timer breakdown summed over the production runs (static: its telemetry); "
+                     if tele and rec["source"] == "LAMMPS" else ""))
+    print("pair, comm, modify: LAMMPS's timer breakdown summed over the production runs (where the chunks print none, the telemetry); "
           "tele pair: the coupling fix's telemetry where the run wrote it; (n): chunks")
     return 0
 

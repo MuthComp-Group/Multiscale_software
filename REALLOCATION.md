@@ -257,6 +257,32 @@ desktop).
   E3 (scripts only, no rebuild).
 - **Paper.** 6.1 again says "for a reason we have not identified"; the 16
   Nov sentence that put the gap in the processes is withdrawn.
+- **Job H = 20895727 (node0284, later on 2026-11-17).** Neither the
+  telemetry nor the chunks cause the gap. Pair time per exchange:
+
+  | Run | Pair (ms) | Note |
+  | --- | --- | --- |
+  | plain | 21.080 | |
+  | plain_monitor | 21.069 | telemetry equals LAMMPS's own timers |
+  | plain_chunks | 21.080 | 500 chunks, `post yes` |
+  | plain_chunks_monitor | 21.140 | |
+  | static | 20.563 | -2.5% |
+
+  - The static run lies below a near-constant 0.5 ms in every fifth of the
+    run (20.24-20.73 against 20.77-21.23 ms), with the same upward drift.
+  - It is faster on every rank alike: minimum, mean and maximum alike,
+    max/mean 1.077 against 1.079.
+  - It does the same work: 17.23-17.29 million neighbour pairs at the end
+    in all runs.
+  - Only two things are left that every run under mscouple has and no
+    other run has. One is the driver itself: command replay, the chunk loop
+    with `post no`, the status and manifest files. The other is the manager
+    pinned to CPU 63, which every other run leaves idle.
+- **Job I, prepared and not run.** e3.sh arms: `plain_core63` (plain with a
+  stand-in for the manager's thread on CPU 63, `core63_start`), `driver`
+  (mscouple's drivers under mpirun alone, no manager) and `driver_core63`.
+  gap_report.py reads the drivers' telemetry where their chunks print no
+  breakdown. Command in cluster/README.md, E3.
 
 ## Status 2026-11-16, the ordinary launch on the run's node
 

@@ -47,6 +47,11 @@
 #           (monitor <peer>_monitor.jsonl window 20), whose production runs in
 #           chunks of 20 exchanges (run C pre no in a LAMMPS loop, post yes),
 #           or both, without the driver.
+#   plain_core63, driver, driver_core63  diagnostics of 2026-11-17, after
+#           job 20895727 cleared the telemetry and the chunks: plain with a
+#           stand-in for the manager's thread on CPU 63 (core63_start), and
+#           mscouple's drivers under mpirun alone, without the manager, with
+#           and without that stand-in.
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
@@ -55,7 +60,7 @@
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
 # "auto static"; any of auto, static, plain, plain_heap, lib, lib_both, plain_monitor,
-# plain_chunks and plain_chunks_monitor, in the order given),
+# plain_chunks, plain_chunks_monitor, plain_core63, driver and driver_core63, in the order given),
 # E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
 # and plain runs, default the derived start the auto run launches at) and
@@ -91,7 +96,7 @@ static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor" "${job_files[@]}"
+lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -147,6 +152,23 @@ case "$(mpirun --version 2>/dev/null | head -1)" in
     *)                bindings=() ;;
 esac
 peers=(-in in.md : -np 1 "${gpu_lmp}" "${gpu_opts[@]}" -in in.dpd)
+
+# core63_start / core63_stop: a stand-in for the manager's pinned thread (2026-11-17): a process
+# on CPU 63, the core mscouple's manager pins itself to and the plain runs leave idle, that wakes
+# every 0.5 s as the manager's poll does
+core63_start() {
+    taskset -c 63 python -c 'import time
+while True:
+    time.sleep(0.5)' &
+    core63_pid=$!
+}
+core63_stop() {
+    if [[ -n "${core63_pid:-}" ]]; then
+        kill "${core63_pid}" 2>/dev/null || true
+        wait "${core63_pid}" 2>/dev/null || true
+        core63_pid=
+    fi
+}
 
 # variant_inputs NAME MONITOR CHUNKS: out_dir/inputs_NAME, a copy of the run's inputs (links kept) whose
 # scripts carry the coupling fix's telemetry (MONITOR=1: monitor <peer>_monitor.jsonl window 20) and/or
@@ -227,6 +249,24 @@ for run in ${runs}; do
             run_plain plain_heap "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -x MALLOC_MMAP_THRESHOLD_=33554432 \
                 -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
                 : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md ;;
+        plain_core63)
+            # diagnostic (2026-11-17): plain with the manager's stand-in on CPU 63
+            core63_start
+            run_plain plain_core63 "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md
+            core63_stop ;;
+        driver|driver_core63)
+            # diagnostics (2026-11-17): mscouple's drivers under mpirun alone, without the manager (no
+            # control file, so the scripts run to their end), with or without the stand-in on CPU 63;
+            # LAMMPS's logs in the run's directory, the drivers' records in seg00/
+            [[ "${run}" != driver_core63 ]] || core63_start
+            run_plain "${run}" "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 python "${repo_root}/mscouple/driver.py" --peer dpd --run-dir "${out_dir}/${run}" --segment 0 \
+                --window 20 --lib "$(dirname "${gpu_lmp}")/liblammps.so.0" -- -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" python "${repo_root}/mscouple/driver.py" --peer md --run-dir "${out_dir}/${run}" \
+                --segment 0 --window 20 --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md
+            core63_stop ;;
         plain_monitor|plain_chunks|plain_chunks_monitor)
             # diagnostics (2026-11-17): plain's line on input variants with the fix's telemetry, with
             # the production in chunks of 20 exchanges, or both (variant_inputs above)
