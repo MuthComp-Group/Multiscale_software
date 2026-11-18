@@ -355,6 +355,54 @@ desktop).
     cluster/README.md, E3.
   - **Paper.** Unchanged ("for a reason we have not identified") until a run
     without the driver reaches the driver's pair time by its placement alone.
+- **Job K = 21000604 (node0398, 2026-11-18). Cause found: 4K aliasing from
+  the placement of x and f.** All five runs rc 0; perf counted on all 62 MD
+  processes of each run (perf_event_paranoid allows it on Palmetto 2).
+
+  | Run | Pair (ms) | x, v, f | 4K-alias events per 1,000 user instructions |
+  | --- | --- | --- | --- |
+  | plain | 21.095 | (as plain_alloc) | 13.47 |
+  | plain_alloc | 21.190 (+0.5%) | heap, back to back: f - x = 64, v - x = 32 on 62 of 62 | 13.42 |
+  | plain_mmap | 20.718 (-1.8%) | own mappings: f - x = 0, v - x = 0 on 62 of 62 | 6.62 |
+  | driver | 20.671 (-2.0%) | heap, x moved: f - x anywhere | 6.97 |
+  | driver_mmap | 20.628 (-2.2%) | own mappings: f - x = 0 on 62 of 62 | 7.21 |
+
+  - **The ordinary launch's layout.** The lmp executable holds x, v and f
+    back to back in the heap on every process, as lib does (cluster/
+    alloc_log.c; the preloaded logger leaves the layout and the aliasing
+    count unchanged).
+  - **Placement alone reproduces the gap.** Fixing only the MD processes'
+    mmap threshold (no driver, same executable and commands) halves the
+    4K-aliasing count and brings the pair time to within 0.2% of the
+    driver's. The production bond time fell 2.6% too.
+  - **Per process, inside the driver run.** The two processes whose offset
+    (f - x = 80 bytes) aliases a store to f[j] with the loads of x[j+3] and
+    x[j+4] counted the most, 11.7 and 14.4; the other 60 count 5.6-10.7
+    (median 7.0), whether their nearest alias lies 4 to 40 atoms ahead (17,
+    median 6.8), on the same atom (1, 7.8) or nowhere within 40 (42, median
+    7.1). So the cost is loads of x a few atoms after a stored f, as in the
+    ordinary launch's 64 bytes (x[j+2] and x[j+3]); the same atom's x, as
+    in the mmap runs, costs nothing extra.
+  - **f - v = 32 costs little.** driver (f - v = 32) and driver_mmap (0)
+    count alike (7.0 and 7.2): dpd/tstat loads v only inside its 5 A cutoff.
+  - **Size.** The ordinary launch's extra 91e9 alias events per 30 s over 62
+    processes come to about 1.2 million per process per exchange, against
+    0.38 ms (about 1.1 million cycles) of pair time: about one cycle each.
+  - The minimization, before atoms are sorted, shows little of it (pair
+    +0.3% in plain_mmap); it is a production-run effect.
+  - **Paper.** Not mentioned (owner, 18 Nov: "if the gap is an accident of
+    memory layout, we dont need to mention it in the manuscript"): 6.1's
+    sentence on it and 6.4's "although its pair interactions ran faster" are
+    removed, with their two audit checks. The paper's figures include the
+    gap: like for like, the speed-up over the ordinary launch would be about
+    2.06x rather than 2.10x (still 2.1), and the static run's cost at a fixed
+    count about 10% rather than 8%, about 70% of it outside the loops rather
+    than 91%. manuscript/README.txt, Claim boundaries, has the record. Audit
+    passed, 17 pages.
+  - **Not a change to mscouple.** The driver's favourable layout is chance.
+    A user's ordinary LAMMPS run on glibc gains about 2% of pair time from
+    `MALLOC_MMAP_THRESHOLD_=262144` on this case; LAMMPS could avoid it by
+    padding its per-atom arrays. Neither is in scope here.
 
 ## Status 2026-11-16, the ordinary launch on the run's node
 

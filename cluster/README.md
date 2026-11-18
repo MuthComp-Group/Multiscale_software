@@ -604,6 +604,20 @@ time; driver_mmap no slower than driver. plain_mmap at plain's time refutes
 4K aliasing as the mechanism (the placement would still be the cause, with
 the mechanism open).
 
+Job K ran as 21000604 (node0398, 2026-11-18) and confirmed it. Pair time per
+exchange: plain 21.095 ms, plain_alloc 21.190 (+0.5%), plain_mmap 20.718
+(-1.8%), driver 20.671 (-2.0%), driver_mmap 20.628 (-2.2%). The lmp
+executable holds x, v and f back to back in the heap on all 62 processes (f
+64 and v 32 bytes past x modulo 4 KiB), plain_mmap in mappings of their own
+(both 0). perf ran on every run (Palmetto 2 lets a user count its own
+processes): 4K-alias events per 1,000 user instructions, median over the 62
+MD processes, 13.47 in plain and 13.42 in plain_alloc against 6.62
+(plain_mmap), 6.97 (driver) and 7.21 (driver_mmap). In the driver run the
+two processes with f 80 bytes past x, whose stores to f[j] alias loads of
+x[j+3], counted the most (11.7 and 14.4). The diagnosis is closed;
+REALLOCATION.md, Status 2026-11-17 to 2026-11-18, has the record; the
+paper does not mention the gap (owner: an accident of memory layout).
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto
