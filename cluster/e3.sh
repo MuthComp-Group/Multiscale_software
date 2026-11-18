@@ -63,6 +63,25 @@
 #           lib, lib_import, lib_lines, driver_md and driver records where
 #           LAMMPS's arrays lie on each rank (layout.jsonl; lib_md.py --layout,
 #           cluster/layout_probe.py, which runs the driver unchanged).
+#   plain_mmap, lib_mmap, driver_mmap  diagnostics of 2026-11-18, after job
+#           20951441 tied the gap to where glibc's malloc puts LAMMPS's
+#           per-atom arrays (without the driver every rank holds x, v and f
+#           back to back in the heap, f 64 bytes past x modulo 4 KiB; the
+#           driver's activity before read_data moves x about 120 KB away;
+#           lib_lines moved it on 25 of 62 ranks and gained half): plain, lib
+#           and driver with glibc's mmap threshold fixed at 256 KiB for the MD
+#           peer (MALLOC_MMAP_THRESHOLD_, `env` before its command), so that x,
+#           v and f (384 KiB each here) get mappings of their own, each at the
+#           same place in its first page. Nothing else changes: the same
+#           commands, the same process types. plain_alloc is plain with
+#           cluster/alloc_log.c preloaded into the MD peer, which writes where
+#           the lmp executable's large reallocs land (alloc.<pid>.txt: x, v and
+#           f are the first three of 393,216 bytes) and allocates nothing
+#           itself; plain_mmap preloads it too.
+#           E3_PROBE=1 runs cluster/proc_probe.py beside every run but auto and
+#           static: 90 s in, the MD processes' memory maps, and, where perf may
+#           count a user's own processes, 30 s of their 4K-aliasing counts
+#           (RUN/proc/).
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
@@ -71,8 +90,9 @@
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
 # "auto static"; any of auto, static, plain, plain_heap, lib, lib_both, plain_monitor,
-# plain_chunks, plain_chunks_monitor, plain_core63, driver, driver_core63, lib_import, lib_lines
-# and driver_md, in the order given),
+# plain_chunks, plain_chunks_monitor, plain_core63, driver, driver_core63, lib_import, lib_lines,
+# driver_md, plain_mmap, lib_mmap, driver_mmap and plain_alloc, in the order given), E3_PROBE (default 0; 1 runs
+# cluster/proc_probe.py beside the runs other than auto and static),
 # E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
 # and plain runs, default the derived start the auto run launches at) and
@@ -108,7 +128,7 @@ static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63 lib_import lib_lines driver_md" "${job_files[@]}"
+lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63 lib_import lib_lines driver_md plain_mmap lib_mmap driver_mmap plain_alloc" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -182,6 +202,41 @@ core63_stop() {
     fi
 }
 
+# the MD peer's command prefix of the *_mmap runs (2026-11-18): glibc's mmap threshold fixed at 256 KiB, so
+# that each of LAMMPS's 384 KiB per-atom coordinate arrays gets a mapping of its own
+mmap_env=(env MALLOC_MMAP_THRESHOLD_=262144)
+
+# alloc_shim (2026-11-18): alloc_env, the LD_PRELOAD setting of cluster/alloc_log.c for the MD peer's `env`
+# prefix, built once per job into out_dir with the job's gcc; empty, and logged, when it does not build
+alloc_shim() {
+    alloc_env=()
+    local so="${out_dir}/alloc_log.so"
+    if [[ ! -f "${so}" ]] && ! gcc -O2 -shared -fPIC -o "${so}" "${repo_root}/cluster/alloc_log.c" \
+            > "${out_dir}/alloc_log.build.txt" 2>&1; then
+        log "cluster/alloc_log.c did not build (alloc_log.build.txt); the run goes without it"
+        return 0
+    fi
+    alloc_env=("LD_PRELOAD=${so}")
+}
+
+# probe_start NAME / probe_stop (E3_PROBE=1, 2026-11-18): cluster/proc_probe.py in the background, which
+# 90 s into the run records the MD processes' memory maps and, where perf may count a user's own
+# processes, 30 s of their 4K-aliasing counts (RUN/proc/); it ends on its own after those 120 s
+probe_start() {
+    probe_pid=
+    if [[ "${E3_PROBE:-0}" == 1 ]]; then
+        python "${repo_root}/cluster/proc_probe.py" "${out_dir}/$1" --delay 90 --seconds 30 \
+            > "${out_dir}/$1.probe.log" 2>&1 &
+        probe_pid=$!
+    fi
+}
+probe_stop() {
+    if [[ -n "${probe_pid:-}" ]]; then
+        wait "${probe_pid}" 2>/dev/null || true
+        probe_pid=
+    fi
+}
+
 # variant_inputs NAME MONITOR CHUNKS: out_dir/inputs_NAME, a copy of the run's inputs (links kept) whose
 # scripts carry the coupling fix's telemetry (MONITOR=1: monitor <peer>_monitor.jsonl window 20) and/or
 # run their production in chunks of 20 exchanges as the driver does (CHUNKS=1: run C pre no in a LAMMPS
@@ -221,6 +276,7 @@ PY
 }
 
 for run in ${runs}; do
+    case "${run}" in auto|static) ;; *) probe_start "${run}" ;; esac
     case "${run}" in
         auto)
             # a run an earlier job finished is kept (run_mscouple); its snapshot and
@@ -329,9 +385,39 @@ for run in ${runs}; do
                 -- -log dpd.log "${gpu_opts[@]}" -in in.dpd \
                 : -np "${static_ranks}" python "${repo_root}/cluster/lib_md.py" \
                 --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
+        plain_alloc)
+            # diagnostic (2026-11-18): plain with cluster/alloc_log.c preloaded into the MD peer, which
+            # records where the lmp executable's per-atom arrays lie (alloc.<pid>.txt)
+            alloc_shim
+            run_plain plain_alloc "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" env ${alloc_env[@]+"${alloc_env[@]}"} "${cpu_lmp}" -log md.log -in in.md ;;
+        plain_mmap)
+            # diagnostic (2026-11-18): plain with the MD peer's mmap threshold fixed (mmap_env above), and
+            # alloc_log.c preloaded as in plain_alloc to show where the arrays then lie
+            alloc_shim
+            run_plain plain_mmap "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${mmap_env[@]}" ${alloc_env[@]+"${alloc_env[@]}"} "${cpu_lmp}" -log md.log -in in.md ;;
+        lib_mmap)
+            # diagnostic (2026-11-18): lib so, its ranks recording where the arrays then lie
+            run_plain lib_mmap "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${mmap_env[@]}" python "${repo_root}/cluster/lib_md.py" --layout layout.jsonl \
+                --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
+        driver_mmap)
+            # diagnostic (2026-11-18): driver so (both peers under the driver, the MD peer through
+            # layout_probe.py as in the driver run, only its mmap threshold fixed)
+            run_plain driver_mmap "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 python "${repo_root}/mscouple/driver.py" --peer dpd --run-dir "${out_dir}/${run}" --segment 0 \
+                --window 20 --lib "$(dirname "${gpu_lmp}")/liblammps.so.0" -- -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" "${mmap_env[@]}" python "${repo_root}/cluster/layout_probe.py" --layout layout.jsonl \
+                -- --peer md --run-dir "${out_dir}/${run}" \
+                --segment 0 --window 20 --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
         *)
             log "unknown run '${run}' in E3_RUNS" ;;
     esac
+    probe_stop
 done
 
 lib_stop_sampler

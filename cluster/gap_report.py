@@ -17,7 +17,14 @@ It also prints the huge-page setting and the libm bindings the job recorded
 (layout.jsonl: cluster/lib_md.py --layout, cluster/layout_probe.py), it then
 prints, per arm and array, how many ranks hold it in the heap or in a mapping
 of its own, the median transparent huge pages of that mapping, the offsets
-from x modulo 4 KiB, and glibc's chunks served by mmap. Standard library only.
+from x modulo 4 KiB, and glibc's chunks served by mmap. Where cluster/proc_probe.py
+took a snapshot of a run (RUN/proc/, E3_PROBE=1), it prints the MD
+processes' heap and transparent huge pages and, where perf counted, their
+4K-aliasing rate (LD_BLOCKS_PARTIAL.ADDRESS_ALIAS per thousand user
+instructions), split by the offset of f from x where the run also recorded its
+layout. Where the lmp executable ran with cluster/alloc_log.c preloaded
+(alloc.<pid>.txt), it prints where its x, v and f arrays lay, as for the
+layout records. Standard library only.
 """
 import json
 import pathlib
@@ -26,7 +33,9 @@ import statistics
 import sys
 
 ARMS = ("plain", "plain_heap", "lib", "lib_both", "plain_monitor", "plain_chunks", "plain_chunks_monitor",
-        "plain_core63", "lib_import", "lib_lines", "driver_md", "driver", "driver_core63", "static")
+        "plain_core63", "lib_import", "lib_lines", "driver_md", "driver", "driver_core63", "plain_mmap",
+        "lib_mmap", "driver_mmap", "plain_alloc", "static")
+COORD_BYTES = 24 * 16384      # LAMMPS grows per-atom arrays by 16,384 atoms; x, v and f take 24 bytes per atom
 LAYOUT_ARRAYS = ("x", "f", "v", "type", "image", "neigh")
 LOOP = re.compile(r"^Loop time of ([\d.]+) on (\d+) procs for (\d+) steps", re.M)
 ROW = re.compile(r"^(Pair|Comm|Modify|Other)\s*\|\s*([\d.]+)?\s*\|?\s*([\d.]+)", re.M)
@@ -136,6 +145,86 @@ def layout_summary(name, rows):
     return out
 
 
+def perf_counts(path):
+    """{tid: {event: count}} from perf stat -x , --per-thread output; counts perf could not take are left out."""
+    out = {}
+    for line in text(path).splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split(",")
+        if len(fields) < 4 or "-" not in fields[0]:
+            continue
+        try:
+            tid, count = int(fields[0].rsplit("-", 1)[1]), float(fields[1])
+        except ValueError:
+            continue
+        event = fields[3].split(":")[0]
+        out.setdefault(tid, {})["ld_alias" if event == "r0107" else event] = count
+    return out
+
+
+def proc_summary(name, run, layout_rows):
+    """Lines describing one run's proc_probe snapshot: mappings, heap and, where perf counted, 4K aliasing."""
+    info = json.loads(text(run / "proc" / "info.json") or "{}")
+    pids = info.get("pids") or []
+    out = [f"{name}: {len(pids)} MD processes at {info.get('delay_s', '?')} s; perf "
+           + (f"rc {info.get('perf_rc')}" if info.get("perf_command") else f"not run ({info.get('perf') or 'not installed'}, "
+              f"perf_event_paranoid {info.get('perf_event_paranoid')})")]
+    heap_mb, huge_mb = [], []
+    for pid in pids:
+        for line in text(run / "proc" / f"{pid}.maps").splitlines():
+            parts = line.split()
+            if len(parts) > 5 and parts[5] == "[heap]":
+                lo, hi = (int(v, 16) for v in parts[0].split("-"))
+                heap_mb.append((hi - lo) / 2**20)
+        for line in text(run / "proc" / f"{pid}.smaps_rollup").splitlines():
+            if line.startswith("AnonHugePages:"):
+                huge_mb.append(int(line.split()[1]) / 1024)
+    if heap_mb or huge_mb:
+        out.append("  per process: heap median " + (f"{statistics.median(heap_mb):.1f} MB" if heap_mb else "-")
+                   + ", anonymous huge pages median " + (f"{statistics.median(huge_mb):.1f} MB" if huge_mb else "-"))
+    counts = perf_counts(run / "proc" / "perf.csv")
+    mains = {pid: counts[pid] for pid in pids if pid in counts and "ld_alias" in counts[pid]
+             and counts[pid].get("instructions")}
+    if mains:
+        rate = {pid: 1000 * c["ld_alias"] / c["instructions"] for pid, c in mains.items()}
+        ipc = [c["instructions"] / c["cycles"] for c in mains.values() if c.get("cycles")]
+        out.append(f"  4K aliasing per 1000 user instructions: median {statistics.median(rate.values()):.3f} "
+                   f"(min {min(rate.values()):.3f}, max {max(rate.values()):.3f}) over {len(rate)} processes"
+                   + (f"; user IPC median {statistics.median(ipc):.2f}" if ipc else ""))
+        by_offset = {}
+        for row in layout_rows:
+            off = (row.get("minus_x_mod4k") or {}).get("f")
+            if row.get("pid") in rate and off is not None:
+                by_offset.setdefault("f-x = 64" if off == 64 else "f-x = 0" if off == 0 else "f-x other", []).append(rate[row["pid"]])
+        for key, values in sorted(by_offset.items()):
+            out.append(f"    {key}: {len(values)} ranks, median {statistics.median(values):.3f}")
+    return out
+
+
+def alloc_summary(name, run):
+    """Lines describing where the lmp executable's x, v and f lay (cluster/alloc_log.c's alloc.<pid>.txt):
+    the first three reallocs of a 16,384-atom coordinate array's size, in AtomVec::grow's order."""
+    offsets, places, n = {}, {}, 0
+    for path in sorted(run.glob("alloc.*.txt")):
+        rows = [line.split() for line in text(path).splitlines() if len(line.split()) == 2]
+        coords = [int(a) for size, a in rows if int(size) == COORD_BYTES][:3]
+        small = [int(a) for size, a in rows if int(size) < COORD_BYTES]
+        if len(coords) < 3:
+            continue
+        n += 1
+        x, v, f = coords
+        key = (f"f-x {(f - x) % 4096}", f"v-x {(v - x) % 4096}")
+        offsets[key] = offsets.get(key, 0) + 1
+        # in the heap when within 1 GiB of the smaller arrays grown just before them (tag, type, mask, image)
+        where = "heap" if small and abs(x - small[0]) < 2**30 else "own mapping"
+        places[where] = places.get(where, 0) + 1
+    if not n:
+        return []
+    return [f"{name}: {n} processes; x in {', '.join(f'{k} {v}' for k, v in sorted(places.items()))}; "
+            + ", ".join(f"{a}, {b}: {c}" for (a, b), c in sorted(offsets.items(), key=lambda kv: -kv[1])[:4])]
+
+
 def load_during(samples, t0, t1):
     inside = [s for s in samples if t0 and t1 and t0 + 30 <= s["t"] <= t1]
     mhz = [s["mhz_inside"] for s in inside if s.get("mhz_inside")]
@@ -187,6 +276,17 @@ def main(argv):
                      if tele and rec["source"] == "LAMMPS" else ""))
     print("pair, comm, modify: LAMMPS's timer breakdown summed over the production runs (where the chunks print none, the telemetry); "
           "tele pair: the coupling fix's telemetry where the run wrote it; (n): chunks")
+    probes = [name for name in ARMS if (d / name / "proc" / "info.json").is_file()]
+    if probes:
+        print("\nprocess snapshots (cluster/proc_probe.py)")
+        for name in probes:
+            for line in proc_summary(name, d / name, jsonl(d / name / "layout.jsonl")):
+                print(line)
+    allocs = [line for name in ARMS if (d / name).is_dir() for line in alloc_summary(name, d / name)]
+    if allocs:
+        print("\nthe lmp executable's x, v and f (cluster/alloc_log.c; offsets modulo 4 KiB: ranks)")
+        for line in allocs:
+            print(line)
     layouts = [(name, jsonl(d / name / "layout.jsonl")) for name in ARMS if (d / name / "layout.jsonl").is_file()]
     if layouts:
         print("\narray placement at the end of the script (MD ranks): heap, own mapping (own); minus x mod 4K: offset from x: ranks")

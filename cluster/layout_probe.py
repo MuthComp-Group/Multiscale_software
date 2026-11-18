@@ -7,8 +7,8 @@ unchanged) and, when its script has finished, has every rank of the peer
 append one JSON line to OUT: the address of each per-atom array and of the
 first neighbour list's storage, the mapping it lies in (the heap or an
 anonymous mapping of its own), that mapping's transparent huge pages, the
-offsets between the arrays modulo 4 KiB, and glibc's count of chunks it serves
-by mmap. cluster/lib_md.py writes the same record with --layout. Against
+offsets between the arrays modulo 4 KiB, glibc's count of chunks it serves
+by mmap, and the process ID (to match cluster/proc_probe.py's counts). cluster/lib_md.py writes the same record with --layout. Against
 lib_md.py's runs it asks whether the driver's 2% faster pair time
 (REALLOCATION.md, Status 2026-11-17) goes with a different placement of
 LAMMPS's arrays. Standard library, mpi4py and the lammps module only.
@@ -50,7 +50,8 @@ def dump(lmp, comm, path):
     """Collective over the peer's communicator: rank 0 appends one JSON line per rank to path."""
     import ctypes
     import json
-    rec = {"rank": comm.Get_rank()}
+    import os
+    rec = {"rank": comm.Get_rank(), "pid": os.getpid()}
     addrs = {}
     for name in ("x", "v", "f", "type", "mask", "tag", "image", "molecule", "q"):
         try:

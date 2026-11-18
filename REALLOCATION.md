@@ -311,14 +311,50 @@ desktop).
     line by line, driver imported, driver) puts x, f and v in mappings of
     their own at equal offsets modulo 4 KiB, and the integer arrays in the
     heap.
-- **Job J, prepared and not run.** e3.sh arms `lib_import` (lib_md.py
-  `--import-driver`), `lib_lines` (`--lines`) and `driver_md` (the driver
-  for the MD peer only). The MD ranks of lib, lib_import, lib_lines,
-  driver_md and driver write `layout.jsonl` (cluster/layout_probe.py: heap
-  or own mapping, its huge pages, offsets from x modulo 4 KiB, glibc's
-  mmap-served chunks); the driver arms start their MD peer through
-  layout_probe.py, which runs the driver unchanged. gap_report.py prints the
-  placement under the times. Command in cluster/README.md, E3.
+- **Job J = 20951441 (node0384, 2026-11-18).** The pair time follows where
+  glibc's malloc put LAMMPS's per-atom arrays.
+
+  | Run | Pair (ms) | Ranks with x moved | Bond, minimization |
+  | --- | --- | --- | --- |
+  | plain | 21.227 | not recorded | 0.00494 s |
+  | lib | 21.232 (+0.0%) | 0 of 62 | 0.00490 s |
+  | lib_import | 21.234 (+0.0%) | 0 of 62 | 0.00491 s |
+  | lib_lines | 21.025 (-1.0%) | 25 of 62 | 0.00481 s |
+  | driver_md | 20.761 (-2.2%) | 62 of 62 | 0.00463 s |
+  | driver | 20.807 (-2.0%) | 62 of 62 | 0.00470 s |
+
+  - **The placement.** LAMMPS creates the per-atom arrays for one atom and
+    grows them with realloc in read_data, in the order tag, type, mask,
+    image, x, v, f (each 2-D array a data block and a block of row
+    pointers). Without the driver every rank gets them back to back in the
+    heap: v lies 524,320 bytes past x and f 1,048,640, so f is 64 bytes past
+    x modulo 4 KiB, and v 32. Under the driver, x sits about 120 KB lower
+    against v and f on every rank (v - x = 643-647 KB; the molecule array
+    takes the place right after x), so f lies anywhere from x modulo 4 KiB.
+    f lies 32 bytes past v in every run.
+  - **Not the imports; partly the line-by-line replay.** Importing the
+    driver's modules first changed nothing. Issuing the script line by line
+    moved x on 25 of 62 ranks, and the run gained half as much as the driver.
+    The rest of the driver's Python work between commands moves it on all.
+  - **Likely mechanism, not yet measured: 4K aliasing.** With f 64 bytes
+    past x modulo 4 KiB, a store to f[j] and a later load of x[j+2] or x[j+3]
+    share their low 12 address bits, and Intel cores hold such a load back
+    until the store's full address is known. Neighbour lists run through
+    consecutive atom indices, and consecutive bonds share atoms, so the pair
+    loop and above all the bond loop meet it often. The same arithmetic
+    makes f 32 bytes past v delay loads of v[j+1] and v[j+2] in dpd/tstat's
+    loop in every run.
+  - **Job K, prepared and not run.** e3.sh arms `plain_mmap` and
+    `driver_mmap` (glibc's mmap threshold fixed at 256 KiB for the MD peer,
+    so x, v and f each get a mapping of their own and lie at the same place
+    in their first pages) and `plain_alloc` (plain with cluster/alloc_log.c
+    preloaded: where the lmp executable's x, v and f lie, not recorded so
+    far; plain_mmap preloads it too). E3_PROBE=1 adds cluster/proc_probe.py
+    (memory maps, and LD_BLOCKS_PARTIAL.ADDRESS_ALIAS counts where perf may
+    count a user's own processes). Command and the expected outcomes in
+    cluster/README.md, E3.
+  - **Paper.** Unchanged ("for a reason we have not identified") until a run
+    without the driver reaches the driver's pair time by its placement alone.
 
 ## Status 2026-11-16, the ordinary launch on the run's node
 

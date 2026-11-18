@@ -567,6 +567,43 @@ below them, each arm's array placement. An arm near the driver's pair time
 names the step; a placement that differs between lib and the driver arms
 names the mechanism.
 
+Job J ran as 20951441 (node0384, 2026-11-18). Pair time per exchange: plain
+21.227 ms, lib 21.232, lib_import 21.234, lib_lines 21.025 (-1.0%), driver_md
+20.761 (-2.2%), driver 20.807 (-2.0%). The time follows where glibc's malloc
+put LAMMPS's per-atom arrays. In lib and lib_import every rank holds them
+back to back in the heap (x, its row pointers, v, its pointers, f): v lies
+524,320 bytes past x and f 1,048,640, so 32 and 64 bytes modulo 4 KiB. In
+driver_md and driver no rank does: x sits about 120 KB lower relative to v
+and f (v - x = 643-647 KB), and f lies anywhere from x modulo 4 KiB. In
+lib_lines 25 of 62 ranks have x moved so and 37 do not, and the run gained
+half as much. f lies 32 bytes past v in every run. A store to f[j] and a
+later load of x[j+2] or x[j+3] then share their low 12 address bits, which on
+Intel cores delays the load (4K aliasing); atoms whose neighbour lists run
+through consecutive indices hit that in the pair loop, and consecutive bonds
+in the bond loop. That is the likely mechanism, not yet measured. Job K
+tests it causally. `plain_mmap` is plain with glibc's mmap threshold fixed at
+256 KiB for the MD peer (`env MALLOC_MMAP_THRESHOLD_=262144`), so that x, v
+and f each get a mapping of their own at the same place in its first page
+(f - x and f - v both 0 modulo 4 KiB, which leaves only an atom's own x
+behind its own f). `driver_mmap` is the driver so. `plain_alloc` is plain
+with cluster/alloc_log.c preloaded into the MD peer; it records where the lmp
+executable's x, v and f lie (alloc.<pid>.txt, built with the job's gcc),
+which no record shows so far, and plain_mmap preloads it too. E3_PROBE=1
+has cluster/proc_probe.py take each run's MD processes' memory maps 90 s
+in and, where perf may count a user's own processes, 30 s of their
+LD_BLOCKS_PARTIAL.ADDRESS_ALIAS counts:
+
+```bash
+git pull --ff-only                       # scripts only, no rebuild
+E3_RUNS="plain plain_alloc plain_mmap driver driver_mmap" E3_EXCHANGES=10000 E3_PROBE=1 sbatch --time=00:50:00 cluster/job_e3.slurm   # job K
+```
+
+Expected if the placement is the cause: plain_alloc at plain's time, its x,
+v and f back to back as in lib; plain_mmap at or below the driver's pair
+time; driver_mmap no slower than driver. plain_mmap at plain's time refutes
+4K aliasing as the mechanism (the placement would still be the cause, with
+the mechanism open).
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto
