@@ -536,6 +536,37 @@ E3_RUNS="plain plain_core63 driver driver_core63 static" E3_EXCHANGES=10000 sbat
 driver near static puts the gap in the driver; plain_core63 near static puts
 it in the busy core 63; driver_core63 alone near static in both together.
 
+Job I ran as 20905470 (node0281, 2026-11-17): plain 20.899 ms, plain_core63
+20.970 (+0.3%), driver 20.453 (-2.1%), driver_core63 20.444 (-2.2%), static
+20.461 (-2.1%). The drivers alone carry the gap; the manager's core does not.
+It is there before any chunk: the MD minimization, which runs before the
+coupling fix exists, has a mean pair time of 1.042-1.051 s in all seven
+driver runs on record (jobs 19401733, G, H and I) against 1.052-1.063 s in
+all eleven others, and its bond time is 5-6% shorter. What the driver does
+before the minimization that `lib` (cluster/lib_md.py, one `file` call) does
+not is import its own modules and issue the script line by line. Job J
+splits those: `lib_import` is lib with the driver module imported first
+(`--import-driver`), `lib_lines` lib with the script issued line by line
+(`--lines`), and `driver_md` the driver for the MD peer only, the GPU peer as
+plain starts it. The MD ranks of lib, lib_import, lib_lines, driver_md and
+driver record where LAMMPS's arrays lie once the script has finished
+(`layout.jsonl`: heap or a mapping of their own, that mapping's huge pages,
+the offsets from x modulo 4 KiB, glibc's mmap-served chunks;
+`cluster/layout_probe.py`, which runs the driver unchanged and is how the
+driver arms start their MD peer from job J on). On the desktop all modes put
+x, f and v in mappings of their own at equal offsets modulo 4 KiB, and the
+driver ran at lmp's pair time there (4 paired runs, -0.1 to -0.3%).
+
+```bash
+git pull --ff-only                       # scripts only, no rebuild
+E3_RUNS="plain lib lib_import lib_lines driver_md driver" E3_EXCHANGES=10000 sbatch --time=00:50:00 cluster/job_e3.slurm   # job J
+```
+
+`python cluster/gap_report.py cluster/results/e3_<J>` prints the times and,
+below them, each arm's array placement. An arm near the driver's pair time
+names the step; a placement that differs between lib and the driver arms
+names the mechanism.
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto

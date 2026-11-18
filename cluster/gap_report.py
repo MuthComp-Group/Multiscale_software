@@ -13,7 +13,11 @@ exchange (LAMMPS's timer breakdown; the static run's from its telemetry, which
 reads the same timers), the MD loop time, the wall time, and the cores' mean
 clock and the node's anonymous huge pages while it ran (node_load.jsonl).
 It also prints the huge-page setting and the libm bindings the job recorded
-(env.txt). Standard library only.
+(env.txt). Where an arm's MD ranks recorded their array placement
+(layout.jsonl: cluster/lib_md.py --layout, cluster/layout_probe.py), it then
+prints, per arm and array, how many ranks hold it in the heap or in a mapping
+of its own, the median transparent huge pages of that mapping, the offsets
+from x modulo 4 KiB, and glibc's chunks served by mmap. Standard library only.
 """
 import json
 import pathlib
@@ -22,7 +26,8 @@ import statistics
 import sys
 
 ARMS = ("plain", "plain_heap", "lib", "lib_both", "plain_monitor", "plain_chunks", "plain_chunks_monitor",
-        "plain_core63", "driver", "driver_core63", "static")
+        "plain_core63", "lib_import", "lib_lines", "driver_md", "driver", "driver_core63", "static")
+LAYOUT_ARRAYS = ("x", "f", "v", "type", "image", "neigh")
 LOOP = re.compile(r"^Loop time of ([\d.]+) on (\d+) procs for (\d+) steps", re.M)
 ROW = re.compile(r"^(Pair|Comm|Modify|Other)\s*\|\s*([\d.]+)?\s*\|?\s*([\d.]+)", re.M)
 
@@ -101,6 +106,36 @@ def arm_record(run, exchanges):
     return rec
 
 
+def layout_summary(name, rows):
+    """Lines describing one arm's array placement over its MD ranks."""
+    out = [f"{name}: {len(rows)} ranks, nmax median {statistics.median(r.get('nmax') or 0 for r in rows):.0f}"]
+    for array in LAYOUT_ARRAYS:
+        recs = [r[array] for r in rows if isinstance(r.get(array), dict)]
+        if not recs:
+            continue
+        where = {}
+        for rec in recs:
+            key = rec["where"] if rec["where"] in ("[heap]", None) else "own" if rec["where"] == "anon" else rec["where"]
+            where[key] = where.get(key, 0) + 1
+        huge = [rec["huge_kb"] for rec in recs if rec.get("huge_kb") is not None]
+        maps = [rec["map_kb"] for rec in recs if rec.get("map_kb") is not None]
+        offsets = {}
+        if array != "x":
+            for r in rows:
+                off = (r.get("minus_x_mod4k") or {}).get(array)
+                if off is not None:
+                    offsets[off] = offsets.get(off, 0) + 1
+        top = ", ".join(f"{k}: {v}" for k, v in sorted(offsets.items(), key=lambda kv: -kv[1])[:4])
+        out.append(f"  {array:6s} " + " ".join(f"{k} {v}" for k, v in sorted(where.items(), key=str))
+                   + (f"; mapping median {statistics.median(maps) / 1024:.1f} MB" if maps else "")
+                   + (f", huge {statistics.median(huge) / 1024:.1f} MB" if huge else "")
+                   + (f"; minus x mod 4K: {top}" if top else ""))
+    hblks = [r["malloc"]["hblks"] for r in rows if r.get("malloc")]
+    if hblks:
+        out.append(f"  malloc chunks by mmap: median {statistics.median(hblks):.0f} (min {min(hblks)}, max {max(hblks)})")
+    return out
+
+
 def load_during(samples, t0, t1):
     inside = [s for s in samples if t0 and t1 and t0 + 30 <= s["t"] <= t1]
     mhz = [s["mhz_inside"] for s in inside if s.get("mhz_inside")]
@@ -152,6 +187,12 @@ def main(argv):
                      if tele and rec["source"] == "LAMMPS" else ""))
     print("pair, comm, modify: LAMMPS's timer breakdown summed over the production runs (where the chunks print none, the telemetry); "
           "tele pair: the coupling fix's telemetry where the run wrote it; (n): chunks")
+    layouts = [(name, jsonl(d / name / "layout.jsonl")) for name in ARMS if (d / name / "layout.jsonl").is_file()]
+    if layouts:
+        print("\narray placement at the end of the script (MD ranks): heap, own mapping (own); minus x mod 4K: offset from x: ranks")
+        for name, rows in layouts:
+            for line in layout_summary(name, rows):
+                print(line)
     return 0
 
 

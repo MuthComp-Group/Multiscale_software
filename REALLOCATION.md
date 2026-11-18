@@ -278,11 +278,47 @@ desktop).
     other run has. One is the driver itself: command replay, the chunk loop
     with `post no`, the status and manifest files. The other is the manager
     pinned to CPU 63, which every other run leaves idle.
-- **Job I, prepared and not run.** e3.sh arms: `plain_core63` (plain with a
-  stand-in for the manager's thread on CPU 63, `core63_start`), `driver`
-  (mscouple's drivers under mpirun alone, no manager) and `driver_core63`.
-  gap_report.py reads the drivers' telemetry where their chunks print no
-  breakdown. Command in cluster/README.md, E3.
+- **Job I = 20905470 (node0281, later on 2026-11-17).** The drivers alone
+  carry the gap; the manager's core does not. Pair time per exchange:
+
+  | Run | Pair (ms) | Note |
+  | --- | --- | --- |
+  | plain | 20.899 | |
+  | plain_core63 | 20.970 | +0.3%; a process waking every 0.5 s on CPU 63 |
+  | driver | 20.453 | -2.1%; drivers under mpirun, no manager |
+  | driver_core63 | 20.444 | -2.2% |
+  | static | 20.461 | -2.1% |
+
+  - **It starts before the first chunk.** The MD minimization runs before
+    the coupling fix exists. Its mean pair time is 1.042-1.051 s in all seven
+    driver runs on record (19401733 auto and static, G, H and I) and
+    1.052-1.063 s in all eleven runs without the driver (19915644, G, H, I):
+    -1.0% on average, no overlap. Its bond time is 0.00457-0.00470 s
+    against 0.00487-0.00501 s (-5.5%). Job G's reading ("the minimization
+    argument is withdrawn") compared single pairs; over all runs the
+    minimization does separate, by the driver and not by the process type
+    (lib and lib_both are on the slow side).
+  - Before the minimization the driver differs from `lib` (lib_md.py, one
+    `file` call) in two ways: it has imported its own modules, and it issues
+    the script line by line through `command`. LAMMPS receives the same
+    commands. A 5% shorter bond loop, a loop of indexed loads and stores,
+    points to where the arrays lie rather than to the work.
+  - **Desktop.** The driver against lmp on the MD-only input (4 paired
+    concurrent runs, cores swapped): pair -0.2/+0.1/-0.1/-0.0% in the
+    minimization, -0.1/-0.3/-0.3/-0.1% in production, so no gap there
+    (glibc 2.43, CPython 3.12, 4 ranks of ~13k atoms; the cluster has glibc
+    2.28, CPython 3.10, 62 ranks of ~800). On the desktop every mode (file,
+    line by line, driver imported, driver) puts x, f and v in mappings of
+    their own at equal offsets modulo 4 KiB, and the integer arrays in the
+    heap.
+- **Job J, prepared and not run.** e3.sh arms `lib_import` (lib_md.py
+  `--import-driver`), `lib_lines` (`--lines`) and `driver_md` (the driver
+  for the MD peer only). The MD ranks of lib, lib_import, lib_lines,
+  driver_md and driver write `layout.jsonl` (cluster/layout_probe.py: heap
+  or own mapping, its huge pages, offsets from x modulo 4 KiB, glibc's
+  mmap-served chunks); the driver arms start their MD peer through
+  layout_probe.py, which runs the driver unchanged. gap_report.py prints the
+  placement under the times. Command in cluster/README.md, E3.
 
 ## Status 2026-11-16, the ordinary launch on the run's node
 

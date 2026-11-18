@@ -52,6 +52,17 @@
 #           stand-in for the manager's thread on CPU 63 (core63_start), and
 #           mscouple's drivers under mpirun alone, without the manager, with
 #           and without that stand-in.
+#   lib_import, lib_lines, driver_md  diagnostics of 2026-11-17, after job
+#           20905470 left the gap to the driver itself (driver -2.1%, the
+#           stand-in on CPU 63 nothing; the MD minimization is 1% faster in
+#           pair and 6% in bond in every driver run, so it is there before any
+#           chunk or telemetry): lib with mscouple's driver module imported
+#           first (lib_md.py --import-driver), lib with the script issued line
+#           by line as the driver replays it (--lines), and the driver for the
+#           MD peer only, the GPU peer as plain launches it. The MD peer of
+#           lib, lib_import, lib_lines, driver_md and driver records where
+#           LAMMPS's arrays lie on each rank (layout.jsonl; lib_md.py --layout,
+#           cluster/layout_probe.py, which runs the driver unchanged).
 #
 # auto runs first, so its result survives a job cut short. After it, the
 # satellites' nodes and Slurm's account of them are kept beside the runs
@@ -60,7 +71,8 @@
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
 # "auto static"; any of auto, static, plain, plain_heap, lib, lib_both, plain_monitor,
-# plain_chunks, plain_chunks_monitor, plain_core63, driver and driver_core63, in the order given),
+# plain_chunks, plain_chunks_monitor, plain_core63, driver, driver_core63, lib_import, lib_lines
+# and driver_md, in the order given),
 # E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
 # and plain runs, default the derived start the auto run launches at) and
@@ -96,7 +108,7 @@ static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
 python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
     "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63" "${job_files[@]}"
+lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63 lib_import lib_lines driver_md" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
@@ -259,14 +271,35 @@ for run in ${runs}; do
         driver|driver_core63)
             # diagnostics (2026-11-17): mscouple's drivers under mpirun alone, without the manager (no
             # control file, so the scripts run to their end), with or without the stand-in on CPU 63;
-            # LAMMPS's logs in the run's directory, the drivers' records in seg00/
+            # LAMMPS's logs in the run's directory, the drivers' records in seg00/. From job J on (after
+            # 20905470) the MD driver runs through cluster/layout_probe.py, which records the array placement
+            # after the script
             [[ "${run}" != driver_core63 ]] || core63_start
             run_plain "${run}" "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
                 -np 1 python "${repo_root}/mscouple/driver.py" --peer dpd --run-dir "${out_dir}/${run}" --segment 0 \
                 --window 20 --lib "$(dirname "${gpu_lmp}")/liblammps.so.0" -- -log dpd.log "${gpu_opts[@]}" -in in.dpd \
-                : -np "${static_ranks}" python "${repo_root}/mscouple/driver.py" --peer md --run-dir "${out_dir}/${run}" \
+                : -np "${static_ranks}" python "${repo_root}/cluster/layout_probe.py" --layout layout.jsonl \
+                -- --peer md --run-dir "${out_dir}/${run}" \
                 --segment 0 --window 20 --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md
             core63_stop ;;
+        driver_md)
+            # diagnostic (2026-11-17): the driver for the MD peer only; the GPU peer as plain launches it
+            run_plain "${run}" "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" python "${repo_root}/cluster/layout_probe.py" --layout layout.jsonl \
+                -- --peer md --run-dir "${out_dir}/${run}" \
+                --segment 0 --window 20 --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
+        lib_import|lib_lines)
+            # diagnostics (2026-11-17): lib with the driver module imported first, or with the script
+            # issued line by line as the driver replays it (cluster/lib_md.py)
+            case "${run}" in
+                lib_import) lib_variant=(--import-driver) ;;
+                lib_lines)  lib_variant=(--lines) ;;
+            esac
+            run_plain "${run}" "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
+                -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                : -np "${static_ranks}" python "${repo_root}/cluster/lib_md.py" "${lib_variant[@]}" --layout layout.jsonl \
+                --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
         plain_monitor|plain_chunks|plain_chunks_monitor)
             # diagnostics (2026-11-17): plain's line on input variants with the fix's telemetry, with
             # the production in chunks of 20 exchanges, or both (variant_inputs above)
@@ -283,10 +316,11 @@ for run in ${runs}; do
             run_from="${saved_from}" ;;
         lib)
             # diagnostic (2026-11-16): plain, with the MD peer run by LAMMPS's Python module in one
-            # file call (cluster/lib_md.py), no driver: the library path without chunks or telemetry
+            # file call (cluster/lib_md.py), no driver: the library path without chunks or telemetry;
+            # from job J on (after 20905470) each rank records its array placement after the script (--layout)
             run_plain lib "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
                 -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
-                : -np "${static_ranks}" python "${repo_root}/cluster/lib_md.py" \
+                : -np "${static_ranks}" python "${repo_root}/cluster/lib_md.py" --layout layout.jsonl \
                 --lib "$(dirname "${cpu_lmp}")/liblammps.so.0" -- -log md.log -in in.md ;;
         lib_both)
             # diagnostic (2026-11-16): as lib, the GPU peer through the module too
