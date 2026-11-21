@@ -337,11 +337,13 @@ let a resubmitted job continue the previous one.
   time per exchange meets the accelerator's, and none is made once the
   CPU peer is the faster, inside your allocation as beyond it (past that
   point more ranks only make the accelerator wait less often, a few
-  percent of the cycle for about twice the CPUs). A growth beyond the
-  slots you hold, and a move back to a count already
-  measured, must also have been predicted for long enough that the time it
-  would have saved repays that cost (lazy capacity provisioning); a change
-  inside your allocation to a count not measured yet is made at once.
+  percent of the cycle for about twice the CPUs). A move back to a count
+  already measured must also have been predicted for long enough that the
+  time it would have saved repays that cost (lazy capacity provisioning).
+  A change to a count not measured yet is made at once inside your
+  allocation, and beyond it the slots are asked for at once (the run goes
+  on while they are acquired, and the saving is checked again when they
+  arrive); of two such changes the one inside your allocation goes first.
   Ranks you already hold are never given up to save resources, only when
   fewer are predicted, and then measured, to be faster (and once to probe
   the release direction, below). After each change the new count is compared with

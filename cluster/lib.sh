@@ -339,6 +339,8 @@ run_mscouple() {
 # output goes to coupling.log. run.json records the command, the exit code and the wall time from
 # mpirun's start to its exit, with state finished when mpirun exited 0 and every log the command
 # names ends with LAMMPS's total wall time. Kept and set aside as run_mscouple's runs are.
+# plain_prefix, when the caller sets it (e3.sh's plain_sized), is a command prefix of mpirun, an `env`
+# that takes variables out of its environment or adds some; run.json records it.
 run_plain() {
     local name="$1" bound="$2"
     shift 2
@@ -351,11 +353,12 @@ run_plain() {
     mkdir -p "${dir}"
     cp -RP "${run_from}"/* "${dir}/"
     t_launch="$(date +%s.%N)"
-    ( cd "${dir}" && timeout --kill-after=120 "${bound}" mpirun "$@" ) > "${dir}/coupling.log" 2>&1 || rc=$?
+    ( cd "${dir}" && timeout --kill-after=120 "${bound}" ${plain_prefix[@]+"${plain_prefix[@]}"} mpirun "$@" ) \
+        > "${dir}/coupling.log" 2>&1 || rc=$?
     t_exit="$(date +%s.%N)"
     echo "${rc}" > "${out_dir}/${name}.rc"
-    python - "${dir}" "${rc}" "${t_launch}" "${t_exit}" mpirun "$@" <<'PY'
-import json, pathlib, sys
+    PLAIN_PREFIX="${plain_prefix[*]-}" python - "${dir}" "${rc}" "${t_launch}" "${t_exit}" mpirun "$@" <<'PY'
+import json, os, pathlib, sys
 run, rc, t0, t1, cmd = pathlib.Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), sys.argv[5:]
 logs = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] in ("-log", "-l")]
 def complete(name):
@@ -370,6 +373,8 @@ if reason is None:
     reason = next((f"{name} has no total wall time" for name in logs if not complete(name)), None)
 record = dict(launcher="mpirun", state="finished" if reason is None else "failed", reason=reason, rc=rc,
               t_launch=t0, t_mpirun_exit=t1, wall_s=round(t1 - t0, 3), logs=logs, command=cmd)
+if os.environ.get("PLAIN_PREFIX"):
+    record["command_prefix"] = os.environ["PLAIN_PREFIX"]
 (run / "run.json").write_text(json.dumps(record, indent=1) + "\n")
 PY
     log "${name} rc ${rc}$( (( rc != 124 )) || echo ": ended at its bound")"

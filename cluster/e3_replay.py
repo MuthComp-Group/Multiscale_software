@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The controller of an E3 auto run, replayed offline: exactly, or in a closed loop.
 
-    python cluster/e3_replay.py DIR [--closed] [--lazy-off] [--timers-off] [--no-bursts] [--code PATH]
+    python cluster/e3_replay.py DIR [--closed] [--lazy-off] [--lazy-requests] [--timers-off] [--no-bursts] [--code PATH]
 
 DIR is an E3 directory (cluster/results/e3_<job id>). Every input comes from
 it: the auto run's manager.log (the consults, and the grid lines with the
@@ -63,7 +63,10 @@ cycles past the cycle read after the decision, as the manager places it.
 Prints the path, each decision and the wall time against the static run's,
 and the counts whose telemetry is modelled.
 
---lazy-off: the controller with Policy(lazy=False). --timers-off: with
+--lazy-off: the controller with Policy(lazy=False). --lazy-requests: with
+Policy(lazy_requests=True), a request for slots beyond those held waiting
+for the lazy gate as it did until 2026-11-19 (code from that day on; a no-op
+with earlier code, which always waited). --timers-off: with
 Policy(timers=False), the a/n + b family in place of the timer split
 (code from 2026-10-25 on). --no-bursts: in the
 closed loop, a measured count's windows farther than the CUSUM's decision
@@ -748,6 +751,7 @@ def main(argv):
     parser.add_argument("dir", type=pathlib.Path)
     parser.add_argument("--closed", action="store_true")
     parser.add_argument("--lazy-off", action="store_true")
+    parser.add_argument("--lazy-requests", action="store_true")
     parser.add_argument("--timers-off", action="store_true")
     parser.add_argument("--no-bursts", action="store_true")
     parser.add_argument("--code", type=pathlib.Path)
@@ -757,11 +761,15 @@ def main(argv):
     from mscouple import controller as C, grid, manager as M    # noqa: E402  the code replayed
     run = Run(args.dir, grid)
     switches = dict(lazy=False) if args.lazy_off else {}
+    if args.lazy_requests and hasattr(C.Policy, "lazy_requests"):
+        switches["lazy_requests"] = True    # code before 2026-11-19 gated every request already
     if args.timers_off and hasattr(C.Policy, "timers"):
         switches["timers"] = False      # code before 2026-10-25 has no timer split to switch off
     policy = C.Policy(**switches) if switches else None
     print(f"{args.dir.name}: mscouple from {pathlib.Path(C.__file__).resolve().parent}"
-          + (", lazy gate off" if args.lazy_off else "") + (", timer split off" if args.timers_off else ""))
+          + (", lazy gate off" if args.lazy_off else "")
+          + (", requests behind the lazy gate" if args.lazy_requests else "")
+          + (", timer split off" if args.timers_off else ""))
     return closed(run, C, M, policy, args.no_bursts) if args.closed else exact(run, C, M, policy)
 
 

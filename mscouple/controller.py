@@ -230,8 +230,8 @@ extrapolated. A release to m < n is made when
     H * LCB > transition cost,           and
     R(m) >= transition cost              (lazy capacity provisioning)
 
-(the lazy gate R: beyond the slots held and for a count already measured;
-see below), with q the one-sided
+(the lazy gate R: for a count already measured; see below), with q the
+one-sided
 quantile at the declared rate: Z, or, once the
 between-segment variance enters (it is pooled from few same-count pairs
 early in a run), the Student-t quantile at its Welch degrees of freedom
@@ -272,8 +272,8 @@ carries that measurement's own error, not the drift between segments,
 since it is compared with the accelerator's service measured with it;
 one anchored on, or compared with, a count measured at another time
 carries the drift too. R is the time
-a move the lazy gate gates (beyond the slots held, or to a count already
-measured; see below) would have saved while one was eligible (the first
+a move the lazy gate gates (to a count already measured; see below)
+would have saved while one was eligible (the first
 two gates), kept for the move rather than per count (a pick that wanders
 over a flat optimum region accrues one regret instead of splitting it),
 pooled over the picks on one side of the count running (a pick on the
@@ -302,7 +302,18 @@ it gates that count.
 Inside the slots held the lazy gate is waived for a count not measured
 yet (owner decision of 2026-10-08): held slots are free, so a change
 predicted significantly faster that repays its transition, and whose
-measurement informs the model, is not delayed for regret to accrue. It
+measurement informs the model, is not delayed for regret to accrue.
+Since 2026-11-19 (owner) it is waived for a count not measured yet beyond
+the slots held too: a request costs nothing until it is granted, the run
+goes on at the count held meanwhile, and the manager rechecks the saving
+when the slots arrive (saving_after_acquisition), so the wait for regret
+only delayed the request (by 38 s of E3 job 19401733's 611 s; its replay
+without the gate, cluster/e3_replay.py --closed --lazy-off, ran 7.8%
+shorter, and the 19 jobs replayed so on 2026-11-04 2.3 to 16.3%). Of two
+counts taken at once, one inside the slots held goes before one beyond
+them: it takes effect now, and the request follows from the count it
+leaves the run at (job 19401733's second growth: 242 inside the 254 slots
+held, where 286 needed another node; the regret decided that before). It
 still gates a move back to a count already measured, inside the slots
 held as beyond them: there it is the hysteresis between known
 alternatives whose predicted order drift and the imbalance calibration
@@ -1139,12 +1150,15 @@ class Policy:
     b_ms and g1_ms are priors, replaced by the run's own fits as soon as
     those are accepted. lazy, rollover and timers switch the lazy-capacity
     provisioning gate, the P1.3 rollover term and the timer-split CPU model
-    off for an ablation.
+    off for an ablation; lazy_requests switches the gate back on for a
+    count not measured yet beyond the slots held, the rule until 2026-11-19
+    (mscouple/tests/test_controller.py was written against it and sets it).
     """
 
     b_ms = 0.0        # prior for the CPU active-service floor
     g1_ms = 0.0       # prior for the accelerator's growth per CPU rank
     lazy = True       # a gated change waits until its accumulated regret repays the transition
+    lazy_requests = False   # True: a request for slots beyond those held waits for that gate too
     rollover = True   # fit a/n + b + c h(n) once three counts are observed
     timers = True     # split the CPU service by the LAMMPS Timer categories when the telemetry has them
 
@@ -3491,15 +3505,24 @@ class Controller:
             point = fastest([s for s in scored if s[1] <= best_model + tie])
         # the fastest count whose saving is significant and repays its transition (and, beyond the
         # slots held, the saving the acquisition defers); among them the counts the lazy gate waits
-        # for: beyond the slots held, and inside them a count already measured (a move back to a
-        # known alternative); a count inside the slots held not measured yet is taken at once (owner
-        # decision of 2026-10-08)
+        # for: a count already measured (a move back to a known alternative), inside the slots held
+        # as beyond them. A count not measured yet is taken at once: inside the slots held since the
+        # owner decision of 2026-10-08, and beyond them since 2026-11-19 (owner: a request costs
+        # nothing until it is granted, and the manager rechecks the saving then,
+        # saving_after_acquisition, so the wait for regret only delayed it: by 38 s of E3 job
+        # 19401733's 611 s). Of the counts taken at once one inside the slots held goes first: it
+        # takes effect now, and the request follows from the count it leaves the run at (the regret
+        # arbitrated this before: job 19401733's second growth took 242 inside the 254 slots held
+        # while 286, which needed another node, had accrued 2 s of its 20 s)
         eligible = [s for s in scored if s[8][0] and s[8][1]]
 
         def waits(item):
-            return item[0] > held or item[0] in observed
+            # lazy_requests: the rule until 2026-11-19, every count beyond the slots held gated too
+            # (no count not gated then lies beyond them, and free below is as it was)
+            return item[0] in observed or (self.policy.lazy_requests and item[0] > held)
 
-        free = fastest([s for s in eligible if not waits(s)])
+        free = (fastest([s for s in eligible if not waits(s) and s[0] <= held])
+                or fastest([s for s in eligible if not waits(s)]))
         lazy = fastest([s for s in eligible if waits(s)])
         # lazy capacity provisioning (ski rental) for the moves it gates: the time the move
         # would have saved, accrued at each stationary consult with the saving of the count it
@@ -3700,8 +3723,9 @@ class Controller:
             if point is not None and point[0] != m:
                 detail["point_pick"] = point[0]
             if not waits(chosen):
-                # a count inside the slots held not measured yet: the lazy gate is waived, and
-                # the regret recorded is the gated move's, when there is one
+                # a count not measured yet (inside the slots held, or beyond them since
+                # 2026-11-19): the lazy gate is waived, and the regret recorded is the gated
+                # move's, when there is one
                 detail["lazy_waived"] = True
                 if lazy is not None:
                     detail["lazy_pick"] = lazy[0]

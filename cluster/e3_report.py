@@ -8,7 +8,9 @@ DIR is an E3 directory (cluster/results/e3_<job id>) with the runs `auto`
 count) and `static` (md ranks on the job's node for the whole run, by
 default the count -np auto starts at), and `plain` when E3_RUNS names it
 (the static run's line under mpirun alone, no mscouple; run_plain in
-cluster/lib.sh). The
+cluster/lib.sh), or with `plain_sized` alone (plain's line at the count
+the growth reaches, over the nodes of a job that reserved them from the
+start: cluster/job_e3_sized.slurm; its nodes and slots in sized.json). The
 inputs: the scripts' run lines as scaled (inputs.diff). Per run: its state
 with the reason it ended, the end of its output when it failed, and per
 segment the md ranks, the nodes each peer ran on, the steady telemetry
@@ -59,7 +61,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import e1_report as e1      # noqa: E402  the segment table, failure lines, satellite records
 e0, sr = e1.e0, e1.sr
 
-RUNS = ("auto", "static", "plain")
+RUNS = ("auto", "static", "plain", "plain_sized")
+PLAIN = ("plain", "plain_sized")     # runs under mpirun alone (run_plain, cluster/lib.sh)
 STAMP = r"^\[manager [\d:]+\] "
 # mpirun's binding report (--report-bindings, --display bind)
 BOUND = re.compile(r"\brank (\d+) bound to (\S+)", re.I)
@@ -151,6 +154,11 @@ def plain_run(d, run, exchanges, bad):
     bound = dict(BOUND.findall(sr.text(run / "coupling.log")))
     if bound:
         print(f"  {len(bound)} ranks bound to cores; rank 0, the GPU peer: {bound.get('0', '?')}")
+    sized = (sr.load_json(d / "sized.json") or {}) if run.name == "plain_sized" else {}
+    if sized.get("hosts"):
+        print(f"  {sized.get('ranks')} md ranks and the GPU peer over {sized.get('nodes')} node(s), "
+              f"{sized.get('slots')} slots of {sized.get('cpus')} CPUs: "
+              + ", ".join(f"{h} {slots}" for h, _, slots in sized["hosts"]))
     per = 1000.0 / exchanges if exchanges else None     # seconds over the run -> ms per exchange
     dangerous, errors = 0, 0
     for log in state.get("logs") or ("dpd.log", "md.log"):
@@ -422,14 +430,16 @@ def main(argv):
     for name in RUNS:
         run = d / name
         if not run.is_dir():
-            if name == "plain" and name not in (settings.get("runs") or ()):
+            if name in PLAIN and name not in (settings.get("runs") or ()):
                 continue        # not asked for (E3_RUNS), as in every job before 2026-11-09
+            if "plain_sized" in (settings.get("runs") or ()) and name not in settings["runs"]:
+                continue        # the sized launch's own job runs nothing else
             print(f"\n{name}: not run")
             if name in (settings.get("runs") or RUNS):
                 bad.append(f"{name} (not run)")
             continue
         loop_s[name] = md_loop_s(run)
-        if name == "plain":
+        if name in PLAIN:
             walls[name], ends[name] = plain_run(d, run, settings.get("exchanges"), bad)
             continue
         state = sr.load_json(run / "run.json") or {}
@@ -604,6 +614,11 @@ def main(argv):
         print(f"  plain: wall {plain_wall:.0f} s{unfinished('plain')}, mpirun alone at "
               f"{settings.get('static_ranks', '?')} md ranks"
               + (f"; CPU-hours {cpus * plain_wall / 3600:.1f}" if cpus else ""))
+    sized_wall, sized = walls.get("plain_sized"), sr.load_json(d / "sized.json") or {}
+    if sized_wall is not None:
+        print(f"  plain_sized: wall {sized_wall:.0f} s{unfinished('plain_sized')}, mpirun alone at "
+              f"{settings.get('sized_ranks', sized.get('ranks', '?'))} md ranks on {sized.get('nodes', '?')} node(s)"
+              + (f"; CPU-hours {sized['cpus'] * sized_wall / 3600:.1f}" if sized.get("cpus") else ""))
     if auto_wall and static_wall and not unfinished("auto") and not unfinished("static"):
         print(f"  auto against static: {static_wall / auto_wall:.2f}x faster ({static_wall - auto_wall:.0f} s saved)")
         exchanges = settings.get("exchanges")
@@ -637,8 +652,10 @@ def main(argv):
     wait = queue_wait(d)
     if wait:
         hours, rest = divmod(int(wait[0]), 3600)
+        asked = (f"{sized['cpus']} CPUs on {sized.get('nodes')} nodes" if sized.get("cpus") and sized_wall is not None
+                 else f"{cpus} CPUs" if cpus else "its node")
         print(f"  this job waited {hours}:{rest // 60:02d}:{rest % 60:02d} in the queue for "
-              f"{f'{cpus} CPUs' if cpus else 'its node'} and one GPU (submitted {wait[1]}, started {wait[2]}); "
+              f"{asked} and one GPU (submitted {wait[1]}, started {wait[2]}); "
               f"the auto run's satellite waits are inside its wall")
     print()
     blind = "; ".join(f"{name} {', '.join(segs)}" for name, segs in unchecked.items() if segs)

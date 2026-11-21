@@ -34,6 +34,19 @@
 #           static run goes in chunks of the 20-exchange starting window and
 #           was 5% slower per exchange than auto's 62-rank segment in job
 #           19401733. Not in the default E3_RUNS: E3_RUNS=plain runs it alone.
+#   plain_sized  the ordinary launch sized from the start (2026-11-19, after
+#           the paper's final read): plain's line at E3_SIZED md ranks (242,
+#           where the paper's run ended) over every node of the job, which
+#           cluster/job_e3_sized.slurm asks for as the static job the growth
+#           stands in for (the GPU node and three CPU nodes, the request
+#           cluster/queue_survey.sh probed). mpirun starts the ranks over ssh
+#           from a hostfile, as mscouple's manager starts a segment over
+#           several nodes (sized_launch below), the first node one slot short,
+#           so the ranks take the cores of an mscouple segment at that count
+#           on these nodes. It measures what the paper predicted until then
+#           (412 s at 242 ranks) and, submitted with an auto job, the queue
+#           wait of the larger reservation on the same day. It runs alone in
+#           its job (E3_RUNS=plain_sized, the job script's default).
 #   plain_heap, lib, lib_both  diagnostics of the 2.9% pair-time gap
 #           between plain and static (2026-11-16): plain's line with LAMMPS's
 #           arrays taken from the heap (glibc's mmap threshold at 32 MiB), and
@@ -89,13 +102,22 @@
 # coupling.log (--report-bindings, or --display bind with Open MPI 5).
 #
 # Environment: E3_DIR (default cluster/results/e3_<job id>), E3_RUNS (default
-# "auto static"; any of auto, static, plain, plain_heap, lib, lib_both, plain_monitor,
+# "auto static"; any of auto, static, plain, plain_sized, plain_heap, lib, lib_both, plain_monitor,
 # plain_chunks, plain_chunks_monitor, plain_core63, driver, driver_core63, lib_import, lib_lines,
 # driver_md, plain_mmap, lib_mmap, driver_mmap and plain_alloc, in the order given), E3_PROBE (default 0; 1 runs
 # cluster/proc_probe.py beside the runs other than auto and static),
 # E3_EXCHANGES (default 50000; a multiple of the scripts'
 # run lines over their 10,000 exchanges), E3_STATIC (md ranks of the static
-# and plain runs, default the derived start the auto run launches at) and
+# and plain runs, default the derived start the auto run launches at),
+# E3_SIZED (md ranks of plain_sized, default 242), E3_SIZED_BOUND_MS (its
+# bound, default 15 ms per exchange plus 5 minutes), E3_PROFILES (default 0;
+# 1 switches on the scripts' own velocity profile output in the copies every
+# run of the job reads: the lines `compute cc1`, `compute mychunk` and the
+# vx `fix ... ave/chunk ... file` that example_couette carries commented out
+# and example_couette_wide carries switched on, uncommented in inputs/ and
+# shown in inputs.diff; the profiles land beside each run's logs, one file
+# per segment under mscouple, and such a job's timings are not compared with
+# those of jobs without them) and
 # E3_INPUTS (the directory of in.md, in.dpd and their data, default
 # example_couette). A run an earlier job with the same E3_DIR finished is kept
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
@@ -111,33 +133,58 @@ runs="${E3_RUNS:-auto static}"
 exchanges="${E3_EXCHANGES:-50000}"
 static_ranks="${E3_STATIC:-}"
 bound_ms="${E3_BOUND_MS:-75}"
-for value in "${exchanges}" "${bound_ms}" ${static_ranks:+"${static_ranks}"}; do
+sized_ranks="${E3_SIZED:-242}"
+sized_bound_ms="${E3_SIZED_BOUND_MS:-15}"
+profiles="${E3_PROFILES:-0}"
+for value in "${exchanges}" "${bound_ms}" "${sized_ranks}" "${sized_bound_ms}" ${static_ranks:+"${static_ranks}"}; do
     [[ "${value}" =~ ^[0-9]+$ ]] || { echo "e3.sh: '${value}' is not a whole number (E3_* settings)" >&2; exit 1; }
 done
+[[ "${profiles}" == 0 || "${profiles}" == 1 ]] || { echo "e3.sh: E3_PROFILES is 0 or 1, not '${profiles}'" >&2; exit 1; }
 stamp="${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}"
 lib_init "${E3_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/results/e3_${stamp}}" e3
 source_dir="$(cd "${E3_INPUTS:-${repo_root}/example_couette}" && pwd)"
 [[ -f "${source_dir}/in.md" && -f "${source_dir}/in.dpd" ]] || { log "no in.md and in.dpd in ${source_dir}"; exit 1; }
 
 job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc_nogrow.json alloc_grow.json
-           settings.json report.txt satellite_nodes.txt satellites.txt inputs.diff)
+           settings.json report.txt satellite_nodes.txt satellites.txt inputs.diff hosts.plain_sized sized.json)
 lib_keep_earlier "${job_files[@]}"
-# the md ceiling and derived start of this job; the start is the static run's default count
-lib_ceiling
+# the md ceiling and derived start of this job; the start is the static run's default count. A job that
+# runs plain_sized alone needs neither, and mscouple's allocation reads the nodes of one job, not the
+# parts of a heterogeneous one
+if [[ "${runs}" == plain_sized ]]; then
+    ceiling=0
+    start=0
+else
+    lib_ceiling
+fi
 static_ranks="${static_ranks:-${start}}"
 # before the copy below rewrites inputs/: a refused resubmission leaves the kept runs' copy as it was
-python -c 'import json, sys; json.dump(dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split()))), open(sys.argv[5], "w"), indent=1)' \
-    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json"
-lib_guard_settings "auto static plain plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63 lib_import lib_lines driver_md plain_mmap lib_mmap driver_mmap plain_alloc" "${job_files[@]}"
+# (sized_ranks and profiles are recorded only where they apply, so the settings of the jobs before
+# 2026-11-19 compare as they did)
+python -c 'import json, sys
+s = dict(zip(("inputs", "exchanges", "static_ranks", "runs"), (sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4].split())))
+if "plain_sized" in s["runs"]:
+    s["sized_ranks"] = int(sys.argv[6])
+if sys.argv[7] == "1":
+    s["profiles"] = True
+json.dump(s, open(sys.argv[5], "w"), indent=1)' \
+    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json" "${sized_ranks}" "${profiles}"
+lib_guard_settings "auto static plain plain_sized plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63 lib_import lib_lines driver_md plain_mmap lib_mmap driver_mmap plain_alloc" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
 # from the 10,000 exchanges example_couette runs (owner decision 5) to E3_EXCHANGES;
 # the files they read (read_data, read_restart, include, molecule) are linked.
 run_from="${out_dir}/inputs"
-python - "${source_dir}" "${run_from}" "${exchanges}" "${out_dir}/inputs.diff" <<'PY'
+python - "${source_dir}" "${run_from}" "${exchanges}" "${out_dir}/inputs.diff" "${profiles}" <<'PY'
 import difflib, os, pathlib, re, sys
 src, dst, exchanges, diff_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+profiles = sys.argv[5] == "1"
 SOURCE_EXCHANGES = 10000
+# E3_PROFILES=1: the scripts' own velocity profile output, commented out in example_couette and switched
+# on in example_couette_wide: the chunk computes and the vx fix ave/chunk that writes a file
+PROFILE_OFF = re.compile(r"(?m)^#[ \t]*((?:compute[ \t]+(?:cc1|mychunk)|fix[ \t]+\S+[ \t]+all[ \t]+ave/chunk[ \t]+.*\bvx\b)[ \t].*)$")
+PROFILE_ON = (("compute cc1", re.compile(r"(?m)^[ \t]*compute[ \t]+cc1[ \t]")),
+              ("fix ... ave/chunk ... vx ... file", re.compile(r"(?m)^[ \t]*fix[ \t]+\S+[ \t]+all[ \t]+ave/chunk[ \t].*\bvx\b.*\bfile[ \t]+\S+")))
 dst.mkdir(parents=True, exist_ok=True)
 diff, needed = [], set()
 for name in ("in.md", "in.dpd"):
@@ -149,6 +196,13 @@ for name in ("in.md", "in.dpd"):
     if steps * exchanges % SOURCE_EXCHANGES:
         sys.exit(f"e3.sh: {name}: run {steps} does not scale to {exchanges} exchanges")
     new = text[:runs[0].start(2)] + str(steps * exchanges // SOURCE_EXCHANGES) + text[runs[0].end(2):]
+    if profiles:
+        new = PROFILE_OFF.sub(r"\1", new)
+        for what, pattern in PROFILE_ON:
+            found = len(pattern.findall(new))
+            if found != 1:
+                sys.exit(f"e3.sh: E3_PROFILES=1: {src / name} has {found} lines '{what}' once its commented "
+                         f"profile lines are switched on; expected one")
     (dst / name).write_text(new)
     diff += difflib.unified_diff(text.splitlines(True), new.splitlines(True), str(src / name), str(dst / name))
     for m in re.finditer(r"(?m)^\s*(?:read_data|read_restart|include|molecule\s+\S+)\s+(\S+)", text):
@@ -167,14 +221,16 @@ PY
 
 lib_provenance mscouple/*.py mscouple/src/* "${source_dir#"${repo_root}/"}"/in.* "${run_from}"/in.* cluster/env.sh \
     cluster/lib.sh cluster/e3.sh cluster/e3_report.py cluster/e1_report.py cluster/e0_report.py cluster/size_report.py \
-    cluster/job_e3.slurm
+    cluster/job_e3.slurm cluster/job_e3_sized.slurm cluster/sized_hosts.py
 lib_load_sampler
 trap lib_stop_sampler EXIT
 e3_start="$(date +%Y-%m-%dT%H:%M:%S)"     # sacct's window for the satellites
 
 bound=$(( exchanges * bound_ms / 1000 + 600 ))
+sized_bound=$(( exchanges * sized_bound_ms / 1000 + 300 ))
 log "E3: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${runs}; md rank ceiling ${ceiling}," \
-    "derived start ${start} on this job; static and plain at ${static_ranks}; each run bounded at ${bound} s"
+    "derived start ${start} on this job; static and plain at ${static_ranks}; each run bounded at ${bound} s" \
+    "(plain_sized: ${sized_ranks} md ranks, bounded at ${sized_bound} s); profile output $( (( profiles )) && echo on || echo "as the scripts have it")"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
 # each rank's cores in coupling.log, the md ranks on a satellite included (Open MPI 5
 # replaced --report-bindings with --display bind)
@@ -235,6 +291,65 @@ probe_stop() {
         wait "${probe_pid}" 2>/dev/null || true
         probe_pid=
     fi
+}
+
+# sized_launch (2026-11-19): what plain_sized's mpirun needs to start ranks on every node of this job, as
+# mscouple's manager starts a segment that reaches satellite nodes (SlurmPool.launch, mscouple/elastic.py):
+# a hostfile (cluster/sized_hosts.py: this node first, one slot short), the prefix of the mpirun in use
+# when its remote daemon lives there, every remote daemon started over ssh from this node, the job step's
+# variables out of mpirun's environment (they select Slurm's launcher, which reaches one part of a
+# heterogeneous job at most), and the variables the remote ranks need forwarded. Sets sized_opts (mpirun
+# options) and plain_prefix (run_plain's command prefix), and logs an ssh into each other node first, as
+# the manager checks its first satellite. Returns 1, logged and with plain_sized.rc 1, when the job's
+# nodes cannot be read or do not place the ranks.
+sized_launch() {
+    local line prefix name host listed delim answer forwarded=()
+    if ! line="$(python "${repo_root}/cluster/sized_hosts.py" "${out_dir}" "${sized_ranks}" 2>&1)"; then
+        log "plain_sized not run: ${line}"
+        echo 1 > "${out_dir}/plain_sized.rc"
+        return 1
+    fi
+    log "plain_sized: ${line}"
+    sized_opts=(--hostfile "${out_dir}/hosts.plain_sized")
+    prefix="$(dirname "$(dirname "$(readlink -f "$(command -v mpirun)")")")"
+    if [[ -e "${prefix}/bin/prted" || -e "${prefix}/bin/orted" ]]; then
+        sized_opts+=(--prefix "${prefix}")
+    fi
+    plain_prefix=(env)
+    while IFS= read -r name; do
+        plain_prefix+=(-u "${name}")
+    done < <(compgen -e | grep -E '^(SLURM_|SLURMD_|PMI_|OMPI_MCA_plm|OMPI_MCA_ras|PMIX_)' | grep -v '^PMIX_MCA_' || true)
+    plain_prefix+=(OMPI_MCA_plm_rsh_no_tree_spawn=1 PRTE_MCA_plm_ssh_no_tree_spawn=1)
+    for name in PATH LD_LIBRARY_PATH PYTHONPATH OMP_NUM_THREADS CUDA_VISIBLE_DEVICES; do
+        if [[ "$(declare -p "${name}" 2>/dev/null)" == "declare -x "* ]]; then
+            forwarded+=("${name}")
+        fi
+    done
+    if [[ -n "${OMPI_MCA_mca_base_env_list+set}" ]]; then
+        # Open MPI aborts an mpirun that combines -x with this list: the names join the list instead
+        delim="${OMPI_MCA_mca_base_env_list_delimiter:-;}"
+        listed="${OMPI_MCA_mca_base_env_list}"
+        for name in "${forwarded[@]}"; do
+            case "${delim}${listed}${delim}" in
+                *"${delim}${name}${delim}"*|*"${delim}${name}="*) ;;
+                *) listed="${listed:+${listed}${delim}}${name}" ;;
+            esac
+        done
+        plain_prefix+=("OMPI_MCA_mca_base_env_list=${listed}")
+    else
+        for name in "${forwarded[@]}"; do
+            sized_opts+=(-x "${name}")
+        done
+    fi
+    while read -r host _ <&3; do
+        answer="$(ssh -o BatchMode=yes -o ConnectTimeout=15 -o LogLevel=INFO "${host}" "sh -c 'echo ok \$(ulimit -l)'" \
+                  2>&1 < /dev/null | tail -1 || true)"
+        if [[ "${answer}" == ok* ]]; then
+            log "plain_sized: ssh to ${host} works; locked-memory limit there: ${answer#ok }"
+        else
+            log "plain_sized: ssh to ${host} did not answer (${answer:-no output}); the launch is tried all the same"
+        fi
+    done 3< <(tail -n +2 "${out_dir}/hosts.plain_sized")
 }
 
 # variant_inputs NAME MONITOR CHUNKS: out_dir/inputs_NAME, a copy of the run's inputs (links kept) whose
@@ -310,6 +425,15 @@ for run in ${runs}; do
             run_plain plain "${bound}" "${mpi_opts[@]}" "${bindings[@]}" \
                 -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
                 : -np "${static_ranks}" "${cpu_lmp}" -log md.log -in in.md ;;
+        plain_sized)
+            # the ordinary launch sized from the start (2026-11-19): plain's line at E3_SIZED md ranks
+            # over every node of this job, started as sized_launch (above) sets it up
+            if sized_launch; then
+                run_plain plain_sized "${sized_bound}" "${sized_opts[@]}" "${mpi_opts[@]}" "${bindings[@]}" \
+                    -np 1 "${gpu_lmp}" -log dpd.log "${gpu_opts[@]}" -in in.dpd \
+                    : -np "${sized_ranks}" "${cpu_lmp}" -log md.log -in in.md
+            fi
+            plain_prefix=() ;;
         plain_heap)
             # diagnostic (2026-11-16): plain with glibc's mmap threshold at its 32 MiB maximum, so that
             # LAMMPS's arrays come from the heap, which transparent huge pages can back, and not from

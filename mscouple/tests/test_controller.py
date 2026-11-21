@@ -43,6 +43,13 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from mscouple import controller, monitor  # noqa: E402
 
+# These tests were written against the lazy gate as it stood until 2026-11-19, when a growth
+# beyond the slots held waited for it as a move back to a measured count does, and they exercise
+# the gate's bookkeeping through such growths. Policy.lazy_requests keeps that rule for them;
+# the default since then (a request does not wait) is checked by replaying E3 job 19401733
+# (cluster/e3_replay.py), not here.
+controller.Policy.lazy_requests = True
+
 CONTROLLER = pathlib.Path(__file__).resolve().parent.parent / "controller.py"
 
 A_MS, B_MS, G_MS = 74.0, 5.0, 27.0   # cpu_active(n) = A/n + B, accelerator G

@@ -18,6 +18,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `job_e0.slurm`, `e0.sh`, `e0_report.py` | E0, the static calibration sweep: the example widened 5x at seven md counts chosen by grid shape plus the ceiling as baseline, three seeds as an array job, each run in four same-count segments; noise as the controller measures it, drift, fits and static baselines, `results/e0_<array job id>/`. |
 | `job_e1.slurm`, `e1.sh`, `e1_report.py` | E1, the mechanism smoke on `example_couette` as written: a fixed schedule 60 -> 32 -> 60 md ranks on one node, then 60 -> 126 -> 60 growing through satellite jobs, `results/e1_<job id>/`. |
 | `job_e3.slurm`, `e3.sh`, `e3_report.py`, `e3_preflight.sh` | E3, the final goal: `example_couette` at 50,000 exchanges (only its run lines scaled), first as the user runs it (`-np auto`, growth on, the controller choosing every count), then the count `-np auto` starts at (62) on one node as the baseline, `results/e3_<job id>/`; its login-node pre-flight. `E3_INPUTS=example_couette_wide` with `E3_EXCHANGES=100000`, `E3_BOUND_MS=150` and `--time=05:15:00` runs the wide case (section 8's lines); with the defaults alone its static run ends at the 75 ms bound. |
+| `job_e3_sized.slurm`, `sized_hosts.py` | E3's sized ordinary launch (2026-11-19): `mpirun` alone at 242 md ranks on the GPU node and three CPU nodes reserved from the start, a heterogeneous job (run `plain_sized` of `e3.sh`); submitted with an auto job (section 8, runs after the paper's final read). |
 | `e3_replay.py` | The controller of an E3 auto run replayed offline: exactly (every recorded consult through a given code, compared with the run's decision) or in a closed loop (the code's own path and wall time on the run's telemetry, counts it never ran modelled). |
 | `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
@@ -617,6 +618,83 @@ two processes with f 80 bytes past x, whose stores to f[j] alias loads of
 x[j+3], counted the most (11.7 and 14.4). The diagnosis is closed;
 REALLOCATION.md, Status 2026-11-17 to 2026-11-18, has the record; the
 paper does not mention the gap (owner: an accident of memory layout).
+
+### Runs after the paper's final read (2026-11-19)
+
+The final read of the paper (`manuscript/final_read_2026-11-19.md`) found
+one run of one case too little, and the owner accepted the runs it asks
+for. They are all runs of one revision, the commit pushed for them: the
+controller files a request for slots as soon as its gain test passes
+(REALLOCATION.md, Status 2026-11-19), and nothing in C++ changed, so
+`git pull --ff-only` suffices (no rebuild). Run from the repository root.
+
+**A pair a day, on three to five days** (any hour; submit the two together,
+so both wait in the same queue):
+
+```bash
+E3_RUNS="auto plain" sbatch --time=01:15:00 cluster/job_e3.slurm   # job B: the auto run, then the ordinary launch on its node (about 35 min)
+sbatch cluster/job_e3_sized.slurm                                  # job A: the ordinary launch at 242 md ranks on four nodes (about 10 min)
+```
+
+Job B is the paper's comparison, repeated: the same node runs the auto run
+and the one-node ordinary launch. The time limit is the same on every day
+because the satellites ask for the job's time left. Job A
+(`job_e3_sized.slurm`, run `plain_sized` of `e3.sh`) is the launch of a user
+who knows the count and reserves its nodes: `mpirun` alone at 242 md ranks
+on the GPU node and three CPU nodes, a heterogeneous job with the request
+`queue_survey.sh` probed. It measures what the paper predicted (412 s) and
+the larger reservation's queue wait on the day of the auto run; each
+report prints its job's wait. The prediction took the auto run's step at
+242 ranks, where mscouple's driver had shifted the z cuts (242 = 11x11x2
+splits the non-periodic z) and balanced the hosts along x; the ordinary
+launch has LAMMPS's default cuts, as the user's script asks, so it may
+come out slower than 412 s, which is a result and not a fault of the job. `e3.sh` writes the nodes and slots to
+`hosts.plain_sized` and `sized.json` (`cluster/sized_hosts.py`: the GPU node
+first and one slot short, so the ranks take the cores of an mscouple
+segment at that count), logs an ssh into each CPU node, and starts the
+ranks over ssh as mscouple starts a segment over satellites. If the job's
+log (`e3-sized-<A>.out`, `e3.log`) says the nodes could not be read, send
+`slurm_env.txt` and `scontrol.txt` of the directory: the script reads the
+parts of a heterogeneous job from `SLURM_JOB_NODELIST_HET_GROUP_<i>` and
+`SLURM_JOB_CPUS_PER_NODE_HET_GROUP_<i>`, else from `scontrol.txt`, and
+no heterogeneous job has run a launch here before.
+
+**Once: mscouple at a fixed count against the ordinary launch**, on one
+node (the static run of the paper's Section 6.4; about 45 min):
+
+```bash
+E3_RUNS="static plain" sbatch --time=01:15:00 cluster/job_e3.slurm   # job S
+```
+
+**Once: the velocity profiles** of the auto run and the ordinary launch
+(the physics check). `E3_PROFILES=1` switches on the scripts' own profile
+lines in the copies the runs read (`compute cc1`, `compute mychunk` and the
+vx `fix ... ave/chunk ... file`, commented out in `example_couette`;
+`inputs.diff` shows them), so `plain/v_md.out` and `plain/v_dpd.out` hold
+the ordinary launch's profiles and `auto/seg<k>/v_md.out`, `v_dpd.out` the
+auto run's, one file per segment (a relaunch starts the time averages
+anew). Its timings are not compared with the other jobs':
+
+```bash
+E3_RUNS="auto plain" E3_PROFILES=1 sbatch --time=01:15:00 cluster/job_e3.slurm   # job C
+```
+
+**Once: the wide case**, the second workload (`example_couette_wide`,
+below; its scripts have the profile lines switched on already). The
+ordinary launch at 62 ranks has not been measured there; at the 110-125 ms
+per exchange predicted it takes 3 to 3.5 hours, the auto run 20 to 30
+minutes:
+
+```bash
+E3_RUNS="auto plain" E3_INPUTS=example_couette_wide E3_EXCHANGES=100000 E3_BOUND_MS=150 sbatch --time=05:15:00 cluster/job_e3.slurm   # job D
+```
+
+Copy each directory back as below (`rsync`, without the trajectories). A
+sized launch of the wide case (`E3_SIZED=<the count job D ended at>`,
+`E3_INPUTS` and `E3_EXCHANGES` as for job D, `E3_SIZED_BOUND_MS=30`,
+`--time=01:15:00`, and the CPU part's `--nodes` raised in a copy of
+`job_e3_sized.slurm`: sbatch's own options reach the first part only)
+needs about sixteen nodes at once and is optional.
 
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10

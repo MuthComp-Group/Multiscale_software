@@ -214,6 +214,82 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-11-19, after the paper's final read: the request rule and more runs
+
+The final read of the paper (`manuscript/final_read_2026-11-19.md`: my
+read and two referee reads that saw only the paper) found one run of one
+case too little. The owner accepted its recommendations the same day:
+add runs, let a request for slots go out without the persistence
+requirement, keep the static run as the control of Section 6.4 only.
+
+- **The request rule (`mscouple/controller.py`, `consult`).** The
+  persistence requirement (the lazy gate) now gates only a move back to a
+  count already measured. A count not measured yet is taken as soon as its
+  gain test passes, inside the slots held (as since 2026-10-08) and now
+  beyond them too.
+  - Why: a request costs nothing until it is granted, the run goes on at
+    the count held meanwhile, and the manager rechecks the saving when the
+    slots arrive (`saving_after_acquisition`). The wait only delayed the
+    request: 38 s in job 19401733 (first eligible at exchange 617, filed
+    at 2,122), 2.3-16.3% of the wall time in the closed-loop replays of 19
+    jobs (Status 2026-11-04), and both referees asked what it buys.
+  - Of two counts taken at once, one inside the slots held goes before
+    one beyond them: it takes effect now, and the request follows from the
+    count it leaves the run at. The regret decided this before: job
+    19401733's second growth took 242 inside the 254 slots held while 286,
+    which needed another node, had accrued 2 s of its 20 s. Without this
+    order the run would have waited at 190 ranks for that node.
+  - `Policy.lazy_requests = True` gives the rule as it was (an ablation
+    switch like `lazy`, `rollover` and `timers`; `cluster/e3_replay.py
+    --lazy-requests`).
+  - Replays on job 19401733, the only auto run with full records kept
+    here. Exact, the new rule: the 41 lazy holds of the 62-rank segment
+    become "change 62 -> 190", and every other consult decides as the run
+    did (242 at the second growth, the holds at 242 against 286 and 322).
+    Exact with `--lazy-requests`: 93 consults as the run, 10 the same with
+    other numbers, none otherwise, as with the run's own code. Closed
+    loop: 575.7 s with the new rule (the path and time of `--lazy-off`),
+    624.5 s with `--lazy-requests` (the reference of the paper's Table 4);
+    a/n + b in place of the timer split now ends 1.8% later (586.0 s),
+    where it ended 0.6% sooner behind the old rule.
+  - How much the earlier request gains on the cluster depends on when the
+    scheduler starts the satellite (a backfill pass may start it no
+    sooner); the replay assumes the same wait after the request.
+  - Unit tests: `mscouple/tests/test_controller.py` sets
+    `Policy.lazy_requests = True`, because its tests exercise the gate's
+    bookkeeping through growths beyond the slots held; with the switch the
+    selection is the old expression exactly. The new default is covered by
+    the replays above, not by a unit test (none added, none run: owner's
+    rules of 2026-10-15 and 2026-10-26).
+  - `mscouple/README.md` describes the rule. The paper still describes
+    revision 8f0e11af and its run until the new runs replace them; its
+    Table 4 replays that revision's code (`manuscript/replay_ablations.py`
+    exports it), so the audit is unaffected.
+
+- **Runs** (commands in `cluster/README.md`, section 8, "Runs after the
+  paper's final read"). All of the revision pushed for them, so the paper
+  can report every run of its revision.
+  - B, on three to five days: `E3_RUNS="auto plain"`, the auto run and the
+    ordinary one-node launch on one node.
+  - A, with each B: `cluster/job_e3_sized.slurm`, the ordinary launch at
+    242 md ranks on four nodes reserved from the start (run `plain_sized`
+    of `e3.sh`, `cluster/sized_hosts.py`). It replaces the predicted 412 s
+    and gives the larger reservation's queue wait on the same day.
+  - S, once: `E3_RUNS="static plain"`, mscouple at a fixed count against
+    the ordinary launch on one node.
+  - C, once: `E3_PROFILES=1` with `E3_RUNS="auto plain"`: the scripts' own
+    velocity profile lines switched on in the copies the runs read
+    (example_couette carries them commented out; example_couette_wide has
+    had them on in every run).
+  - D, once: `example_couette_wide` with `E3_RUNS="auto plain"`. Its
+    ordinary launch at 62 ranks has never been measured.
+- **Not validated here.** The sized launch has not run: a heterogeneous
+  job has only been probed empty on Palmetto (`queue_survey.sh`). Its host
+  list was checked against made-up environments, its launch options
+  against the manager's line of job 19401733 (the same hostfile, prefix
+  and forwarded variables), and the report on a stand-in directory. No
+  smoke run and no unit test was run (owner's rules).
+
 ## Status 2026-11-17, the gap arises under the driver (job 20750317)
 
 Job G ran as 20750317 on node0373 (code 8cd799d7, 10,000 exchanges per run,
