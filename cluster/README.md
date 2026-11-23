@@ -730,15 +730,24 @@ node as fully allocated. Then the released code runs as it would have: the
 per-host test after the growth, the replacement on other nodes (the slow
 node's class excluded), and the growth that follows.
 
-Check on the login node that the node is free before submitting (`idle`, or
-`mix` with free cores; a job starts after its queue wait, so the state at
-submission is a hint, not a promise):
+A node's state at submission is a poor guide, since a job starts after its
+queue wait (node0422, node0611 and node0612 were all fully allocated when job
+21797303 was submitted on 23 Nov). `E3_FIRST_NODES_WAIT=<minutes>` makes the
+job wait, holding its node, until one of the named nodes has free cores,
+looking once a minute, before the auto run starts (it starts at the limit
+either way); the time limit must allow for the wait. Every node of the slow
+types, and when the job holding node0422 ends:
 
 ```bash
-sinfo -N -n node0422,node0611,node0612 -o '%N %T %C %f'
-E3_RUNS="auto plain" E3_FIRST_NODES=node0422 sbatch --time=01:15:00 cluster/job_e3.slurm   # job R1: slower cores
-E3_RUNS="auto plain" E3_FIRST_NODES=node0611,node0612 sbatch --time=01:15:00 cluster/job_e3.slurm   # job R2, optional: slower network
+sinfo -N -p work1 -h -o '%N %T %C %f' | grep -E 'chip_type_(7713p|7543)' | sort -u
+squeue -w node0422 -h -o '%i %T %L'
+E3_RUNS="auto plain" E3_FIRST_NODES=node0422 E3_FIRST_NODES_WAIT=60 sbatch --time=02:15:00 cluster/job_e3.slurm   # job R1: slower cores
+E3_RUNS="auto plain" E3_FIRST_NODES=node0611,node0612 E3_FIRST_NODES_WAIT=60 sbatch --time=02:15:00 cluster/job_e3.slurm   # job R2, optional: slower network
 ```
+
+`E3_FIRST_NODES` takes a host list, so free nodes of the same type that the
+first line finds can be named beside node0422. The report gives the wait
+(`before the auto run the job waited ...`).
 
 Expected in R1: 62 -> 126 onto node0422 within a minute of the start; at
 126 the per-host test names node0422 by its Pair time per 1,000 atoms; the

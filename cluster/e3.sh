@@ -124,7 +124,9 @@
 # other node as fully allocated, so its first growth can only land on these;
 # a fault injection that steers the growth onto nodes known to be slow, to
 # exercise the slow-host test and the replacement, first_nodes_gate below;
-# mscouple is not changed) and
+# mscouple is not changed), E3_FIRST_NODES_WAIT (default 0; minutes the job
+# waits before the auto run, holding its node, for one of those nodes to have
+# free cores, first_nodes_free below; the time limit must allow for it) and
 # E3_INPUTS (the directory of in.md, in.dpd and their data, default
 # example_couette). A run an earlier job with the same E3_DIR finished is kept
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
@@ -144,7 +146,9 @@ sized_ranks="${E3_SIZED:-242}"
 sized_bound_ms="${E3_SIZED_BOUND_MS:-15}"
 profiles="${E3_PROFILES:-0}"
 first_nodes_s="${E3_FIRST_NODES_S:-300}"
-for value in "${exchanges}" "${bound_ms}" "${sized_ranks}" "${sized_bound_ms}" "${first_nodes_s}" ${static_ranks:+"${static_ranks}"}; do
+first_nodes_wait="${E3_FIRST_NODES_WAIT:-0}"
+for value in "${exchanges}" "${bound_ms}" "${sized_ranks}" "${sized_bound_ms}" "${first_nodes_s}" "${first_nodes_wait}" \
+             ${static_ranks:+"${static_ranks}"}; do
     [[ "${value}" =~ ^[0-9]+$ ]] || { echo "e3.sh: '${value}' is not a whole number (E3_* settings)" >&2; exit 1; }
 done
 [[ "${profiles}" == 0 || "${profiles}" == 1 ]] || { echo "e3.sh: E3_PROFILES is 0 or 1, not '${profiles}'" >&2; exit 1; }
@@ -432,6 +436,32 @@ EOF
     log "auto: first growth steered onto ${first_nodes} (E3_FIRST_NODES): until the first satellite request, at most ${first_nodes_s} s"
 }
 
+# first_nodes_free (E3_FIRST_NODES_WAIT, 2026-11-23): before the auto run, the job waits, holding its node, until
+# one of the E3_FIRST_NODES nodes has free cores (sinfo: idle or mixed with idle CPUs), at most E3_FIRST_NODES_WAIT
+# minutes, one Slurm call a minute; the run starts either way. Each look is logged in out_dir/first_nodes.wait.
+# Slow nodes are often busy, and a job's queue wait makes their state at submission a poor guide (job 21797303
+# was submitted while node0422 was fully allocated).
+first_nodes_free() {
+    local started deadline seen free
+    started="$(date +%s)"
+    deadline=$(( started + 60 * first_nodes_wait ))
+    while :; do
+        slurm_gap
+        seen="$(sinfo -h -N -n "$(tr ' ' ',' <<< "${first_nodes}")" -o '%N %T %C' 2>/dev/null | sort -u | paste -sd ';' - || true)"
+        echo "$(date +%s) ${seen:-no answer}" >> "${out_dir}/first_nodes.wait"
+        free="$(tr ';' '\n' <<< "${seen}" | awk '{split($3, c, "/"); if (($2 == "idle" || $2 == "mixed") && c[2] > 0) print $1}' \
+                | sort -u | paste -sd ',' - || true)"
+        if [[ -n "${free}" ]]; then
+            log "auto: ${free} free after $(( ($(date +%s) - started) / 60 )) min (E3_FIRST_NODES_WAIT)"
+            return 0
+        fi
+        if (( $(date +%s) >= deadline )); then
+            log "auto: none of ${first_nodes} free after ${first_nodes_wait} min (E3_FIRST_NODES_WAIT); the run starts all the same"
+            return 0
+        fi
+    done
+}
+
 # variant_inputs NAME MONITOR CHUNKS: out_dir/inputs_NAME, a copy of the run's inputs (links kept) whose
 # scripts carry the coupling fix's telemetry (MONITOR=1: monitor <peer>_monitor.jsonl window 20) and/or
 # run their production in chunks of 20 exchanges as the driver does (CHUNKS=1: run C pre no in a LAMMPS
@@ -486,6 +516,9 @@ for run in ${runs}; do
                 python -m mscouple.allocation --fixed-ranks 1 > "${out_dir}/alloc_grow.json" || true
             fi
             if (( fresh )) && [[ -n "${first_nodes}" ]]; then
+                if (( first_nodes_wait > 0 )); then
+                    first_nodes_free
+                fi
                 first_nodes_gate
             fi
             run_mscouple auto "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -np auto "${cpu_lmp}" "${peers[@]}"

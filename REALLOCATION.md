@@ -246,6 +246,12 @@ replacing slow nodes with fast nodes when the algorithm grow slow nodes."
   minute, the gate closes at the growth's sbatch, and the replacement waits
   a minute after that acquisition began (`Manager.replacement_ready`), so
   its scan comes after the gate closed.
+  - 23 Nov: job 21797303 submitted with `E3_FIRST_NODES=node0422` while
+    node0422, node0611 and node0612 were all fully allocated. Unless node0422
+    is free when the job starts, the gate holds the run at 62 ranks for 300 s
+    and it then grows as an ordinary automatic run. Added
+    `E3_FIRST_NODES_WAIT` (minutes; the job waits for a named node to have
+    free cores before the auto run, one `sinfo` a minute, `first_nodes.wait`).
   - Expected for node0422 (7713P, a third slower per atom) at 126 ranks
     after a host balance: `balanced_saving` about 13% of the Pair time, about
     1.5 ms per exchange, about 70 s over the exchanges left against about

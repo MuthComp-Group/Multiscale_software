@@ -433,6 +433,10 @@ def main(argv):
         opened = next((float(s) for s, what in lines if what.startswith("opened")), None)
         closed = next(((float(s), what) for s, what in lines if what.startswith("closed")), None)
         scans = sum(1 for _, what in lines if what == "restricted")
+        looks = [line.split(" ", 1) for line in sr.text(d / "first_nodes.wait").splitlines() if " " in line]
+        if looks:
+            print(f"  before the auto run the job waited {(float(looks[-1][0]) - float(looks[0][0])) / 60:.0f} min for "
+                  f"{', '.join(settings['first_nodes'])} (E3_FIRST_NODES_WAIT), {len(looks)} look(s); the last: {looks[-1][1]}")
         print(f"  first growth of the auto run steered onto {', '.join(settings['first_nodes'])} (E3_FIRST_NODES, a fault "
               f"injection; at most {settings.get('first_nodes_s')} s): {scans} restricted scan(s), "
               + (f"the gate {closed[1]} {closed[0] - opened:.0f} s after the run's start" if closed and opened
