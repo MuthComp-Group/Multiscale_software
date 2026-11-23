@@ -214,6 +214,126 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-11-23, figures and a slow-node experiment
+
+Owner, 23 Nov: "add first two that you recommend. also show some results of
+replacing slow nodes with fast nodes when the algorithm grow slow nodes."
+
+- **Figures.** Fig. 4c: time to solution with the queue wait, for the jobs
+  of 21 Nov submitted together and the three October probe samples
+  (`audit_tables.queue_comparison`): with its node granted at once the
+  automatic run finished first in all four samples (2 to 5 min before the
+  four-node launch in three, 2 h 18 min in the fourth); the run whose first
+  request was not started finished 2 to 5 min after it in three. Fig. 6d:
+  every run's speed-up against its CPU-hours relative to the ordinary
+  launch (`cost_points`): 2.6x for 1.42x, 1.4x for 1.25x, the four-node
+  launch 2.9x for 1.37x, the static run 1.0x for 0.98x, the wide case 2.6x
+  for 2.09x over its first 20,000 exchanges. Audit: 112 wordings.
+- **Replacement.** None of the five runs of 02ff4e3f met a slow node (no
+  `slow cores` or `comm excess` line in any manager.log; the wide run's 36
+  hosts lay within 19% of each other per atom, none 7% above every host
+  held before it). The paper's claim rests on the code and on earlier
+  revisions' runs, which the owner's rule keeps out of the paper. Prepared:
+  `E3_FIRST_NODES` (`cluster/e3.sh`, `first_nodes_gate`), a fault injection
+  outside mscouple that shows the auto run's manager only the named nodes
+  as free until its first satellite request (at most `E3_FIRST_NODES_S`,
+  300 s). Commands and expectations in `cluster/README.md`, section 8, "A
+  slow node". Checked: the wrapper's output through the pool's own
+  `parse_nodes` and `node_offer` on node records of 21 Nov (only the named
+  node offered while the gate is open; every node after the first sbatch
+  or the deadline; other scontrol calls unchanged). Not run on the cluster.
+  Why the replacement sees all nodes: the pool rescans at most once a
+  minute, the gate closes at the growth's sbatch, and the replacement waits
+  a minute after that acquisition began (`Manager.replacement_ready`), so
+  its scan comes after the gate closed.
+  - Expected for node0422 (7713P, a third slower per atom) at 126 ranks
+    after a host balance: `balanced_saving` about 13% of the Pair time, about
+    1.5 ms per exchange, about 70 s over the exchanges left against about
+    15-20 s required, so the replacement should pay.
+
+## Status 2026-11-22, the runs of revision 02ff4e3f (21 Nov)
+
+Five jobs, all on 21 Nov 2026 with 02ff4e3f (the request rule of Status
+2026-11-19), clean tree, every run rc 0 except the wide case's ordinary
+launch. Results in `cluster/results/e3_<job>`.
+
+| Job | Runs | Node | Result |
+|---|---|---|---|
+| 21547233 (`E3_PROFILES=1`) | auto, plain | node0282 | auto 485.1 s, plain 1,283.2 s: 2.65x; 1.42x the CPU-hours |
+| 21546926 | auto, plain | node0373 | auto 910.0 s, plain 1,306.0 s: 1.44x; 1.25x the CPU-hours |
+| 21546931 | plain_sized (242 ranks) | node0282 + node0415, node0519, nodegbf3 | 439.1 s (predicted 412 s), 8.35 ms per exchange in the MD loop |
+| 21547026 | static, plain | node0415 | static 1,318.8 s, plain 1,344.8 s: -1.9% |
+| 21547245 (wide) | auto, plain | node0373 | auto 1,530.9 s; plain cut by the job's limit |
+
+- **The two automatic runs took the same path, 62 -> 190 -> 242, and
+  differ in the scheduler's answer to the first request.**
+  - 21547233: request at the first stationary consult of the 62-rank
+    segment (25 s after the launch), a whole idle 192-core node (node0466,
+    EPYC 9654) granted after 16.2 s; 190 ranks from exchange 1,376, 242
+    from 2,522 (95% of the exchanges). Relaunches 3.4, 12.6 and 21.3 s.
+    Steps 25.04 -> 9.30 -> 8.04 ms.
+  - 21546926: request as early (no whole idle node in the pool: 128 slots
+    of spare cores on node0423 and node0400); the satellite stayed pending
+    ("Exceeded maximum node limit during topology allocation") for the 320
+    s allowed and was cancelled; the pool then offers nothing for 300 s
+    (`BACKOFF_S`, elastic.py); the next request (a whole idle node,
+    node0506) was granted after 14.4 s. The run was at 62 ranks until
+    exchange 26,102, 665 s. Relaunches 3.3, 12.4 and 21.6 s. Steps 25.19
+    -> 9.75 -> 8.17 ms.
+  - So the request rule did what the replay said (the request goes out at
+    the first eligible consult), and the wall time is set by whether the
+    scheduler starts the satellite: 485 s or 910 s on one afternoon.
+- **The sized ordinary launch ran at its first attempt** (heterogeneous
+  job; the node lists were read from `SLURM_JOB_NODELIST_HET_GROUP_<i>`;
+  ssh into the three CPU nodes worked): 439.1 s, 417.3 s in the MD
+  production loop (Pair 5.07, Comm 2.32 ms per exchange at 11x11x2), 21 s
+  outside the loops. It waited 2,548 s in the queue against 2,173 s for job
+  21546926, submitted 11 s before it (6 min 15 s longer).
+  - Execution: the automatic runs took 1.10x (485 s) and 2.07x (910 s) as
+    long as the launch sized from the start.
+  - With the queue wait: sized 2,987 s; automatic 21546926 3,083 s (96 s
+    later); the one-node ordinary launch 3,479 s.
+- **mscouple at a fixed count** (21547026): the static run was 26 s
+  shorter than the ordinary launch on the same node. Its MD loops took 67 s
+  less (1,275.0 against 1,342.4 s) and it spent 44 s outside them (2,500
+  chunks of 20 exchanges). The ordinary launch ran 1,283 to 1,345 s on the
+  day's three nodes (4.8%), so the 8% of the earlier pair (19401733's
+  static run against 19915644) does not hold as a cost of mscouple.
+- **Wide case** (21547245): 62 -> 702 -> 1,342 -> 2,223 ranks on 36 nodes,
+  1,530.9 s, 474.6 CPU-hours. The first request (702 ranks) was not granted
+  in 321 s (three satellites pending for Resources); after the back-off
+  640 slots came in 11 s, then 640 and 881 more in 9 s each. At 2,223
+  ranks the MD busy time (5.2 ms) is below the GPU's (6.8 ms): the growth
+  from 1,342 overshot the balance, re-estimated at 1,524 afterwards. The
+  job was submitted with `--time=01:15:00` (the wide case needs 05:15:00),
+  so the ordinary launch was cut at its limit: 22,000 exchanges 2,555 s
+  after its start, about 115 ms per exchange. Over the first 20,000
+  exchanges, which both ran, the automatic run took 902 s and the ordinary
+  launch 2,326 s (2.6x; owner, 22 Nov: compare at that cut, no
+  extrapolation). Efficiency of the MD busy time against 62 ranks: 0.82
+  at 702 ranks, 0.65 at 1,342 and at 2,223.
+- **Velocity profiles** (21547233, `v_md.out`, `v_dpd.out`): the automatic
+  run's last segment and the ordinary launch agree in every bin. Over the
+  blocks of the last four fifths the largest difference is 1.4 standard
+  errors in the MD bins and 3.2 in the DPD bins (at 65 A, 0.4% of the wall
+  speed; 25 bins compared); in the last block the DPD bins differ by 0.7%
+  of the wall speed (rms). The flow is still developing at the run's end
+  (the profile is not yet linear).
+- **Paper.** Section 6 is rebuilt around 21547233 (the run followed) with
+  every run of the revision in its Table 4, the velocity profiles and the
+  wide case in 6.7 (`manuscript/README.txt`, History, 22 Nov; audit passed).
+  The replay of 21547233 with its own code decides as the run did at all 62
+  consults; in the closed loop the old request rule (`--lazy-requests`)
+  takes 7.5% longer.
+- **To do with these.** The wide case's
+  ordinary launch needs a rerun for a measured baseline
+  (`E3_RUNS="auto plain" E3_INPUTS=example_couette_wide E3_EXCHANGES=100000
+  E3_BOUND_MS=150 E3_DIR=cluster/results/e3_21547245 sbatch --time=04:45:00
+  cluster/job_e3.slurm` keeps the finished auto run and runs plain again).
+  Two of three automatic runs lost 620 s to a first request that did not
+  start: the 320 s wait and the 300 s back-off are the pool's, unchanged
+  since October.
+
 ## Status 2026-11-19, after the paper's final read: the request rule and more runs
 
 The final read of the paper (`manuscript/final_read_2026-11-19.md`: my

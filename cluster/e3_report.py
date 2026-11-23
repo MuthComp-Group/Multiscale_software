@@ -8,7 +8,8 @@ DIR is an E3 directory (cluster/results/e3_<job id>) with the runs `auto`
 count) and `static` (md ranks on the job's node for the whole run, by
 default the count -np auto starts at), and `plain` when E3_RUNS names it
 (the static run's line under mpirun alone, no mscouple; run_plain in
-cluster/lib.sh), or with `plain_sized` alone (plain's line at the count
+cluster/lib.sh), with the auto run's first growth steered onto named nodes
+when E3_FIRST_NODES set it (the restricted scans and when the gate closed), or with `plain_sized` alone (plain's line at the count
 the growth reaches, over the nodes of a job that reserved them from the
 start: cluster/job_e3_sized.slurm; its nodes and slots in sized.json). The
 inputs: the scripts' run lines as scaled (inputs.diff). Per run: its state
@@ -426,6 +427,16 @@ def main(argv):
               f"{[f'{h} {n}' for h, n in pool.get('spare_nodes') or []][:8]}; reachable md ceiling "
               f"{offer.get('reachable_ceiling')}")
 
+    if settings.get("first_nodes"):
+        # E3_FIRST_NODES (e3.sh, first_nodes_gate): the auto run's first growth steered onto the nodes named
+        lines = [line.split(" ", 1) for line in sr.text(d / "first_nodes" / "gate.log").splitlines() if " " in line]
+        opened = next((float(s) for s, what in lines if what.startswith("opened")), None)
+        closed = next(((float(s), what) for s, what in lines if what.startswith("closed")), None)
+        scans = sum(1 for _, what in lines if what == "restricted")
+        print(f"  first growth of the auto run steered onto {', '.join(settings['first_nodes'])} (E3_FIRST_NODES, a fault "
+              f"injection; at most {settings.get('first_nodes_s')} s): {scans} restricted scan(s), "
+              + (f"the gate {closed[1]} {closed[0] - opened:.0f} s after the run's start" if closed and opened
+                 else "the gate never closed (no satellite request, no scan after the deadline)"))
     bad, walls, summary, ends, identity, last_op, unchecked, loop_s = [], {}, {}, {}, {}, {}, {}, {}
     for name in RUNS:
         run = d / name

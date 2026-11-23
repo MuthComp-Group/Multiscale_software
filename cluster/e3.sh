@@ -118,6 +118,13 @@
 # shown in inputs.diff; the profiles land beside each run's logs, one file
 # per segment under mscouple, and such a job's timings are not compared with
 # those of jobs without them) and
+# E3_FIRST_NODES (default none; 2026-11-23: a Slurm host list such as node0422:
+# until the auto run's first satellite is submitted, or E3_FIRST_NODES_S seconds
+# after its start, default 300, whichever comes first, its manager sees every
+# other node as fully allocated, so its first growth can only land on these;
+# a fault injection that steers the growth onto nodes known to be slow, to
+# exercise the slow-host test and the replacement, first_nodes_gate below;
+# mscouple is not changed) and
 # E3_INPUTS (the directory of in.md, in.dpd and their data, default
 # example_couette). A run an earlier job with the same E3_DIR finished is kept
 # when the settings match (lib_guard_settings, as in e0.sh and e1.sh). Each
@@ -136,10 +143,21 @@ bound_ms="${E3_BOUND_MS:-75}"
 sized_ranks="${E3_SIZED:-242}"
 sized_bound_ms="${E3_SIZED_BOUND_MS:-15}"
 profiles="${E3_PROFILES:-0}"
-for value in "${exchanges}" "${bound_ms}" "${sized_ranks}" "${sized_bound_ms}" ${static_ranks:+"${static_ranks}"}; do
+first_nodes_s="${E3_FIRST_NODES_S:-300}"
+for value in "${exchanges}" "${bound_ms}" "${sized_ranks}" "${sized_bound_ms}" "${first_nodes_s}" ${static_ranks:+"${static_ranks}"}; do
     [[ "${value}" =~ ^[0-9]+$ ]] || { echo "e3.sh: '${value}' is not a whole number (E3_* settings)" >&2; exit 1; }
 done
 [[ "${profiles}" == 0 || "${profiles}" == 1 ]] || { echo "e3.sh: E3_PROFILES is 0 or 1, not '${profiles}'" >&2; exit 1; }
+# E3_FIRST_NODES: the host list expanded without a Slurm call (cluster/sized_hosts.py)
+first_nodes=""
+if [[ -n "${E3_FIRST_NODES:-}" ]]; then
+    first_nodes="$(python -c 'import sys; sys.path.insert(0, sys.argv[1]); from sized_hosts import expand_hostlist; print(" ".join(expand_hostlist(sys.argv[2])))' \
+                   "$(dirname "${BASH_SOURCE[0]}")" "${E3_FIRST_NODES}")" \
+        || { echo "e3.sh: E3_FIRST_NODES '${E3_FIRST_NODES}' is not a host list" >&2; exit 1; }
+    for value in ${first_nodes}; do
+        [[ "${value}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "e3.sh: E3_FIRST_NODES: '${value}' is not a node name" >&2; exit 1; }
+    done
+fi
 stamp="${SLURM_JOB_ID:-local_$(date +%Y%m%d_%H%M%S)}"
 lib_init "${E3_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/results/e3_${stamp}}" e3
 source_dir="$(cd "${E3_INPUTS:-${repo_root}/example_couette}" && pwd)"
@@ -167,8 +185,11 @@ if "plain_sized" in s["runs"]:
     s["sized_ranks"] = int(sys.argv[6])
 if sys.argv[7] == "1":
     s["profiles"] = True
+if sys.argv[8]:
+    s["first_nodes"], s["first_nodes_s"] = sys.argv[8].split(), int(sys.argv[9])
 json.dump(s, open(sys.argv[5], "w"), indent=1)' \
-    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json" "${sized_ranks}" "${profiles}"
+    "${source_dir}" "${exchanges}" "${static_ranks}" "${runs}" "${out_dir}/settings.json" "${sized_ranks}" "${profiles}" \
+    "${first_nodes}" "${first_nodes_s}"
 lib_guard_settings "auto static plain plain_sized plain_heap lib lib_both plain_monitor plain_chunks plain_chunks_monitor plain_core63 driver driver_core63 lib_import lib_lines driver_md plain_mmap lib_mmap driver_mmap plain_alloc" "${job_files[@]}"
 
 # The scripts as written, run longer: each one's single production run line scaled
@@ -230,7 +251,8 @@ bound=$(( exchanges * bound_ms / 1000 + 600 ))
 sized_bound=$(( exchanges * sized_bound_ms / 1000 + 300 ))
 log "E3: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${runs}; md rank ceiling ${ceiling}," \
     "derived start ${start} on this job; static and plain at ${static_ranks}; each run bounded at ${bound} s" \
-    "(plain_sized: ${sized_ranks} md ranks, bounded at ${sized_bound} s); profile output $( (( profiles )) && echo on || echo "as the scripts have it")"
+    "(plain_sized: ${sized_ranks} md ranks, bounded at ${sized_bound} s); profile output $( (( profiles )) && echo on || echo "as the scripts have it")" \
+    "${first_nodes:+; first growth of the auto run steered onto ${first_nodes} (E3_FIRST_NODES, at most ${first_nodes_s} s)}"
 log "cpu ${cpu_lmp}; gpu ${gpu_lmp}"
 # each rank's cores in coupling.log, the md ranks on a satellite included (Open MPI 5
 # replaced --report-bindings with --display bind)
@@ -352,6 +374,64 @@ sized_launch() {
     done 3< <(tail -n +2 "${out_dir}/hosts.plain_sized")
 }
 
+# first_nodes_gate (E3_FIRST_NODES, 2026-11-23): a fault injection that steers the auto run's first growth onto
+# the nodes named, to exercise the slow-host test and the replacement on nodes known to be slow. mscouple is not
+# changed: out_dir/first_nodes/ gets two wrappers that the auto run's manager finds first in its PATH
+# (mscouple_prefix, run_mscouple). `scontrol -o show node`, the pool's one view of the cluster's nodes
+# (elastic.SlurmPool.scan), reports every node but the named ones as State=ALLOCATED, so the pool offers
+# none of them, while the gate is open; every other scontrol call passes through unchanged. The gate closes
+# at the first sbatch, the first satellite request, which the `sbatch` wrapper records before passing it on,
+# or E3_FIRST_NODES_S seconds after the run's start (a named node that is not free then would hold the run at
+# its start count; it then grows as it would have). The pool repeats its scan at most once a minute
+# (IDLE_CACHE_S) and a replacement waits out a minute after the acquisition before it (the scheduler's
+# spacing, Manager.replacement_ready), so the scan a replacement reads was made after the gate closed. Each
+# restricted scan and the closing are logged in out_dir/first_nodes/gate.log. Sets mscouple_prefix.
+first_nodes_gate() {
+    local dir="${out_dir}/first_nodes" real_scontrol real_sbatch allowed now
+    rm -rf "${dir}"
+    mkdir -p "${dir}"
+    real_scontrol="$(command -v scontrol)"
+    real_sbatch="$(command -v sbatch)"
+    allowed="$(tr ' ' '|' <<< "${first_nodes}")"
+    now="$(date +%s)"
+    echo "${now} opened for ${first_nodes}: until the first sbatch, at most ${first_nodes_s} s" > "${dir}/gate.log"
+    cat > "${dir}/scontrol" <<EOF
+#!/usr/bin/env bash
+# E3_FIRST_NODES (cluster/e3.sh, first_nodes_gate): while the gate is open, the pool's node scan shows
+# every node but ${first_nodes} as fully allocated; every other call goes to ${real_scontrol} unchanged
+gate='${dir}'
+if [[ \$# -eq 3 && "\$1" == -o && "\$2" == show && "\$3" == node && ! -e "\${gate}/closed" ]]; then
+    now="\$(date +%s)"
+    if (( now >= $(( now + first_nodes_s )) )); then
+        echo "\${now} deadline" > "\${gate}/closed"
+        echo "\${now} closed at the deadline" >> "\${gate}/gate.log"
+    else
+        out="\$('${real_scontrol}' "\$@")"
+        rc=\$?
+        printf '%s\n' "\${out}" | sed -E '/(^|[[:space:]])NodeName=(${allowed})([[:space:]]|\$)/! s/(^|[[:space:]])State=[^[:space:]]+/\1State=ALLOCATED/'
+        echo "\${now} restricted" >> "\${gate}/gate.log"
+        exit "\${rc}"
+    fi
+fi
+exec '${real_scontrol}' "\$@"
+EOF
+    cat > "${dir}/sbatch" <<EOF
+#!/usr/bin/env bash
+# E3_FIRST_NODES (cluster/e3.sh, first_nodes_gate): the first satellite request closes the gate; every call goes
+# to ${real_sbatch} unchanged
+gate='${dir}'
+if [[ ! -e "\${gate}/closed" ]]; then
+    now="\$(date +%s)"
+    echo "\${now} sbatch" > "\${gate}/closed"
+    echo "\${now} closed at the first sbatch" >> "\${gate}/gate.log"
+fi
+exec '${real_sbatch}' "\$@"
+EOF
+    chmod +x "${dir}/scontrol" "${dir}/sbatch"
+    mscouple_prefix=(env "PATH=${dir}:${PATH}")
+    log "auto: first growth steered onto ${first_nodes} (E3_FIRST_NODES): until the first satellite request, at most ${first_nodes_s} s"
+}
+
 # variant_inputs NAME MONITOR CHUNKS: out_dir/inputs_NAME, a copy of the run's inputs (links kept) whose
 # scripts carry the coupling fix's telemetry (MONITOR=1: monitor <peer>_monitor.jsonl window 20) and/or
 # run their production in chunks of 20 exchanges as the driver does (CHUNKS=1: run C pre no in a LAMMPS
@@ -405,7 +485,11 @@ for run in ${runs}; do
                 slurm_gap
                 python -m mscouple.allocation --fixed-ranks 1 > "${out_dir}/alloc_grow.json" || true
             fi
+            if (( fresh )) && [[ -n "${first_nodes}" ]]; then
+                first_nodes_gate
+            fi
             run_mscouple auto "${bound}" "${mpi_opts[@]}" "${bindings[@]}" -np auto "${cpu_lmp}" "${peers[@]}"
+            mscouple_prefix=()
             if (( fresh )) && [[ -n "${SLURM_JOB_ID:-}" ]]; then
                 # a satellite the manager could not cancel (an sbatch that timed out after Slurm
                 # made the job, a failed scancel) would hold its node through the static run

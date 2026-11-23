@@ -696,6 +696,63 @@ sized launch of the wide case (`E3_SIZED=<the count job D ended at>`,
 `job_e3_sized.slurm`: sbatch's own options reach the first part only)
 needs about sixteen nodes at once and is optional.
 
+These ran on 21 Nov 2026 with 02ff4e3f, once each (REALLOCATION.md, Status
+2026-11-22): jobs 21546926 (B: auto 910 s, plain 1,306 s; its first request
+was not started in 320 s), 21546931 (A: 439 s on node0282 and three CPU
+nodes; the heterogeneous job's parts were read from the environment and the
+ssh launch worked at the first attempt), 21547026 (S), 21547233 (C: auto 485
+s, plain 1,283 s) and 21547245 (D). Job D was submitted with
+`--time=01:15:00`, so its ordinary launch was cut after 22,000 exchanges;
+the paper compares the two runs over their first 20,000 exchanges, which
+both ran (owner, 22 Nov), and needs no rerun. Should the whole ordinary
+launch be wanted, into the same directory on the cluster (the finished
+auto run is kept, the cut plain run is set aside and run again; about 3.2
+hours at the 115 ms per exchange it showed, bounded at 4 h 20 min):
+
+```bash
+E3_RUNS="auto plain" E3_INPUTS=example_couette_wide E3_EXCHANGES=100000 E3_BOUND_MS=150 E3_DIR=cluster/results/e3_21547245 sbatch --time=04:45:00 cluster/job_e3.slurm
+```
+
+### A slow node: the host replacement (2026-11-23)
+
+No run of 02ff4e3f met a slow node: on 21 Nov the satellites were EPYC 9654
+and Xeon 8358 nodes, whose Pair time per atom lies within 7% of the base
+node's, so the slow-host test named none and the replacement never ran. The
+cluster has slower nodes: node0422 (EPYC 7713P), whose ranks took about a
+third longer per atom for the pair interactions than the base node's in
+E3's jobs 10 to 16, and node0611, node0612 (EPYC 7543), which raised the
+communication time by 2-5 ms per exchange in jobs 5, 6 and 14
+(REALLOCATION.md). `E3_FIRST_NODES` steers the auto run's first growth onto
+named nodes, a fault injection outside mscouple (`first_nodes_gate` in
+`e3.sh`): until the run's first satellite request, at most
+`E3_FIRST_NODES_S` seconds (300 by default), its manager sees every other
+node as fully allocated. Then the released code runs as it would have: the
+per-host test after the growth, the replacement on other nodes (the slow
+node's class excluded), and the growth that follows.
+
+Check on the login node that the node is free before submitting (`idle`, or
+`mix` with free cores; a job starts after its queue wait, so the state at
+submission is a hint, not a promise):
+
+```bash
+sinfo -N -n node0422,node0611,node0612 -o '%N %T %C %f'
+E3_RUNS="auto plain" E3_FIRST_NODES=node0422 sbatch --time=01:15:00 cluster/job_e3.slurm   # job R1: slower cores
+E3_RUNS="auto plain" E3_FIRST_NODES=node0611,node0612 sbatch --time=01:15:00 cluster/job_e3.slurm   # job R2, optional: slower network
+```
+
+Expected in R1: 62 -> 126 onto node0422 within a minute of the start; at
+126 the per-host test names node0422 by its Pair time per 1,000 atoms; the
+controller weighs the replacement (the saving it brings over the exchanges
+left against another relaunch and acquisition), the manager acquires 64
+slots elsewhere and relaunches 126 there, compares the replacement with the
+blamed segment, and the run then grows to the balance. The report shows
+`first growth of the auto run steered onto node0422 (...)`, then `slow
+cores:`, `replaced:` and `replacement check:` lines. If node0422 was not free
+when the job started, the first line says the gate closed at its deadline
+and the run grew as an ordinary automatic run: resubmit when the node is
+free. R2 tests the other branch: the 7543 nodes slow the network, which only
+a step that misses its prediction shows (`comm excess:`).
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto

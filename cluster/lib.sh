@@ -308,7 +308,8 @@ set_aside() {
 }
 
 # run_mscouple NAME BOUND ARGS...: python -m mscouple --run-dir OUT/NAME ARGS...
-# from run_from, ended after BOUND seconds. A run an
+# from run_from, ended after BOUND seconds; mscouple_prefix, when the caller sets it (e3.sh's
+# E3_FIRST_NODES), is a command prefix of python, an `env` that changes its environment. A run an
 # earlier job with the same OUT finished is kept; an unfinished one is moved
 # aside and run again from its start. A finished run's restart files are
 # removed: only a continuation reads them.
@@ -323,7 +324,8 @@ run_mscouple() {
     slurm_gap
     local rc=0
     ( cd "${run_from}" &&
-      timeout --kill-after=120 "${bound}" python -m mscouple --run-dir "${out_dir}/${name}" "$@" ) \
+      timeout --kill-after=120 "${bound}" ${mscouple_prefix[@]+"${mscouple_prefix[@]}"} \
+          python -m mscouple --run-dir "${out_dir}/${name}" "$@" ) \
         > "${out_dir}/${name}.out" 2>&1 || rc=$?
     last_slurm="$(date +%s)"     # the run may have called squeue until it exited
     echo "${rc}" > "${out_dir}/${name}.rc"
