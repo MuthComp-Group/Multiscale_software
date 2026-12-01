@@ -138,6 +138,13 @@ class Run:
     def __init__(self, d, grid):
         self.dir, auto = d, d / "auto"
         self.exchanges = int(json.loads((d / "settings.json").read_text())["exchanges"])
+        # GPU-node growth (mscouple 2026-12-01): the malleable peer ran on GPUs, its controller built
+        # accelerated (its LAMMPS timers unread); recorded in run.json, absent for every earlier run
+        try:
+            state = json.loads((auto / "run.json").read_text())
+        except (OSError, ValueError):
+            state = {}
+        self.accelerated = bool(state.get("gpu_growth"))
         self.events = jsonl(auto / "segments.jsonl")
         self.segments = {r["segment"]: r for r in self.events if not r.get("event") and "segment" in r}
         self.transitions = {r["segment"]: r for r in self.events if r.get("event") == "transition"}
@@ -294,7 +301,8 @@ def exact(run, C, M, policy):
     compared, decided, numbers, acquired = 0, [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp)
-        ctl = C.Controller(run_dir=out, cpu_peer=run.cpu, acc_peer=run.acc, min_ranks=1, policy=policy)
+        ctl = C.Controller(run_dir=out, cpu_peer=run.cpu, acc_peer=run.acc, min_ranks=1, policy=policy,
+                           **({"accelerated": True} if run.accelerated else {}))
         written, revealed, cache = {}, 0, {}
 
         def reveal(seg, count):
@@ -555,7 +563,8 @@ class Loop:
         total = run.exchanges
         self.tmp = tempfile.TemporaryDirectory()
         out = pathlib.Path(self.tmp.name)
-        ctl = C.Controller(run_dir=out, cpu_peer=run.cpu, acc_peer=run.acc, min_ranks=1, policy=self.policy)
+        ctl = C.Controller(run_dir=out, cpu_peer=run.cpu, acc_peer=run.acc, min_ranks=1, policy=self.policy,
+                           **({"accelerated": True} if run.accelerated else {}))
         events = open(out / "segments.jsonl", "a")
 
         def record(r):

@@ -142,6 +142,23 @@ When the manager keeps a core of the first node for itself (a single-node
 base job whose cores all carry slots), the hostfile lists the first node
 with one slot less, so mpirun's by-slot placement leaves that core free.
 
+GPU-node growth (a GPU peer written -np auto; the pool is made with the GPUs
+the job holds per node): the pool counts GPUs as well as slots and offers
+only whole idle nodes like the base node, with as many GPUs as the job holds
+on it, all free, of the same GPU type (read from the base node's Gres at the
+first scan; a Kokkos build serves one GPU architecture), and in the job's
+partition and fabrics. A satellite takes every core and every GPU of its
+nodes (--gpus-per-node=<type>:<count>), so no GPU is stranded, the device
+indices on every node are the base node's, and an ssh session sees the
+satellite's GPUs whether or not the site confines devices. Each GPU
+satellite's first host is checked by ssh, the GPUs a session there sees
+included. A pending reason naming a GRES limit ends growth like a CPU limit.
+Releases keep the GPUs the next count needs. The launch lists one rank per
+hostfile line in world-rank order (Open MPI: --map-by seq), the GPU peer's
+ranks node by node first, each node's GPUs carrying one rank each, then the
+CPU peer's on the remaining cores (Manager.placement), and the base node's
+CUDA_VISIBLE_DEVICES is not forwarded: every node shows its own GPUs.
+
 Outside SLURM, or without sbatch/sinfo, the pool is inactive and the run keeps
 the slots of its allocation. Standard library only.
 """
@@ -279,6 +296,18 @@ def gpu_count(tres, gres=""):
     return sum(int(n) for n in re.findall(r"(?:^|,)gpu(?::[^:,(]+)?:(\d+)", gres or ""))
 
 
+def gpu_type(gres):
+    """The GPU type of a node's Gres ('gpu:v100:2(S:0-1)' -> 'v100', '' untyped, None without GPUs).
+
+    A node listing several types gives the first; GPU-node growth offers a
+    node only when its type equals the base node's.
+    """
+    m = re.search(r"(?:^|,)gpu(?::([^:,(]+))?:\d+", gres or "")
+    if not m:
+        return None
+    return m.group(1) or ""
+
+
 def job_fabrics(job_text):
     """The features of a job's matching-OR constraint ('Features=[a|b|c]'), [] without one.
 
@@ -289,7 +318,7 @@ def job_fabrics(job_text):
     return [f for f in m.group(1).split("|") if f] if m else []
 
 
-def node_offer(fields, partition, cpus_per_task, fabric=None):
+def node_offer(fields, partition, cpus_per_task, fabric=None, gpus=None):
     """dict(name, kind, slots, threads, free_mb (None when unknown)) a node offers the pool, or None.
 
     kind "whole": an idle node without GPUs, all its physical cores. kind
@@ -297,8 +326,14 @@ def node_offer(fields, partition, cpus_per_task, fabric=None):
     in use, less the cores the site keeps for GPU jobs
     (RestrictedCoresPerGPU). The node must be in the job's partition, in
     state IDLE or MIXED without flags, and carry every feature of `fabric`
-    (a list) among its active features when one is given.
+    (a list) among its active features when one is given. With gpus, a
+    (type, count) pair, the pool grows a GPU peer (GPU-node growth) and the
+    only offer is kind "gpu": an idle node with exactly `count` GPUs, none in
+    use, of that type, all its physical cores, its GPU count in the offer's
+    "gpus".
     """
+    if gpus is not None:
+        return gpu_node_offer(fields, partition, cpus_per_task, fabric, gpus)
     if partition and partition not in fields.get("Partitions", "").split(","):
         return None
     state = fields.get("State", "")
@@ -331,6 +366,34 @@ def node_offer(fields, partition, cpus_per_task, fabric=None):
     if slots <= 0:
         return None
     return dict(name=fields["NodeName"], kind=kind, slots=slots, threads=threads,
+                free_mb=free_mb if _int(fields.get("RealMemory")) > 0 else None)
+
+
+def gpu_node_offer(fields, partition, cpus_per_task, fabric, gpus):
+    """node_offer's kind "gpu": a whole idle node with exactly gpus[1] GPUs of type gpus[0], none in use."""
+    want_type, want_count = gpus
+    if want_type is None or not want_count:
+        return None                   # the base node's GPU type is not known yet
+    if partition and partition not in fields.get("Partitions", "").split(","):
+        return None
+    if fields.get("State", "") != "IDLE" or _int(fields.get("CPUAlloc")):
+        return None
+    if fabric and not set(fabric) <= set(fields.get("ActiveFeatures", "").split(",")):
+        return None
+    count = gpu_count(fields.get("CfgTRES"), fields.get("Gres"))
+    if count != want_count or gpu_count(fields.get("AllocTRES"), fields.get("GresUsed")):
+        return None
+    if gpu_type(fields.get("Gres")) != want_type:
+        return None
+    threads = max(1, _int(fields.get("ThreadsPerCore"), 1))
+    cpus = _int(fields.get("CPUEfctv")) or _int(fields.get("CPUTot"))
+    cores = _int(fields.get("Sockets")) * _int(fields.get("CoresPerSocket"))
+    cores = min(cores, cpus // threads) if cores else cpus // threads
+    slots = cores // max(1, cpus_per_task)
+    if slots <= count:
+        return None                   # a core for each GPU rank and at least one for the CPU peer
+    free_mb = _int(fields.get("RealMemory")) - _int(fields.get("MemSpecLimit")) - _int(fields.get("AllocMem"))
+    return dict(name=fields["NodeName"], kind="gpu", slots=slots, threads=threads, gpus=count,
                 free_mb=free_mb if _int(fields.get("RealMemory")) > 0 else None)
 
 
@@ -388,13 +451,37 @@ def hostfile_lines(hosts, flavor):
     return [f"{h}:{n}" for h, n in hosts]
 
 
+def placement_lines(placement, flavor):
+    """Hostfile lines placing rank i of the world on placement[i] (GPU-node growth).
+
+    Open MPI: one host per line, mapped in order by --map-by seq. Hydra: one
+    `host:count` line per run of equal hosts, which it fills in order.
+    """
+    if flavor == "openmpi":
+        return list(placement)
+    runs = []
+    for host in placement:
+        if runs and runs[-1][0] == host:
+            runs[-1][1] += 1
+        else:
+            runs.append([host, 1])
+    return [f"{h}:{n}" for h, n in runs]
+
+
+def limit_reason(reason, kind):
+    """A pending reason that is a limit of the user, account or QOS (QOSMaxCpuPerUserLimit, ...); for a
+    GPU satellite also a GRES one (QOSMaxGRESPerUser, AssocGrpGRES, ...)."""
+    return bool(re.search(r"Limit\b", reason or "") or (kind == "gpu" and "GRES" in (reason or "")))
+
+
 class SlurmPool:
     def __init__(self, env=None, runner=run_cmd, clock=time.time, sleep=time.sleep, say=print, run_dir=None,
-                 capture=None):
+                 capture=None, gpus=0):
         """run_dir: a directory every node sees, where satellites announce their start (the run directory);
         without one the pool learns of a start from one squeue at the end of the grace period. capture:
         (stdout, message) of a command, for sbatch and the ssh check (default run_capture; with a test's
-        runner, its output and no message)."""
+        runner, its output and no message). gpus: the GPUs the job holds on each node when the pool grows
+        a GPU peer (GPU-node growth: whole idle nodes like the base node, see the module text), else 0."""
         self.env = dict(os.environ if env is None else env)
         self.run_dir = os.path.abspath(str(run_dir)) if run_dir else None
         self.runner, self.clock, self.sleep, self.say = runner, clock, sleep, say
@@ -430,11 +517,32 @@ class SlurmPool:
         # such constraint)
         self.fabrics = job_fabrics(runner(["scontrol", "show", "job", self.job])) if self.active else []
         self.fabric = None
+        # GPU-node growth: the GPUs held on each node, and the base node's GPU type, read from its Gres
+        # at the first scan (None until then; '' for untyped GPUs)
+        self.gpus = int(gpus or 0)
+        self.gpu_type = None
 
     # -- slots -------------------------------------------------------------------
 
     def held_slots(self):
         return sum(n for _, n in self.base) + sum(n for s in self.satellites for _, n in s["hosts"])
+
+    def satellite_gpus(self, satellite):
+        """GPUs a satellite holds: every GPU of each node of a GPU satellite, none of a CPU one."""
+        return self.gpus * len(satellite["hosts"]) if satellite.get("kind") == "gpu" else 0
+
+    def held_gpus(self):
+        """GPUs the run holds (GPU-node growth): those of the base nodes and of its GPU satellites."""
+        return self.gpus * len(self.base) + sum(self.satellite_gpus(s) for s in self.satellites)
+
+    def reachable_gpus(self):
+        """GPUs held plus those of every GPU node offered (GPU-node growth)."""
+        return self.held_gpus() + sum(o.get("gpus", 0) for o in self.scan()[0] if o["kind"] == "gpu")
+
+    def gpu_hosts(self):
+        """[(host, slots, GPUs)] in the order a segment's placement fills them: base nodes, then satellites."""
+        return [(h, n, self.gpus) for h, n in self.base] + \
+            [(h, n, self.gpus if s.get("kind") == "gpu" else 0) for s in self.satellites for h, n in s["hosts"]]
 
     def spacing_left(self):
         """Seconds before an acquisition may call the scheduler again (acquire: at most once per
@@ -471,9 +579,12 @@ class SlurmPool:
                 if self.fabric:
                     self.say(f"elastic: satellites keep to the base job's fabrics, every one of "
                              f"{', '.join(self.fabric)} (the job's interconnect features its nodes carry)")
+            if self.gpus and self.gpu_type is None:
+                self.learn_gpu_type(nodes)
             seen, whole, spare = set(), [], []
             for fields in nodes:
-                offer = node_offer(fields, self.partition, self.cpus_per_task, self.fabric)
+                offer = node_offer(fields, self.partition, self.cpus_per_task, self.fabric,
+                                   gpus=(self.gpu_type, self.gpus) if self.gpus else None)
                 if not offer or offer["name"] in seen:
                     continue
                 seen.add(offer["name"])
@@ -482,7 +593,7 @@ class SlurmPool:
                     offer["slots"] = min(offer["slots"], offer["free_mb"] // per_slot)
                     if offer["slots"] <= 0:
                         continue
-                (whole if offer["kind"] == "whole" else spare).append(offer)
+                (whole if offer["kind"] in ("whole", "gpu") else spare).append(offer)
             offers = (sorted(whole, key=lambda o: -o["slots"]), sorted(spare, key=lambda o: -o["slots"]))
             stamp = self.clock()
             self._scan = (stamp, offers)
@@ -492,6 +603,27 @@ class SlurmPool:
             return o["name"] not in mine and self.classes.get(o["name"]) not in self.blamed_classes
 
         return [o for o in offers[0] if offered(o)], [o for o in offers[1] if offered(o)]
+
+    def learn_gpu_type(self, nodes):
+        """The base node's GPU type, from its Gres in a node scan (GPU-node growth); logged once.
+
+        Satellites must be of that type, since a Kokkos build serves one GPU
+        architecture, and must hold as many GPUs as the job holds per node.
+        A base node with more GPUs than the job holds is named in the log:
+        satellites then come only from nodes with the job's count.
+        """
+        base = {h for h, _ in self.base}
+        found = [n for n in nodes if n["NodeName"] in base and gpu_type(n.get("Gres")) is not None]
+        if not found:
+            return
+        self.gpu_type = gpu_type(found[0].get("Gres"))
+        total = gpu_count(found[0].get("CfgTRES"), found[0].get("Gres"))
+        text = (f"elastic: GPU satellites are whole idle nodes with {self.gpus} GPU(s) of type "
+                f"{self.gpu_type or '(untyped)'}, like the base node {found[0]['NodeName']}")
+        if total > self.gpus:
+            text += (f"; the job holds {self.gpus} of its {total} GPUs, so only nodes with {self.gpus} GPU(s) "
+                     f"qualify (ask the job for every GPU of its node to grow into nodes like it)")
+        self.say(text)
 
     def idle_nodes(self):
         """[(node, slots)] of whole idle nodes without GPUs in the job's partition (scan)."""
@@ -508,8 +640,8 @@ class SlurmPool:
 
     def acquisition_bound_s(self):
         """acquisition_bound_s for this pool: its grace period and late-file wait, and the ssh check until a
-        first satellite passed it."""
-        return acquisition_bound_s(self.ssh_checked, self.grace_s)
+        first satellite passed it (for every GPU satellite, whose GPUs it also checks)."""
+        return acquisition_bound_s(self.ssh_checked and not self.gpus, self.grace_s)
 
     # -- growing -------------------------------------------------------------------
 
@@ -661,8 +793,10 @@ class SlurmPool:
         The rest from spare cores, from the nodes with the most of them, only
         the slots still needed. Every satellite names its nodes, so Slurm
         cannot put it on a node the scan did not offer (an idle GPU node,
-        another fabric).
+        another fabric). In GPU-node growth `slots` are GPUs (gpu_plan).
         """
+        if self.gpus:
+            return self.gpu_plan(slots)
         whole, spare = self.scan()
         plans, need = [], slots
         if whole:
@@ -686,6 +820,30 @@ class SlurmPool:
         if need > 0 and spare:
             plans.append(self.spare_plan(spare, need))
         return plans
+
+    def gpu_plan(self, gpus):
+        """[("gpu", sbatch options, offers, GPUs asked)] of the whole idle GPU nodes for `gpus` more GPUs.
+
+        As many nodes as the GPUs need (a node brings the job's GPUs per
+        node), nodes of the base node's class (core layout and features)
+        first, then the scan's order (most slots first); fewer when fewer are
+        offered, a partial grant. Each satellite asks for every core and every
+        GPU of its nodes.
+        """
+        offers = [o for o in self.scan()[0] if o["kind"] == "gpu"]
+        need = -(-int(gpus) // self.gpus) if self.gpus else 0
+        if not offers or need <= 0:
+            return []
+        base_classes = {self.classes.get(h) for h, _ in self.base}
+        chosen = sorted(offers, key=lambda o: self.classes.get(o["name"]) not in base_classes)[:need]
+        opts = [f"--nodes={len(chosen)}", "--nodelist=" + ",".join(o["name"] for o in chosen),
+                f"--ntasks={sum(o['slots'] for o in chosen)}"]
+        if self.mem_per_cpu:
+            opts.append(f"--mem-per-cpu={self.mem_per_cpu}")
+        if any(o["threads"] > 1 for o in chosen):
+            opts.append("--hint=nomultithread")
+        opts.append(f"--gpus-per-node={self.gpu_type + ':' if self.gpu_type else ''}{self.gpus}")
+        return [("gpu", opts, chosen, self.gpus * len(chosen))]
 
     def spare_plan(self, spare, need):
         """(kind, sbatch options, offers, slots asked) of spare cores for `need` slots: the nodes with the
@@ -806,9 +964,16 @@ class SlurmPool:
             return 0
         plans = self.plan(slots)
         if not plans:
+            unit = "GPUs" if self.gpus else "slots"
             if self.clock() < self.backoff_until:
-                self.say(f"grow: no acquisition for {slots} slots: backing off {self.backoff_until - self.clock():.0f} s "
+                self.say(f"grow: no acquisition for {slots} {unit}: backing off {self.backoff_until - self.clock():.0f} s "
                          f"more after a satellite that did not start")
+            elif self.gpus:
+                self.say(f"grow: no offer for {slots} GPUs now: no whole idle node with {self.gpus} free GPU(s) of "
+                         f"type {self.gpu_type or '(untyped)' if self.gpu_type is not None else '(not read yet)'} "
+                         f"in partition {self.partition}"
+                         + (f" carrying {' and '.join(self.fabric)}" if self.fabric else "")
+                         + " (node scan at most a minute old)")
             else:
                 self.say(f"grow: no offer for {slots} slots now: no whole idle node and no spare cores in partition "
                          f"{self.partition}" + (f" carrying {' and '.join(self.fabric)}" if self.fabric else "")
@@ -838,8 +1003,12 @@ class SlurmPool:
         submitted = []                    # (job, kind, offers, text, option, floor asked)
         for option, group in enumerate(groups):
             for kind, opts, chosen, asked in group:
-                text = f"{asked} slots of {'whole idle nodes' if kind == 'whole' else 'spare cores'} on " + \
-                    ",".join(o["name"] for o in chosen)
+                if kind == "gpu":
+                    text = (f"{asked} GPUs and {sum(o['slots'] for o in chosen)} slots of whole idle GPU nodes on "
+                            + ",".join(o["name"] for o in chosen))
+                else:
+                    text = f"{asked} slots of {'whole idle nodes' if kind == 'whole' else 'spare cores'} on " + \
+                        ",".join(o["name"] for o in chosen)
                 head = ["sbatch", "--parsable", f"--job-name=mscouple-{self.job}"] + opts + common
                 wrap = ["--wrap=" + self.satellite_script()]
                 tail = [f"--time-min={floor}"] if floor else []
@@ -937,7 +1106,7 @@ class SlurmPool:
             hosts = None
             if state == "RUNNING" and nodes:
                 hosts = self.hosts_of(chosen, nodes, tasks, cpus)
-                if hosts is None and kind == "whole" and cpus == "" and tasks == "":
+                if hosts is None and kind in ("whole", "gpu") and cpus == "" and tasks == "":
                     # seen by squeue, not by its file: a whole-node satellite holds every slot it asked for
                     hosts = [(o["name"], o["slots"]) for o in chosen] if \
                         sorted(expand_hostlist(nodes, self.runner)) == sorted(o["name"] for o in chosen) else None
@@ -974,11 +1143,12 @@ class SlurmPool:
         # against: growth stops when a limit holds back every option asked for, or a part of the
         # option kept; a limit holding back only another option passes its nodes over
         blocked = {item[4] for item in submitted if states[item[0]][0] == "PENDING"
-                   and re.search(r"Limit\b", states[item[0]][4] or "")}
+                   and limit_reason(states[item[0]][4], item[1])}
         if blocked and (blocked >= set(options) or keep_option in blocked):
             self.active = False
         kept_kinds = {item[1] for item in submitted if item[0] in kept}
-        kept_text = "the whole idle nodes" if "whole" in kept_kinds else "the spare cores"
+        kept_text = ("the whole idle nodes" if "whole" in kept_kinds else "the GPU nodes" if "gpu" in kept_kinds
+                     else "the spare cores")
         for job, kind, chosen, text, option, asked_floor in submitted:
             if job in kept:
                 continue
@@ -998,7 +1168,7 @@ class SlurmPool:
                 why += f"; Slurm's expected start {expected or 'unknown'}, asked {asked}"
                 self.last_acquisition.setdefault("pending", {})[job] = dict(
                     nodes=[o["name"] for o in chosen], reason=reason, expected_start=expected)
-            limited = bool(state == "PENDING" and re.search(r"Limit\b", reason or ""))
+            limited = bool(state == "PENDING" and limit_reason(reason, kind))
             # nodes are passed over when their satellite did not start in its whole wait (a reservation,
             # a job planned there: the next plan takes other offers), or a limit held it back; not when
             # another option ended the wait first or stop() cut it short
@@ -1029,16 +1199,19 @@ class SlurmPool:
             hosts = kept[job]
             state, nodes, tasks, cpus, reason, start_s, expected, end = states[job]
             self.last_acquisition["starts"][job] = None if start_s is None else round(start_s, 1)
-            if not self.ssh_checked:
+            if not self.ssh_checked or kind == "gpu":
                 host = hosts[0][0]
                 t_ssh = self.clock()
                 # The remote shell runs sh, which prints the session's locked-memory limit last
                 # (an rc file may print before it). LogLevel=INFO keeps what PAM sends before it
                 # closes the connection (pam_slurm_adopt's denial), even over a user's quieter
-                # ssh_config; stderr is read only on failure.
+                # ssh_config; stderr is read only on failure. A GPU satellite's session also
+                # counts the GPUs it sees (each one, since the next may sit on another kind of node).
+                probe = ("echo ok $(ulimit -l) $(nvidia-smi -L 2>/dev/null | grep -c '^GPU ')" if kind == "gpu"
+                         else "echo ok $(ulimit -l)")
                 out, why = self.capture(["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT_S}",
                                          "-o", "LogLevel=INFO", host, "sh", "-c",
-                                         shlex.quote("echo ok $(ulimit -l)")], timeout=SSH_CHECK_S)
+                                         shlex.quote(probe)], timeout=SSH_CHECK_S)
                 ssh_s = self.clock() - t_ssh
                 words = (out.strip().splitlines() or [""])[-1].split()
                 self.last_acquisition["ssh_s"] = round(ssh_s, 1)
@@ -1056,16 +1229,41 @@ class SlurmPool:
                 self.ssh_checked = True
                 memlock = words[1] if len(words) > 1 else "unknown"
                 self.last_acquisition["memlock"] = memlock
+                seen = ""
+                if kind == "gpu":
+                    count = int(words[2]) if len(words) > 2 and words[2].isdigit() else 0
+                    self.last_acquisition.setdefault("ssh_gpus", {})[host] = count
+                    if 0 < count < self.gpus:
+                        # a session there sees fewer GPUs than the satellite holds: ranks would share one
+                        for other in kept:
+                            self.cancel(other)
+                        self.satellites = [s for s in self.satellites if s["job"] not in kept]
+                        self.active = False
+                        self.say(f"grow: an ssh session on {host} in satellite {job} sees {count} GPU(s), not the "
+                                 f"{self.gpus} the satellite holds; GPU ranks there could not each have their own, "
+                                 f"so growth beyond this job is disabled")
+                        return 0
+                    seen = (f"; GPUs a session there sees: {count}" if count else
+                            "; nvidia-smi listed no GPU there (not found, or no device visible to the session)")
                 self.say(f"grow: ssh to {host} works ({ssh_s:.1f} s); locked-memory limit there: {memlock}"
-                         + (" KB" if memlock.isdigit() else ""))
+                         + (" KB" if memlock.isdigit() else "") + seen)
             if end is None and asked_floor:
                 # Slurm may have cut the limit to the floor: its end is at least the floor after sbatch
                 end = started + 60.0 * asked_floor
             self.satellites.append(dict(job=job, kind=kind, hosts=hosts, end=end))
-            gained += sum(n for _, n in hosts)
-            what = "whole idle nodes" if kind == "whole" else "spare cores of partly used nodes"
             when = (f"started {start_s:.1f} s after sbatch" if start_s is not None
                     else f"seen running by squeue after {observed:.0f} s")
+            if kind == "gpu":
+                # GPU-node growth counts GPUs, the unit of the GPU peer's ranks
+                gained += self.gpus * len(hosts)
+                # the form of the CPU kinds' line, the GPUs after the slots (cluster/e3_replay.py's GRANT)
+                self.say(f"grow: satellite {job} running on {nodes} (+{sum(n for _, n in hosts)} slots, "
+                         f"{self.gpus * len(hosts)} GPUs, whole idle GPU nodes: "
+                         f"{', '.join(f'{h} {n}' for h, n in hosts)}); {when} (wait allowed {limit:.0f} s); "
+                         f"ready after {self.clock() - started:.1f} s")
+                continue
+            gained += sum(n for _, n in hosts)
+            what = "whole idle nodes" if kind == "whole" else "spare cores of partly used nodes"
             self.say(f"grow: satellite {job} running on {nodes} (+{sum(n for _, n in hosts)} slots, {what}: "
                      f"{', '.join(f'{h} {n}' for h, n in hosts)}); {when} (wait allowed {limit:.0f} s); "
                      f"ready after {self.clock() - started:.1f} s")
@@ -1095,18 +1293,23 @@ class SlurmPool:
                if s.get("end") is not None and s["end"] < before]
         return sorted(out, key=lambda item: item[1])
 
-    def release(self, keep):
-        """Cancel satellites, newest first, while the slots held stay >= keep."""
+    def release(self, keep, keep_gpus=None):
+        """Cancel satellites, newest first, while the slots held stay >= keep (and, given keep_gpus, the GPUs
+        held stay >= keep_gpus: GPU-node growth keeps the nodes the GPU peer's next count runs on)."""
         freed = 0
         while self.satellites:
             last = self.satellites[-1]
             size = sum(n for _, n in last["hosts"])
             if self.held_slots() - size < keep:
                 break
+            gpus = self.satellite_gpus(last)
+            if keep_gpus is not None and self.held_gpus() - gpus < keep_gpus:
+                break
             self.cancel(last["job"])
             self.satellites.pop()
             freed += size
-            self.say(f"shrink: cancelled satellite {last['job']}, {size} slots returned to the cluster")
+            self.say(f"shrink: cancelled satellite {last['job']}, "
+                     + (f"{gpus} GPUs and " if gpus else "") + f"{size} slots returned to the cluster")
         return freed
 
     def satellite_hosts(self):
@@ -1168,8 +1371,11 @@ class SlurmPool:
         kept = [h for h, _ in s["hosts"] if h not in set(hosts)]
         return bool(kept) and self.batch_host(job) in kept
 
-    def release_hosts(self, job, hosts):
+    def release_hosts(self, job, hosts, offer_again=False):
         """Shrink satellite `job` to its other hosts, `hosts` returning to the cluster; '' once done, else why not.
+
+        offer_again: the hosts were not blamed, only no longer needed (GPU-node
+        growth's trim: Manager.trim_pool), and may be offered again.
 
         `scontrol update JobId=<job> NodeList=<the hosts kept>`: Slurm lets a
         job's owner shrink a running job to a subset of its nodes, ending the
@@ -1198,9 +1404,12 @@ class SlurmPool:
                      f"no satellite is shrunk again this run")
             return error
         size = sum(n for h, n in s["hosts"] if h in gone)
+        gpus = self.satellite_gpus(dict(s, hosts=[h for h in s["hosts"] if h[0] in gone]))
         s["hosts"] = kept
-        self.blacklisted |= gone
-        self.say(f"shrink: {', '.join(sorted(gone))} left satellite {job} ({size} slots returned to the cluster); "
+        if not offer_again:
+            self.blacklisted |= gone
+        self.say(f"shrink: {', '.join(sorted(gone))} left satellite {job} ("
+                 + (f"{gpus} GPUs and " if gpus else "") + f"{size} slots returned to the cluster); "
                  f"it keeps {', '.join(h for h, _ in kept)}")
         return ""
 
@@ -1239,28 +1448,45 @@ class SlurmPool:
             hosts[0] = (hosts[0][0], max(1, hosts[0][1] - reserve))
         return hosts
 
-    def launch(self, run_dir, segment, reserve=0):
-        """(extra mpirun options, environment) for a segment; ([], None) on the base job alone."""
-        if not self.satellites:
+    def launch(self, run_dir, segment, reserve=0, placement=None):
+        """(extra mpirun options, environment) for a segment; ([], None) on the base job alone.
+
+        placement (GPU-node growth, Manager.placement): the host of every rank
+        in world-rank order. The hostfile then holds one rank per line in that
+        order (placement_lines; Open MPI maps it with --map-by seq), also on
+        the base job's nodes alone when it spans several of them (the job's
+        own startup then, environment unchanged), and the base node's
+        CUDA_VISIBLE_DEVICES is not forwarded to the satellites' ranks.
+        """
+        spans = bool(placement) and len(set(placement)) > 1
+        if not self.satellites and not spans:
             return [], None
         path = os.path.join(str(run_dir), f"hosts.seg{segment:02d}")
-        hosts = self.launch_hosts(reserve)
+        if placement:
+            lines = placement_lines(placement, self.flavor)
+        else:
+            lines = hostfile_lines(self.launch_hosts(reserve), self.flavor)
         with open(path, "w") as f:
-            f.write("\n".join(hostfile_lines(hosts, self.flavor)) + "\n")
+            f.write("\n".join(lines) + "\n")
+        mapped = ["--map-by", "seq"] if placement and self.flavor == "openmpi" else []
+        if not self.satellites:
+            return (["--hostfile", path] + mapped if self.flavor == "openmpi" else ["-f", path]), None
         # the job step's variables go (they would select Slurm's launcher), the site's PMIx settings stay
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("SLURM_", "SLURMD_", "PMI_", "OMPI_MCA_plm", "OMPI_MCA_ras"))
                and not (k.startswith("PMIX_") and not k.startswith("PMIX_MCA_"))}
         if self.flavor == "openmpi":
-            opts = ["--hostfile", path]
+            opts = ["--hostfile", path] + mapped
             prefix = mpi_prefix()
             if prefix:
                 opts += ["--prefix", prefix]      # remote daemons from the same installation, no modules needed
             # every remote daemon started from this node (Open MPI 4: plm_rsh, 5: PRRTE's plm_ssh)
             env["OMPI_MCA_plm_rsh_no_tree_spawn"] = "1"
             env["PRTE_MCA_plm_ssh_no_tree_spawn"] = "1"
-            names = [var for var in ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "OMP_NUM_THREADS",
-                                     "CUDA_VISIBLE_DEVICES") if var in env]
+            # with GPU ranks on the satellites each node shows its own GPUs: the base node's list stays home
+            forwarded = ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "OMP_NUM_THREADS") + \
+                (() if placement else ("CUDA_VISIBLE_DEVICES",))
+            names = [var for var in forwarded if var in env]
             listed = env.get("OMPI_MCA_mca_base_env_list")
             if listed is not None:
                 # Open MPI aborts an mpirun that combines -x with this list: extend the list instead
@@ -1276,10 +1502,13 @@ class SlurmPool:
         return opts, env
 
 
-def pool(say=print, env=None, run_dir=None):
-    """A SlurmPool when the run is inside a SLURM job with the scheduler tools; else None."""
+def pool(say=print, env=None, run_dir=None, gpus=0):
+    """A SlurmPool when the run is inside a SLURM job with the scheduler tools; else None.
+
+    gpus: the GPUs the job holds per node, for GPU-node growth (SlurmPool)."""
     env = os.environ if env is None else env
     if not env.get("SLURM_JOB_ID"):
         return None
-    p = SlurmPool(env=env, say=say, run_dir=run_dir)
+    p = SlurmPool(env=env, say=say, run_dir=run_dir, gpus=gpus) if gpus else SlurmPool(env=env, say=say,
+                                                                                      run_dir=run_dir)
     return p if p.active else None

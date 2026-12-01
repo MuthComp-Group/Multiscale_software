@@ -312,10 +312,40 @@ def pins_text(pins):
     return " ".join("*" if p is None else str(p) for p in pins)
 
 
-def new_controller(run_dir, cpu_peer, acc_peer):
-    """The in-process decision maker (controller.Controller), imported on first use."""
+def new_controller(run_dir, cpu_peer, acc_peer, accelerated=False):
+    """The in-process decision maker (controller.Controller), imported on first use; accelerated for
+    GPU-node growth (the malleable peer runs on GPUs)."""
     from .controller import Controller
+    if accelerated:
+        return Controller(run_dir=run_dir, cpu_peer=cpu_peer, acc_peer=acc_peer, min_ranks=1, accelerated=True)
     return Controller(run_dir=run_dir, cpu_peer=cpu_peer, acc_peer=acc_peer, min_ranks=1)
+
+
+# mpirun's own mapping directives (Open MPI 4 and 5, Hydra): with a value, and without one
+MAPPING_VALUE_OPTIONS = ("--map-by", "-map-by", "--rankfile", "-rankfile", "-rf", "--npernode", "-npernode",
+                         "--ppr", "-ppr", "-ppn", "--ppn")
+MAPPING_FLAGS = ("--bynode", "-bynode", "--byslot", "-byslot", "--bycore", "-bycore")
+
+
+def without_mapping(opts):
+    """The user's mpirun options without their mapping directives (--map-by X, a rankfile, ...).
+
+    GPU-node growth places every rank itself over several nodes (a hostfile
+    of one rank per line, Manager.placement, mapped by --map-by seq); a
+    mapping of the user's would contradict it. Binding options stay.
+    """
+    out, skip = [], False
+    for opt in opts:
+        if skip:
+            skip = False
+            continue
+        if opt in MAPPING_VALUE_OPTIONS:
+            skip = True
+            continue
+        if opt in MAPPING_FLAGS or any(opt.startswith(o + "=") for o in MAPPING_VALUE_OPTIONS):
+            continue
+        out.append(opt)
+    return out
 
 
 # ----------------------------------------------------------------------------- derivations
@@ -1337,6 +1367,15 @@ class Manager:
     safety_s = None              # developer override of the safety interval (--safety-interval), seconds
     last_decision_segment = None  # segment of the latest successful consult (fresh_decision)
     consult_failed = False        # the latest consult raised
+    # GPU-node growth (a GPU peer written -np auto): the malleable peer runs on GPUs, one rank per GPU,
+    # and grows by whole GPU nodes; the other peer runs on CPU ranks (setup_gpu_growth)
+    gpu_growth = False
+    gpus_per_node = 0             # GPUs the job holds on each node, one GPU rank each
+    partner_auto = False          # the CPU peer was written -np auto: the cores of the nodes in use
+    partner_fixed = None          # its -np N otherwise
+    partner_at = None             # GPU count -> the CPU peer's count launched with it (partner_count)
+    partner_geometry = None       # the CPU peer's (box lengths, cutoff, pins, periodicity, dimension)
+    launch_placement = None       # the host of every rank of the latest launch (placement)
 
     def __init__(self, peers, run_dir, mpirun_opts=(), workdir=None, python=None,
                  window=None, boundaries=(), ranks_at=None, grow=True, controller=None,
@@ -1377,26 +1416,46 @@ class Manager:
         self.lock = lock if lock is not None else lock_run_dir(self.run_dir)
         self.log = open(self.run_dir / "manager.log", "a")
         self.records = open(self.run_dir / "segments.jsonl", "a")
-        self.acc_ranks = int(self.peers[1]["ranks"])
+        # GPU-node growth (launch.parse): the malleable peer requests GPUs and grows by GPU nodes,
+        # the other runs on their cores (setup_gpu_growth); else the malleable peer is a CPU peer
+        self.gpu_growth = bool(self.peers[0].get("gpu"))
+        if self.gpu_growth:
+            self.partner_auto = bool(self.peers[1].get("follows"))
+            self.partner_fixed = None if self.partner_auto else int(self.peers[1]["ranks"])
+            self.acc_ranks = self.partner_fixed or 0      # until setup_gpu_growth derives the start
+        else:
+            self.acc_ranks = int(self.peers[1]["ranks"])
         slots = allocation.detect()
         self.slots = slots
         self.batch = slots["source"] in ("slurm", "pbs")     # mpirun cannot place more than the job holds
         self.batch_nodes = allocation.batch_nodes() if self.batch else []   # slots per node, fill order
         if sum(self.batch_nodes) != slots["total"]:
             self.batch_nodes = []
-        self.pool = (elastic.pool(say=self.say, run_dir=self.run_dir)
-                     if grow and slots["source"] == "slurm" else None)
-        # The manager's own core (P0.3): a core of the first node beyond its slots, else one
-        # first-node slot the derived start leaves free; pinned while run() lives.
-        self.reserve, self.manager_cpus = allocation.manager_core(slots, self.acc_ranks,
-                                                                   allocation.allowed_cores())
-        self.ceiling_reserve = allocation.ceiling_reserve(slots, self.reserve)
+        if self.gpu_growth:
+            self.gpus_per_node = allocation.gpus_per_node()
+            if self.gpus_per_node < 1:
+                raise SystemExit(f"peer {self.cpu} is written -np auto and asks for GPUs (-k on ... g N), but no "
+                                 f"GPU is found here (SLURM_GPUS_ON_NODE, SLURM_JOB_GPUS, CUDA_VISIBLE_DEVICES, "
+                                 f"nvidia-smi)")
+            self.pool = (elastic.pool(say=self.say, run_dir=self.run_dir, gpus=self.gpus_per_node)
+                         if grow and slots["source"] == "slurm" else None)
+        else:
+            self.pool = (elastic.pool(say=self.say, run_dir=self.run_dir)
+                         if grow and slots["source"] == "slurm" else None)
         self.pinned_from = None               # the CPU set the manager thread had before pinning
-        derived = allocation.derive(slots, self.acc_ranks, self.peers[0].get("ranks"), self.reserve)
-        self.max_ranks = derived["ceiling"]
-        self.ranks = {self.cpu: derived["start"], self.acc: self.acc_ranks}
-        self.explicit_start = self.peers[0].get("ranks") is not None    # the user's -np N
-        self.node_slots = allocation.node_slots(slots)
+        if self.gpu_growth:
+            self.setup_gpu_growth(slots)
+        else:
+            # The manager's own core (P0.3): a core of the first node beyond its slots, else one
+            # first-node slot the derived start leaves free; pinned while run() lives.
+            self.reserve, self.manager_cpus = allocation.manager_core(slots, self.acc_ranks,
+                                                                       allocation.allowed_cores())
+            self.ceiling_reserve = allocation.ceiling_reserve(slots, self.reserve)
+            derived = allocation.derive(slots, self.acc_ranks, self.peers[0].get("ranks"), self.reserve)
+            self.max_ranks = derived["ceiling"]
+            self.ranks = {self.cpu: derived["start"], self.acc: self.acc_ranks}
+            self.explicit_start = self.peers[0].get("ranks") is not None    # the user's -np N
+            self.node_slots = allocation.node_slots(slots)
         self.window = window or INITIAL_WINDOW
         if safety_s is not None:
             self.safety_s = float(safety_s)
@@ -1456,16 +1515,32 @@ class Manager:
         self.identity = run_identity(self.peers, self.workdir)
         self.run_state = dict(version=STATE_VERSION, identity=self.identity, created=time.time(),
                               scripts={p["name"]: str(script_path(p, self.workdir)) for p in self.peers}, jobs=[])
+        if self.gpu_growth:
+            # the CPU peer's count of each GPU count launched is added by save_state (partner_count)
+            self.run_state["gpu_growth"] = dict(gpus_per_node=self.gpus_per_node, gpu_peer=self.cpu,
+                                                cpu_peer=self.acc,
+                                                partner="auto" if self.partner_auto else self.partner_fixed)
         start_note = None if continuation else self.pinned_start()
         where = (f"{slots['total']} slots on {slots['nodes']} node(s) from {slots['source']}"
                  if slots["source"] != "node topology" else f"{slots['total']} SMT-capable cores on this node")
-        self.say(f"allocation: {where}; {self.acc} ranks {self.acc_ranks} (fixed); "
-                 f"{self.cpu} rank ceiling {self.max_ranks}; starting {self.cpu} ranks {self.ranks[self.cpu]}; "
-                 f"window {self.window} cycles; run directory {self.run_dir}")
+        if self.gpu_growth:
+            self.say(f"allocation: {where}; GPU-node growth: {self.gpus_per_node} GPU(s) per node, one {self.cpu} "
+                     f"rank each; {self.cpu} rank ceiling {self.max_ranks}; starting {self.cpu} ranks "
+                     f"{self.ranks[self.cpu]}; {self.acc} ranks {self.ranks[self.acc]} ("
+                     + ("the cores of the nodes in use" if self.partner_auto else "fixed")
+                     + f"); window {self.window} cycles; run directory {self.run_dir}")
+        else:
+            self.say(f"allocation: {where}; {self.acc} ranks {self.acc_ranks} (fixed); "
+                     f"{self.cpu} rank ceiling {self.max_ranks}; starting {self.cpu} ranks {self.ranks[self.cpu]}; "
+                     f"window {self.window} cycles; run directory {self.run_dir}")
         self.say(self.core_text(slots))
         if start_note:
             self.say(start_note)
-        if self.pool:
+        if self.pool and self.gpu_growth:
+            self.say(f"elastic: may grow into whole idle GPU nodes like the base node ({self.gpus_per_node} free "
+                     f"GPU(s) of its type, every core), of partition {self.pool.partition or '(default)'} "
+                     f"({self.pool.flavor} launch over ssh once nodes are added, one rank per hostfile line)")
+        elif self.pool:
             self.say(f"elastic: may grow into whole idle nodes, else spare cores of partly used nodes without "
                      f"a free GPU, of partition {self.pool.partition or '(default)'} "
                      f"({self.pool.flavor} launch over ssh once nodes are added)")
@@ -1487,8 +1562,159 @@ class Manager:
             job["safety_s"] = self.safety_s
         self.run_state["jobs"].append(job)
 
+    def setup_gpu_growth(self, slots):
+        """Start, ceiling and the manager's core of GPU-node growth (the malleable peer runs on GPUs).
+
+        The GPU peer starts on every GPU the job holds, one rank per GPU
+        (several base nodes need the SLURM pool, which names them), and its
+        ceiling is the GPUs held; the pool adds the GPUs of every idle node
+        like the base node it offers. The manager keeps the last core of the
+        first node when that node has a core to spare after the GPU ranks
+        (and a fixed CPU peer's ranks). The CPU peer's count follows from the
+        nodes the GPU count runs on (partner_count); its unit, the node size
+        and every ceiling the controller sees are GPUs.
+        """
+        if slots.get("nodes", 1) > 1 and not self.pool:
+            raise SystemExit("GPU-node growth over a job of several nodes needs the SLURM pool, which names "
+                             "them (no --no-grow); or ask the job for one node and let the run grow")
+        on_first = self.gpus_per_node + (self.partner_fixed or 0)
+        self.reserve, self.manager_cpus = allocation.manager_core(slots, on_first, allocation.allowed_cores())
+        self.ceiling_reserve = allocation.ceiling_reserve(slots, self.reserve)
+        self.max_ranks = self.gpus_per_node * (int(slots.get("nodes") or 1) if self.pool else 1)
+        self.partner_at = {}
+        self.ranks = {self.cpu: self.max_ranks, self.acc: 0}
+        self.ranks[self.acc] = self.acc_ranks = self.partner_count(self.max_ranks)
+        if not self.partner_auto:
+            fits = sum(cores for _, _, cores in self.gpu_layout(self.max_ranks)) + sum(
+                n for _, n, _ in self.gpu_hosts()[len(self.gpu_layout(self.max_ranks)):])
+            if self.partner_fixed > fits:
+                raise SystemExit(f"peer {self.acc}: -np {self.partner_fixed} does not fit the {fits} cores the "
+                                 f"job's nodes leave beside {self.max_ranks} GPU rank(s) and the manager's core; "
+                                 f"write -np auto to take them all")
+        self.explicit_start = False
+        self.node_slots = self.gpus_per_node
+
+    def gpu_hosts(self):
+        """[(host, slots, GPUs)] of the nodes held, in placement order (base nodes, then satellites), the
+        first one less the manager's reserved core (GPU-node growth)."""
+        if self.pool and callable(getattr(self.pool, "gpu_hosts", None)):
+            hosts = list(self.pool.gpu_hosts())
+        else:
+            hosts = [(socket.gethostname(), int(self.slots["total"]), self.gpus_per_node)]
+        if hosts and self.reserve:
+            host, n, gpus = hosts[0]
+            hosts[0] = (host, max(1, n - self.reserve), gpus)
+        return hosts
+
+    def gpu_layout(self, count, hosts=None):
+        """[(host, GPU ranks, cores left)] of the nodes `count` GPU ranks run on: every GPU of each node held,
+        in placement order, until the count is placed (GPU-node growth)."""
+        hosts = self.gpu_hosts() if hosts is None else hosts
+        layout, left = [], int(count)
+        for host, slots, gpus in hosts:
+            if left <= 0:
+                break
+            ranks = min(gpus, left)
+            if ranks <= 0:
+                continue
+            layout.append((host, ranks, max(0, slots - ranks)))
+            left -= ranks
+        return layout
+
+    def partner_count(self, count):
+        """The CPU peer's ranks beside `count` GPU ranks (GPU-node growth).
+
+        Written -np N: N. Written -np auto: every core of the nodes the GPU
+        count runs on but the GPU ranks' and the manager's, lowered to the
+        best count its processor grid allows once its box is known
+        (partner_geometry: from its first segment's status, so the first
+        segment and the null relaunch keep the cores' count). A GPU count
+        launched before keeps the count it ran with while the nodes still
+        hold it, so one GPU count stands for one allocation throughout the
+        run, as the controller's model takes it.
+        """
+        if not self.partner_auto:
+            return int(self.partner_fixed)
+        capacity = max(1, sum(cores for _, _, cores in self.gpu_layout(count)))
+        known = (self.partner_at or {}).get(int(count))
+        if known is not None and known <= capacity:
+            return known
+        value = self.partner_grid_count(capacity) if self.partner_geometry is not None else capacity
+        if self.partner_at is not None:
+            self.partner_at[int(count)] = value
+        return value
+
+    def partner_grid_count(self, capacity):
+        """The largest count up to capacity whose processor grid suits the CPU peer's box (grid.candidates)."""
+        lengths, cutoff, pinned, periodic, dimension = self.partner_geometry
+        try:
+            counts = [int(c) for c in grid_module().candidates(
+                capacity, lengths, cutoff, pinned=pinned, node_slots=None, min_ranks=1, periodic=periodic,
+                dimension=dimension) if int(c) <= capacity]
+        except Exception as exc:   # noqa: BLE001 - the cores' count stands
+            self.say(f"grid counts for {self.acc} unavailable ({type(exc).__name__}: {str(exc)[-200:]}); "
+                     f"it takes all {capacity} cores")
+            return capacity
+        return max(counts) if counts else capacity
+
+    def observe_partner_geometry(self, statuses):
+        """The CPU peer's box, ghost cutoff and pinned factors, from its status, once (GPU-node growth)."""
+        if self.partner_geometry is not None:
+            return
+        st = statuses.get(self.acc) or {}
+        box = st.get("box") or {}
+        lengths, cutoff = box_lengths(box), st.get("ghost_cutoff")
+        if lengths is None or not _number(cutoff) or cutoff <= 0:
+            return
+        pinned = list(st.get("processors_pinned") or [])[:3]
+        pinned = [p if isinstance(p, int) and not isinstance(p, bool) and p > 0 else None for p in pinned]
+        pinned += [None] * (3 - len(pinned))
+        dimension = 2 if st.get("dimension") == 2 else 3
+        if dimension == 2 and pinned[2] is None:
+            pinned[2] = 1
+        periodic = box.get("periodic")
+        periodic = tuple(bool(p) for p in periodic) if isinstance(periodic, list) and len(periodic) == 3 else None
+        self.partner_geometry = (lengths, float(cutoff), tuple(pinned), periodic, dimension)
+
+    def placement(self):
+        """The host of every rank of the next launch, in world-rank order (GPU-node growth).
+
+        The GPU peer's app context comes first: one rank per GPU of each node,
+        node by node in placement order (gpu_layout); then the CPU peer's
+        ranks on the cores left, node by node, the nodes without GPU ranks
+        last, so each peer's ranks on a node are consecutive in its own rank
+        order. The driver gives each GPU rank the GPU of its ordinal among the
+        GPU peer's ranks on its node (--device-per-host), whatever the
+        node-local numbering of the two app contexts."""
+        count, partner = self.ranks[self.cpu], self.ranks[self.acc]
+        hosts = self.gpu_hosts()
+        layout = self.gpu_layout(count, hosts)
+        if sum(ranks for _, ranks, _ in layout) < count:
+            raise SystemExit(f"{count} {self.cpu} ranks need {count} GPUs; the nodes held have "
+                             f"{sum(g for _, _, g in hosts)}")
+        lines = [host for host, ranks, _ in layout for _ in range(ranks)]
+        left = partner
+        for host, cores in [(h, c) for h, _, c in layout] + [(h, n) for h, n, _ in hosts[len(layout):]]:
+            take = min(cores, left)
+            lines += [host] * take
+            left -= take
+        if left > 0:
+            raise SystemExit(f"{partner} {self.acc} ranks do not fit the cores the nodes held leave beside "
+                             f"{count} {self.cpu} ranks")
+        return lines
+
     def core_text(self, slots):
         """The manager's core for manager.log."""
+        if self.gpu_growth:
+            if self.manager_cpus is None:
+                return ("manager: not pinned (the CPU topology is unknown or the first node has no core to "
+                        "spare)")
+            cpus = ",".join(map(str, self.manager_cpus))
+            if not self.reserve:
+                return (f"manager: pinned to CPU {cpus}, the last of this node's cores, beyond the "
+                        f"{slots['first_node']} slots ranks are placed on")
+            return (f"manager: pinned to CPU {cpus}, the last core of the first node, which the {self.acc} "
+                    f"ranks leave free (each node: its GPU ranks, then {self.acc} ranks on the cores left)")
         if self.manager_cpus is None:
             return ("manager: not pinned (the CPU topology is unknown or the first node has too few slots "
                     "to keep one)")
@@ -1523,25 +1749,35 @@ class Manager:
     # -- launching ---------------------------------------------------------------
 
     def held_ceiling(self):
-        """Malleable-peer ranks the slots held now can place."""
+        """Malleable-peer ranks the slots held now can place (GPU-node growth: the GPUs held)."""
         if not self.pool:
             return self.max_ranks
+        if self.gpu_growth:
+            return max(self.ranks[self.cpu], self.pool.held_gpus())
         return allocation.held_ceiling(self.ranks[self.cpu], self.pool.held_slots(), self.acc_ranks,
                                        self.ceiling_reserve)
 
     def command(self, segment, resume_from, launch_opts=()):
         seg_dir = self.seg_dir(segment)
         seg_dir.mkdir(parents=True, exist_ok=True)
-        cmd = ["mpirun", *launch_opts, *self.mpirun_opts]
+        if self.gpu_growth and "seq" in launch_opts:
+            # GPU-node growth over several nodes: the hostfile places every rank (placement), so the
+            # user's own mapping directives go
+            cmd = ["mpirun", *launch_opts, *without_mapping(self.mpirun_opts)]
+        else:
+            cmd = ["mpirun", *launch_opts, *self.mpirun_opts]
         # The fixed (accelerator) peer goes first, so it takes the first slot of
-        # the first node, which holds the GPU of a single-GPU batch job.
-        for k, peer in enumerate(reversed(self.peers)):
+        # the first node, which holds the GPU of a single-GPU batch job. In
+        # GPU-node growth the GPU peer is the malleable one and goes first.
+        for k, peer in enumerate(self.peers if self.gpu_growth else reversed(self.peers)):
             name = peer["name"]
             if k:
                 cmd.append(":")
             cmd += ["-np", str(self.ranks[name]), *peer.get("app_opts", []), self.python, str(DRIVER),
                     "--peer", name, "--run-dir", str(self.run_dir), "--segment", str(segment),
                     "--window", str(self.window)]
+            if self.gpu_growth and name == self.cpu:
+                cmd += ["--device-per-host"]      # each GPU rank takes the GPU of its ordinal on its node
             chunk = self.uncoupled_chunk(name)
             if chunk:
                 cmd += ["--uncoupled-chunk", str(chunk)]
@@ -1609,8 +1845,11 @@ class Manager:
         ranks in the order it is given them: the hostfile's hosts for a launch
         over satellites, the allocation's nodes for the job's own startup,
         this node outside a batch system. A launch reaching new nodes, or
-        reaching them another way, has no measured startup yet.
+        reaching them another way, has no measured startup yet. In GPU-node
+        growth the nodes are those the launch's placement names.
         """
+        if self.gpu_growth:
+            return self.launch_path(launch_opts), max(1, len(set(self.launch_placement or [])))
         total = self.ranks[self.cpu] + self.acc_ranks
         if launch_opts and self.pool and hasattr(self.pool, "launch_hosts"):
             slots = [n for _, n in self.pool.launch_hosts(self.ceiling_reserve)]
@@ -1677,7 +1916,8 @@ class Manager:
 
     def controller(self):
         if self.decider is None:
-            self.decider = new_controller(self.run_dir, self.cpu, self.acc)
+            self.decider = (new_controller(self.run_dir, self.cpu, self.acc, accelerated=True) if self.gpu_growth
+                            else new_controller(self.run_dir, self.cpu, self.acc))
         return self.decider
 
     def consult_controller(self, segment, horizon, candidates=None, held=None, boundary=None):
@@ -1828,9 +2068,18 @@ class Manager:
         on. A count beyond them adds the hosts the pool's plan for the rest
         of the slots would take now (whole idle nodes by best fit, else
         spare cores), else one node per node_slots. None without a pool.
+        In GPU-node growth a count runs on the nodes whose GPUs it needs
+        (gpu_layout), and a count beyond the GPUs held adds a node per
+        node_slots (the GPUs of a node).
         """
         if not self.pool:
             return None
+        if self.gpu_growth:
+            hosts = self.gpu_hosts()
+            held_gpus = sum(gpus for _, _, gpus in hosts)
+            return {m: (max(1, len(self.gpu_layout(m, hosts))) if m <= held_gpus else
+                        len(hosts) + -(-(m - held_gpus) // max(1, self.node_slots)))
+                    for m in sorted({int(c) for c in counts})}
         hosts = self.pool.launch_hosts(self.ceiling_reserve) if hasattr(self.pool, "launch_hosts") else []
         caps = [int(slots) for _, slots in hosts]
         if caps:
@@ -1881,9 +2130,12 @@ class Manager:
                 "periodic": list(periodic) if periodic is not None else None, "dimension": dimension}
 
     def reachable_ceiling(self):
-        """Ceiling offered to the controller: slots held, plus what the pool offers when elastic."""
+        """Ceiling offered to the controller: slots held, plus what the pool offers when elastic (GPU-node
+        growth: the GPUs held and those of the GPU nodes offered)."""
         if not self.pool:
             return self.max_ranks
+        if self.gpu_growth:
+            return max(self.held_ceiling(), self.pool.reachable_gpus())
         return allocation.reachable_ceiling(self.held_ceiling(), self.pool.reachable_slots(), self.acc_ranks,
                                             self.ceiling_reserve)
 
@@ -2440,11 +2692,33 @@ class Manager:
                 self.acquisition_s = max(self.acquisition_s or 0.0, spent)
             held = self.held_ceiling()
             timing = {"acquisition_s" if gained else "blocked_s": round(spent, 3)}
+            if self.gpu_growth:
+                timing["unit"] = "gpus"       # GPU-node growth: wanted, gained_slots and held_ranks count GPUs
             self.record(event="grow", wanted=choice, gained_slots=gained, held_ranks=held,
                         satellites=[s["job"] for s in self.pool.satellites],
                         satellite_kinds=[s.get("kind") for s in self.pool.satellites], **timing,
                         **(getattr(self.pool, "last_acquisition", None) or {}))
         return choice if choice <= held else self.best_at_or_below(held)
+
+    def trim_pool(self, count):
+        """Cancel the satellites, newest first, that a launch at `count` malleable ranks does not need: the
+        slots of both peers and the manager's; in GPU-node growth the GPUs of `count` (the CPU peer then
+        takes the cores of the nodes kept), and a satellite of several nodes gives up those the count
+        does not run on (Pool.release_hosts, offered again later), so no GPU node idles while held."""
+        if not self.gpu_growth:
+            return self.pool.release(keep=count + self.acc_ranks + self.ceiling_reserve)
+        freed = self.pool.release(keep=0, keep_gpus=count)
+        shrink = getattr(self.pool, "release_hosts", None)
+        if callable(shrink):
+            needed = {host for host, _, _ in self.gpu_layout(count)}
+            for satellite in list(self.pool.satellites):
+                extra = [host for host, _ in satellite["hosts"] if host not in needed]
+                if extra and len(extra) < len(satellite["hosts"]) and \
+                        self.pool.can_release(satellite["job"], extra):
+                    size = sum(n for host, n in satellite["hosts"] if host in set(extra))
+                    if not shrink(satellite["job"], extra, offer_again=True):
+                        freed += size
+        return freed
 
     def slow_core_finding(self, segment):
         """Slower cores among the hosts this segment's launch added (slow_cores), for the controller.
@@ -2458,9 +2732,10 @@ class Manager:
         the hosts (Controller._slow_core_excess), so any growth, of any size,
         can release a slow node and ask for another. None without a pool or
         an added satellite, while a blame is in progress, or when no host is
-        named.
+        named; and in GPU-node growth, where the malleable peer's Timer
+        means are no split of its work (Controller's accelerated).
         """
-        if not self.pool or self.blamed or self.replacing:
+        if not self.pool or self.blamed or self.replacing or self.gpu_growth:
             return None
         satellites = getattr(self.pool, "satellites", [])
         added = [h for s in satellites if s["job"] in self.launched_on - self.previous_launched_on
@@ -3136,13 +3411,19 @@ class Manager:
                               verified=self.verified, null_relaunch=self.null_state,
                               checkpoint_s=self.checkpoint_s, updated=time.time(),
                               failed_counts={str(k): v for k, v in sorted(self.failed_counts.items())})
+        if self.gpu_growth:
+            self.run_state.setdefault("gpu_growth", {})["partner_at"] = {
+                str(k): v for k, v in sorted((self.partner_at or {}).items())}
         try:
             write_json_atomic(self.state_path, self.run_state)
         except OSError as exc:
             self.say(f"run.json not written: {exc}")
 
     def placeable(self):
-        """Malleable-peer ranks the slots held now place: the pool's held slots, else the derived ceiling."""
+        """Malleable-peer ranks the slots held now place: the pool's held slots, else the derived ceiling
+        (GPU-node growth: the GPUs held)."""
+        if self.pool and self.gpu_growth:
+            return max(1, self.pool.held_gpus())
         if self.pool:
             return max(1, self.pool.held_slots() - self.acc_ranks - self.ceiling_reserve)
         return self.max_ranks
@@ -3177,6 +3458,10 @@ class Manager:
         self.checkpoint_s = state.get("checkpoint_s")
         self.resume_ranks = entry.get("ranks")
         self.failed_counts = {int(k): int(v) for k, v in (state.get("failed_counts") or {}).items()}
+        if self.gpu_growth:
+            # the CPU peer's count of each GPU count the run launched, so a count keeps its allocation
+            self.partner_at = {int(k): int(v) for k, v in
+                               ((state.get("gpu_growth") or {}).get("partner_at") or {}).items()}
         self.note_cadence(self.statuses(entry["segment"]))
         null = state.get("null_relaunch")
         if self.boundaries:
@@ -3199,6 +3484,9 @@ class Manager:
         self.start_checked = True             # the run chose this count; no start snap
         self.observe_geometry(entry["segment"],
                               {self.cpu: read_json(self.seg_dir(entry["segment"]) / f"{self.cpu}.status.json")})
+        if self.gpu_growth and self.partner_auto:
+            self.observe_partner_geometry(
+                {self.acc: read_json(self.seg_dir(entry["segment"]) / f"{self.acc}.status.json")})
         count, limit = wanted, self.placeable()
         if count > limit and (self.pool or self.batch):
             count = self.best_at_or_below(limit, floor=1)
@@ -3370,7 +3658,11 @@ class Manager:
         return end is not None and self.final_stop_due(statuses, self.cycle_s, end=end)
 
     def count_without(self, n, jobs):
-        """The best candidate at or below n that the slots held place once the satellites `jobs` are gone."""
+        """The best candidate at or below n that the slots held place once the satellites `jobs` are gone
+        (GPU-node growth: the GPUs held)."""
+        if self.gpu_growth:
+            gone = sum(self.pool.satellite_gpus(s) for s in self.pool.satellites if s["job"] in set(jobs))
+            return min(n, self.best_at_or_below(max(self.pool.held_gpus() - gone, 1), floor=1))
         gone = sum(slots for job, _, slots in self.pool.ending(float("inf")) if job in set(jobs))
         limit = self.pool.held_slots() - gone - self.acc_ranks - self.ceiling_reserve
         return min(n, self.best_at_or_below(max(limit, 1), floor=1))
@@ -3896,6 +4188,9 @@ class Manager:
                 for entry in self.verified:
                     if entry["segment"] == resume_from:
                         entry["next_ranks"] = lowered
+            if self.gpu_growth:
+                # the CPU peer runs on the cores of the nodes this GPU count runs on (partner_count)
+                self.ranks[self.acc] = self.acc_ranks = self.partner_count(self.ranks[self.cpu])
             stop_at = None
             next_ranks = dict(self.ranks)
             is_null = safety = False
@@ -3921,8 +4216,15 @@ class Manager:
 
             if resume_from is not None and not fixed:
                 self.carry_verification(segment)
-            launch_opts, env = (self.pool.launch(self.run_dir, segment, reserve=self.ceiling_reserve)
-                                if self.pool else ([], None))
+            if self.gpu_growth:
+                # every rank's host: one GPU rank per GPU of each node in use, the CPU ranks on the rest
+                self.launch_placement = self.placement()
+                launch_opts, env = (self.pool.launch(self.run_dir, segment, reserve=self.ceiling_reserve,
+                                                     placement=self.launch_placement)
+                                    if self.pool else ([], None))
+            else:
+                launch_opts, env = (self.pool.launch(self.run_dir, segment, reserve=self.ceiling_reserve)
+                                    if self.pool else ([], None))
             self.previous_launched_on, self.blamed, self.blamed_hosts, self.replacing = self.launched_on, {}, [], False
             self.blame = None
             self.launched_on = {sat["job"] for sat in self.pool.satellites} if launch_opts and self.pool else set()
@@ -3931,7 +4233,9 @@ class Manager:
             chunked = self.chunked()
             cmd = self.command(segment, resume_from, launch_opts)
             self.say(f"segment {segment}: {self.cpu} ranks {self.ranks[self.cpu]}, window {self.window}"
-                     + (f", resume from seg{resume_from:02d}" if resume_from is not None else ""))
+                     + (f", resume from seg{resume_from:02d}" if resume_from is not None else "")
+                     + (f"; {self.acc} ranks {self.ranks[self.acc]}, "
+                        f"{len(set(self.launch_placement or [])) or 1} node(s)" if self.gpu_growth else ""))
             self.log.write("  " + " ".join(cmd) + "\n")
             # a retry's or a continuation's first boundary is not a transition to measure
             transition_measured = resume_from is None or unmeasured
@@ -3989,6 +4293,8 @@ class Manager:
                         continue
                     self.note_processors(segment, statuses)
                     self.observe_geometry(segment, statuses)
+                    if self.gpu_growth and self.partner_auto:
+                        self.observe_partner_geometry(statuses)
                     if not consistent:
                         try:
                             consistent = self.check_peer_consistency(segment)
@@ -4133,7 +4439,7 @@ class Manager:
                                 # count asks again, not every minute)
                                 self.say(f"window {windows}, cycle {cycle}: hold ({reason}; with the slots "
                                          f"granted the controller holds: {again['reason']})")
-                                self.pool.release(keep=n + self.acc_ranks + self.ceiling_reserve)
+                                self.trim_pool(n)
                                 self.pool.backoff_until = time.time() + elastic.BACKOFF_S
                                 continue
                             result, choice = again, again["choice"]
@@ -4159,7 +4465,7 @@ class Manager:
                                          f"{time.time() - t_asked:.0f} s acquisition {ran}the saving over the "
                                          f"{left_now} exchanges left, {left_now * lcb_ms / 1000.0:.1f} s at its "
                                          f"lower bound, no longer repays the {cost:.1f} s transition)")
-                                self.pool.release(keep=n + self.acc_ranks + self.ceiling_reserve)
+                                self.trim_pool(n)
                                 continue
                     # the consult and any acquisition took time: place the stop from a fresh cycle,
                     # written right after the placement so the margin covers the gap
@@ -4184,6 +4490,8 @@ class Manager:
             # a segment the poll loop never read with a window (a short one, or one that ended
             # while a scheduled acquisition blocked) still gives the box for snapping counts
             self.observe_geometry(segment, statuses)
+            if self.gpu_growth and self.partner_auto:
+                self.observe_partner_geometry(statuses)
             self.note_cadence(statuses)
             failed = hung is not None or code != 0
             finished = all(st and st.get("finished") for st in statuses.values())
@@ -4289,7 +4597,7 @@ class Manager:
                     if self.verified and self.verified[-1]["segment"] == segment:
                         self.verified[-1]["next_ranks"] = lowered
                 # the next launch's slots: both peers' ranks and the manager's slot on the first node
-                self.pool.release(keep=self.ranks[self.cpu] + self.acc_ranks + self.ceiling_reserve)
+                self.trim_pool(self.ranks[self.cpu])
             self.last_boundary_wall = exit_wall
             self.save_state("running")
             segment += 1

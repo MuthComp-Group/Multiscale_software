@@ -86,6 +86,13 @@ What the driver adds to a plain `lmp -in SCRIPT`:
   that sets each rank's ghost shell. The library interface has no accessor
   for the cutoff, so the driver asks `info communication` after the first
   chunk of each run, once the neighbor settings are initialized.
+* In GPU-node growth (`--device-per-host`, given by the manager to the
+  Kokkos peer it grows over GPU nodes) each rank takes the GPU of its
+  ordinal among the peer's ranks on its host: `d <ordinal>` is appended to
+  the `-k on ...` keywords before LAMMPS opens (kokkos_device_args). The
+  manager places at most one such rank per GPU on a node, so the device no
+  longer depends on how mpirun numbers the node-local ranks of two app
+  contexts.
 * Rank 0 stamps the wall time of each launch phase (`phases` in the status
   file) and of the stop (`t_stop_reached`, `t_restart_written`, `t_exit` in
   the checkpoint), and records which hosts the peer's ranks run on, so the
@@ -740,6 +747,38 @@ def kokkos_enabled(cmdargs):
                for i, a in enumerate(cmdargs))
 
 
+def kokkos_device_args(cmdargs, device):
+    """The LAMMPS options with `d <device>` appended to the `-k on ...` keywords (GPU-node growth).
+
+    LAMMPS reads the keywords after `-k on` up to the next option starting
+    with '-', in order, and a `d` after `g N` replaces the device that `g N`
+    derives from the node-local MPI rank (lammps/src/KOKKOS/kokkos.cpp), so
+    the device no longer depends on how the launcher numbers the local ranks
+    of two app contexts on one node.
+    """
+    args = list(cmdargs)
+    for i, a in enumerate(args):
+        if a in ("-k", "-kokkos") and i + 1 < len(args) and args[i + 1] == "on":
+            end = i + 2
+            while end < len(args) and not args[end].startswith("-"):
+                end += 1
+            return args[:end] + ["d", str(int(device))] + args[end:]
+    return args
+
+
+def visible_gpus(env=None):
+    """Entries of CUDA_VISIBLE_DEVICES when it is set, else None (every GPU of the node is visible)."""
+    value = (os.environ if env is None else env).get("CUDA_VISIBLE_DEVICES")
+    if value is None:
+        return None
+    return len([d for d in value.split(",") if d.strip() and d.strip() not in ("NoDevFiles", "-1")])
+
+
+def device_ordinal(names, rank):
+    """This rank's ordinal among the ranks of its peer on its host: the GPU it takes (GPU-node growth)."""
+    return names[:rank].count(names[rank])
+
+
 def host_speed_cuts(rank_hosts, rank_lo, rank_atoms, box_lo, box_hi, procgrid, periodic, by_host):
     """Cuts along one dimension that give every host's ranks pair work in proportion to its speed.
 
@@ -923,6 +962,8 @@ class Driver:
             self.log = open(self.seg_dir / f"{self.peer}.driver.log", "a")
         self.comm.Barrier()
         self.hosts = self.gather_hosts()
+        if getattr(self.args, "device_per_host", False) and self.kokkos:
+            self.choose_device()
         if self.args.workdir:
             os.chdir(self.args.workdir)
         self.lmp = open_lammps(self.args.lib, self.cmdargs, self.comm)
@@ -930,6 +971,33 @@ class Driver:
         self.say(f"LAMMPS {self.lmp.version()} lib={self.args.lib or 'default'} ranks={self.comm.Get_size()} "
                  f"hosts={len(self.hosts or {})} script={self.script} "
                  f"resume={'yes' if self.replaying else 'no'} cwd={os.getcwd()}")
+
+    def choose_device(self):
+        """Give each rank the GPU of its ordinal among this peer's ranks on its host (collective).
+
+        GPU-node growth (the manager's --device-per-host): the manager places
+        at most one rank of the GPU peer per GPU on each node, so the ordinal
+        names a distinct device; it is appended to the Kokkos keywords as
+        `d <ordinal>` (kokkos_device_args). A host whose CUDA_VISIBLE_DEVICES
+        lists fewer devices than ranks stops the launch here with the reason.
+        """
+        names = self.comm.allgather(processor_name())
+        ordinal = device_ordinal(names, self.rank)
+        visible = visible_gpus()
+        bad = visible is not None and ordinal >= visible
+        if any(self.comm.allgather(bad)):
+            # every rank raises, so the launch ends at once (main: the error, then MPI_Abort)
+            raise RuntimeError(f"peer {self.peer}: more ranks on a host than the GPUs CUDA_VISIBLE_DEVICES lists "
+                               f"there (rank {self.rank} on {names[self.rank]} would take device {ordinal}, "
+                               f"{visible} visible)" if bad else f"peer {self.peer}: a host has more ranks than "
+                               f"CUDA_VISIBLE_DEVICES lists GPUs")
+        self.cmdargs = kokkos_device_args(self.cmdargs, ordinal)
+        if self.rank == 0:
+            per_host = {}
+            for name in names:
+                per_host[name] = per_host.get(name, 0) + 1
+            self.say("GPU of each rank: its ordinal on its host (Kokkos d K): "
+                     + ", ".join(f"{h} 0-{n - 1}" if n > 1 else f"{h} 0" for h, n in per_host.items()))
 
     def gather_hosts(self):
         """{host: ranks} over this peer's communicator on rank 0 (collective), None elsewhere."""
@@ -1730,6 +1798,9 @@ def main(argv=None):
     parser.add_argument("--control", help="control file to poll (default run-dir/control.json)")
     parser.add_argument("--resume", help="checkpoint JSON written by a previous segment of this peer")
     parser.add_argument("--workdir", help="change to this directory before starting LAMMPS")
+    parser.add_argument("--device-per-host", action="store_true",
+                        help="Kokkos: each rank takes the GPU of its ordinal among this peer's ranks on its "
+                             "host (GPU-node growth)")
     args = parser.parse_args(argv[:split])
     comm = split_by_app()
     driver = Driver(args, argv[split + 1:], comm)

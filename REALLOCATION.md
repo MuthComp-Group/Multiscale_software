@@ -214,6 +214,88 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-01, GPU-node growth (second arrangement), unrun
+
+Owner, 2026-11-30/12-01: one case (CPU MD, GPU DPD) is not enough; add MD
+on GPUs with DPD on CPUs, the run starting on one GPU node (V100: the A100
+nodes are taken) and growing into idle GPU nodes, "one-node base plus GPU
+satellites", and since GPU nodes have cores, give those to DPD as MD gets
+more GPUs. (Five GPU nodes held from the start was weighed and set aside:
+the ordinary launch on them would leave mscouple at best a tie.) SPH was
+checked and set aside as the second case: LAMMPS has no Kokkos SPH, and the
+GPU package accelerates only its pair forces, so the GPU peer would be
+host-bound.
+
+What was built (mscouple, uncommitted; the existing arrangement takes the
+old code paths unchanged):
+
+- **Trigger and roles** (`launch.py`): `-np auto` on a peer that asks for
+  GPUs makes it the malleable peer, counted in GPU ranks (one per GPU);
+  the other peer, which must run on CPU ranks, may be written `-np auto`
+  too (`follows`: the cores of the nodes in use) or `-np N`. Two CPU
+  autos are still refused.
+- **Start and units** (`allocation.gpus_per_node`, `Manager.setup_gpu_growth`):
+  the GPU peer starts on every GPU the job holds (SLURM_GPUS_ON_NODE, else
+  SLURM_JOB_GPUS, CUDA_VISIBLE_DEVICES, nvidia-smi); every ceiling, the
+  node size and the candidates the controller sees are GPUs.
+- **CPU peer's count** (`Manager.partner_count`): every core of the nodes
+  the GPU count runs on but the GPU ranks' and the manager's, the largest
+  grid-good count for its box once that is known (so the first segment
+  and the null relaunch keep the raw count), remembered per GPU count so
+  one GPU count stands for one allocation (the controller keys its
+  operating points by the malleable count alone). Recomputed at every
+  launch; recorded in run.json (`gpu_growth.partner_at`) for continuation.
+- **Pool** (`elastic.py`, `gpus=G`): offers only whole idle nodes with
+  exactly G GPUs, none in use, of the base node's GPU type (read from its
+  Gres), in the job's partition and fabrics, nodes of the base node's
+  class first; a satellite asks `--gpus-per-node=<type>:<G>` and every
+  core; GPUs are counted held and reachable; a GRES pending reason is a
+  limit; every GPU satellite's first host gets the ssh check, which also
+  counts the GPUs a session sees (fewer than G: growth off); releases keep
+  the GPUs the next count needs, and a satellite of several nodes gives up
+  the nodes it no longer needs (`release_hosts(offer_again=True)`, not
+  blacklisted).
+- **Placement** (`Manager.placement`, `elastic.placement_lines`): over
+  several nodes the hostfile lists the host of every rank in world-rank
+  order, the GPU peer's app context first, one rank per GPU of each node,
+  then the CPU peer's ranks on the cores left; Open MPI maps it with
+  `--map-by seq` (the user's `--map-by` is dropped for that launch,
+  binding kept). On one node the old by-slot launch is used with the GPU
+  peer first. The base node's CUDA_VISIBLE_DEVICES is no longer forwarded.
+- **Device** (`driver.py --device-per-host`): each GPU rank appends
+  `d <ordinal among the peer's ranks on its host>` to `-k on ...`, so the
+  device does not depend on how mpirun numbers node-local ranks across two
+  app contexts; a host with fewer visible GPUs than ranks stops the launch.
+- **Controller** (`Controller(accelerated=True)`): the GPU peer's LAMMPS
+  Timer categories are not read (asynchronous kernels: in job 21547233 the
+  Kokkos DPD peer shows 0.05 ms Pair and 7.9 ms Modify per window), so its
+  service is modelled a/n + b (ideal 1/n prior at one count) and the comm
+  excess is not tested; the manager passes no slow_hosts. The partner
+  model is the existing one (positive g1 only, floor at the smallest
+  partner service measured): the cores a growth adds to the CPU peer are
+  not credited, so the balance cap stops growth early, never late, when
+  DPD is the slower peer. Everything else (gates, trust region, balance
+  cap, verification, bans, probe) is count-agnostic and unchanged.
+
+Validation (no run, no unit test, owner rules): py_compile; exact and
+closed-loop replays of jobs 21546926, 21547233, 21547245 and 21798574
+through the edited package print text identical to the pre-edit package
+(`git archive HEAD mscouple`), so the existing arrangement's decisions are
+unchanged; scratch calls of the new pure parts (parse, gpus_per_node,
+node_offer/scan/plan on a synthetic node table, placement, partner counts
+with the DPD box, trim, kokkos_device_args) gave the intended values. The
+unit tests were not run; none was found that the change breaks.
+
+Open, to be seen on the cluster (cluster/README.md section 9, E4):
+`in.md` under Kokkos on several GPUs (needs `-pk kokkos newton on neigh
+half`; its four dynamic groups copy every per-atom array to the host
+every step, so MD may scale poorly over GPUs); whether Palmetto's Open MPI
+5.0.1 maps `--map-by seq` and binds the two app contexts to disjoint
+cores; CUDA-aware MPI; device visibility in an adopted ssh session; the
+V100 nodes' cores, GPUs and idle count. The first job is the sizing run
+(E4_RUNS=plain): growth over GPU nodes has something to gain only if MD on
+the node's GPUs is slower than DPD on its cores.
+
 ## Status 2026-11-23, figures and a slow-node experiment
 
 Owner, 23 Nov: "add first two that you recommend. also show some results of
@@ -256,6 +338,41 @@ replacing slow nodes with fast nodes when the algorithm grow slow nodes."
     after a host balance: `balanced_saving` about 13% of the Pair time, about
     1.5 ms per exchange, about 70 s over the exchanges left against about
     15-20 s required, so the replacement should pay.
+- **Result: job 21798574** (23 Nov, harness 0f2fac9a, mscouple identical
+  to 02ff4e3f file for file; `E3_RUNS="auto plain"`,
+  `E3_FIRST_NODES=node01611,node0612`: node0611 misspelt, so the gate let
+  the pool see node0612 alone, which was idle; no wait option in
+  0f2fac9a). Base node node0399 (8358, A100). The replacement worked as
+  designed, through the communication branch:
+  - 62 -> 126 onto node0612 (EPYC 7543), the request 23 s after the
+    launch, granted in 16.9 s; the gate closed at that sbatch (one
+    restricted scan).
+  - At the consult that verified the growth (seg02 window 9, 648
+    exchanges in): 16.61 ms against 13.92 ms predicted, the rest of the
+    cycle up 2.11 ms (12.7% of the cycle; comm 3.23 -> 4.74 ms), the pair
+    work -5.3%: comm excess. Per host: node0612 Comm 5.37 ms against
+    node0399's 4.12, 1.25 ms = 7.5% of the cycle (bound 7%), Pair per atom
+    1.6% lower: blamed by the comm test, class (7543) excluded, node0611
+    passed over.
+  - The replacement waited 21 s (the pool's one-minute spacing after the
+    first acquisition), then node0425 (8358) was granted in 17.5 s; the
+    spare-core alternative started too and was cancelled. Relaunch at the
+    same 126 ranks (9.98 s). Check on matched windows: 16.61 -> 13.51 ms,
+    gain 3.1 +- 0.6 ms, blame upheld. Segment medians: 16.71 -> 13.19 ms;
+    Comm per host 4.17/5.44 ms with node0612, 2.13/2.28 ms with node0425
+    (the slow node's delay shows in the base node's Comm too, so the
+    per-host comparison sees 1.3 of the 3.5 ms it cost the step).
+  - Then 126 -> 242 onto node0446 (EPYC 9654, 192 cores, 116 used), and
+    242 -> 286 on its remaining cores (gain 22 s against 20 s); held at
+    286 (balance estimate 268; MD busy 6.39 < GPU busy 6.75 ms, step
+    6.94 ms).
+  - Wall 490.3 s, plain 1,287.6 s: 2.63x; 1.51x the CPU-hours. Cost of
+    the slow node 21 s (3,027 exchanges at +3.52 ms = 10.7 s, relaunch
+    10.0 s). Exact replay with 02ff4e3f: 75 consults, 71 same, 4 same with
+    other numbers, 0 otherwise.
+  - In the paper: Section 6.6 "A slow host" and Fig. 5 (manuscript/
+    README.txt, History 23 Nov later). Open: the pair-interaction branch
+    (node0422, EPYC 7713P) has not run with this revision.
 
 ## Status 2026-11-22, the runs of revision 02ff4e3f (21 Nov)
 

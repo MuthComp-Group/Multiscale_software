@@ -151,6 +151,32 @@ def ceiling_reserve(slots, reserve):
     return reserve if slots.get("nodes", 1) == 1 else 0
 
 
+def gpus_per_node(env=None, runner=None):
+    """GPUs the run holds on each node, from its first node: what a GPU peer's ranks use there; 0 for none.
+
+    Inside a SLURM job SLURM_GPUS_ON_NODE, else the entries of SLURM_JOB_GPUS;
+    otherwise (and when the job names none) the entries of
+    CUDA_VISIBLE_DEVICES when it is set, else the GPUs `nvidia-smi -L` lists.
+    GPU-node growth takes every node like the first, so one number serves
+    for all of them.
+    """
+    env = os.environ if env is None else env
+    if env.get("SLURM_JOB_ID"):
+        on_node = (env.get("SLURM_GPUS_ON_NODE") or "").strip()
+        if on_node.isdigit():
+            return int(on_node)
+        listed = [g for g in (env.get("SLURM_JOB_GPUS") or "").split(",") if g.strip()]
+        if listed:
+            return len(listed)
+    visible = env.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None:
+        if visible.strip() in ("", "NoDevFiles", "-1"):
+            return 0
+        return len([d for d in visible.split(",") if d.strip()])
+    out = (runner or run_cmd)(["nvidia-smi", "-L"])
+    return sum(1 for line in out.splitlines() if line.startswith("GPU "))
+
+
 # ----------------------------------------------------------------------------- the manager's core
 
 SYSFS_CPU = "/sys/devices/system/cpu"
@@ -372,7 +398,9 @@ def report(env=None, fixed_ranks=1, grow=True, runner=None, topology=smt_core_ce
                          smt_core_ceiling=topology(), allowed_cores=len(cores)),
                fixed_ranks=fixed_ranks, requested=requested, ceiling=derived["ceiling"],
                start=derived["start"], node_slots=node_slots(slots),
-               manager_core=dict(reserve=reserve, cpus=cpus))
+               manager_core=dict(reserve=reserve, cpus=cpus),
+               # a GPU peer written -np auto grows by such nodes, one rank per GPU (GPU-node growth)
+               gpus_per_node=gpus_per_node(env, runner))
     if slots["source"] == "slurm":
         job_end = JobEnd(env=env, runner=runner or run_cmd)
         end = job_end.end()

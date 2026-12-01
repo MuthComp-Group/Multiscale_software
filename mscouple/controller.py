@@ -1251,11 +1251,14 @@ class SegmentTelemetry:
     Pair, Comm and Neigh timers, None without them); once the regime is
     stationary and spans ARM_EFFECTIVE effective windows, a CUSUM watches
     every new window and an alarm restarts the regime at the estimated
-    change point.
+    change point. timers=False leaves the malleable peer's Timer
+    categories out (None), as for a GPU-backed malleable peer, whose
+    asynchronous kernels make them no split of its work.
     """
 
-    def __init__(self, directory, cpu_peer, acc_peer):
+    def __init__(self, directory, cpu_peer, acc_peer, timers=True):
         self.directory = pathlib.Path(directory)
+        self.timers = timers
         self.paths = (self.directory / f"{cpu_peer}_monitor.jsonl",
                       self.directory / f"{acc_peer}_monitor.jsonl")
         self.tails = tuple(monitor.MonitorTail(path) for path in self.paths)
@@ -1301,10 +1304,14 @@ class SegmentTelemetry:
         # (cycle, cpu active, accelerator active, ranks, cycles, pair timer, comm timer, neigh timer):
         # the Timer categories attribute a prediction miss to the compute or the rest of the cycle
         # (_comm_excess) and split the CPU service for the model (_fit_timers)
-        window = (cpu["cycle_ms_mean"], monitor.active_service_ms(cpu),
-                  monitor.active_service_ms(acc), cpu["ranks"], cpu["cycles"],
-                  _timer(cpu, "timer_pair_ms_mean"), _timer(cpu, "timer_comm_ms_mean"),
-                  _timer(cpu, "timer_neigh_ms_mean"))
+        if self.timers:
+            window = (cpu["cycle_ms_mean"], monitor.active_service_ms(cpu),
+                      monitor.active_service_ms(acc), cpu["ranks"], cpu["cycles"],
+                      _timer(cpu, "timer_pair_ms_mean"), _timer(cpu, "timer_comm_ms_mean"),
+                      _timer(cpu, "timer_neigh_ms_mean"))
+        else:
+            window = (cpu["cycle_ms_mean"], monitor.active_service_ms(cpu),
+                      monitor.active_service_ms(acc), cpu["ranks"], cpu["cycles"], None, None, None)
         by_host = cpu.get("solver_by_host")
         if isinstance(by_host, dict) and by_host:
             self.hosts = {str(h).split(".", 1)[0] for h in by_host}
@@ -1941,13 +1948,19 @@ class Controller:
     running, banned or not, since nothing else may be launched.
     """
 
-    def __init__(self, run_dir, cpu_peer, acc_peer, min_ranks=1, policy=None):
+    def __init__(self, run_dir, cpu_peer, acc_peer, min_ranks=1, policy=None, accelerated=False):
+        """accelerated: the malleable peer runs on GPUs (GPU-node growth; its count is GPU ranks, its
+        partner the CPU peer on the cores of the nodes in use). Its LAMMPS Timer categories are then not
+        read (SegmentTelemetry), since asynchronous kernels make them no split of its work, so its
+        service is modelled as a/n + b (the prior at one count) and the comm excess, which compares
+        them, is not tested; the manager passes no slow_hosts either."""
         self.run_dir = pathlib.Path(run_dir)
         self.decisions_path = self.run_dir / "decisions.jsonl"
         self.cpu_peer = cpu_peer
         self.acc_peer = acc_peer
         self.min_ranks = max(1, int(min_ranks))
         self.policy = policy if policy is not None else Policy()
+        self.accelerated = bool(accelerated)
         self.banned = set()        # exact counts: acceptance-test rejections and older records' bans
         self.ban_above = None      # after a failed growth: counts at or above it
         self.ban_below = None      # after a failed release: counts at or below it
@@ -2323,7 +2336,7 @@ class Controller:
                 self._count_base = 0
                 self._regret, self._lazy_mark, self._lazy_seen = 0.0, 0, None   # a new count
                 self._regret_side = None
-            self.telemetry = SegmentTelemetry(key, self.cpu_peer, self.acc_peer)
+            self.telemetry = SegmentTelemetry(key, self.cpu_peer, self.acc_peer, timers=not self.accelerated)
             self._segment_ranks = n
             self._seg_stationary = False
             self._changes_seen = 0
@@ -2334,7 +2347,7 @@ class Controller:
         """ran (segment dir, count, exchanges before, exchanges up to its record) with that segment's
         exchanges read from its monitor files (the aligned windows, as a consult counts them)."""
         try:
-            seg = SegmentTelemetry(ran[0], self.cpu_peer, self.acc_peer)
+            seg = SegmentTelemetry(ran[0], self.cpu_peer, self.acc_peer, timers=not self.accelerated)
             if not seg.exists():
                 return ran
             seg.update()
@@ -3063,7 +3076,8 @@ class Controller:
             self._due_verdict = None
         elif self._replacement_due is not None and self._replacement_due["segment_dir"] != str(segment_dir):
             # a reloaded history whose replacement segment ended unjudged: its monitor files decide
-            left = SegmentTelemetry(self._replacement_due["segment_dir"], self.cpu_peer, self.acc_peer)
+            left = SegmentTelemetry(self._replacement_due["segment_dir"], self.cpu_peer, self.acc_peer,
+                                    timers=not self.accelerated)
             if left.exists():
                 left.update()
                 self._replacement_verdict(self._replacement_due_check(left, final=True), record)

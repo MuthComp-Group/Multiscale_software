@@ -1,7 +1,8 @@
 # mscouple
 
 Couple two LAMMPS simulations through MUI and let the software choose the CPU
-peer's rank count while the run is in progress. You write ordinary LAMMPS
+peer's rank count while the run is in progress (or, when the expensive peer
+runs on GPUs, its GPU nodes, whose cores then go to the CPU peer). You write ordinary LAMMPS
 scripts with one `fix mui` each and launch them with the mpirun
 line you would type anyway, with `python -m mscouple` in place of `mpirun`
 and `-np auto` for the CPU peer. There is no launcher script, no parameter
@@ -77,7 +78,10 @@ python -m mscouple [--run-dir DIR] [mpirun options] -np auto|N EXE [LAMMPS optio
   starts at the rank ceiling derived from the node, which is the
   SMT-capable cores minus the fixed peer's ranks; under a scheduler, see
   below. Without `auto`, mscouple picks the first peer that
-  does not request a GPU and starts it at the `-np` you wrote.
+  does not request a GPU and starts it at the `-np` you wrote. A peer
+  written `-np auto` that requests GPUs grows by GPU nodes instead, and the
+  other peer may then be written `-np auto` too (see "Growing a GPU peer
+  over GPU nodes").
 - **Fixed peer:** keeps `-np M` for the whole run.
 - **Pass-through:** everything else goes where mpirun would send it.
   Options before the first `-np` go to mpirun. Options between `-np` and
@@ -274,6 +278,64 @@ resources, site modules, and the one mscouple line. It runs the CPU build,
 directory after the job (`--run-dir results_mscouple_${SLURM_JOB_ID}`), so
 every job starts a new run; leave `--run-dir` out, or give a fixed name, to
 let a resubmitted job continue the previous one.
+
+### Growing a GPU peer over GPU nodes (SLURM)
+
+When the expensive application runs on GPUs, for example MD under Kokkos on
+the GPUs and DPD on the CPU cores, write `-np auto` on the GPU peer:
+
+```bash
+python -m mscouple --bind-to core \
+    -np auto lmp_kk -k on g 2 -sf kk -pk kokkos newton on neigh half -in in.md : \
+    -np auto lmp -in in.dpd
+```
+
+- **Unit:** the GPU peer runs one rank per GPU. It starts on every GPU the
+  job holds and grows by whole idle nodes like the base node: the same GPU
+  type, as many GPUs as the job holds per node, all of them free, and every
+  core. Ask the job for every GPU and every core of its node (on a 40-core
+  node with two V100s, `--gpus-per-node=v100:2 --ntasks-per-node=40`). Nodes
+  with more GPUs than the job holds on its node are not used, so a growth
+  never strands a GPU.
+- **The CPU peer:** written `-np auto`, it runs on the cores of the nodes
+  the GPU count runs on, all but one per GPU rank and the manager's core,
+  so every node a growth adds also brings it cores. From the first change
+  of the GPU count on, its count is the largest at or below those cores
+  that its processor grid suits (its box is known from its first status);
+  a GPU count launched before keeps the CPU count it ran with. Written
+  `-np N`, it keeps N ranks, which must fit beside the GPU ranks on the
+  job's own nodes.
+- **Decision:** the controller decides the GPU count as it decides a CPU
+  count: a change must be predicted faster by more than the noise and
+  repay its transition and the acquisition over the exchanges left;
+  growth stops at the balance with the CPU peer; every change is verified
+  and undone when it did not make the run faster. The GPU peer's LAMMPS
+  timer categories (Pair, Comm) are not read, since CUDA kernels run
+  asynchronously: its service is modelled as `a/n + b`, from ideal scaling
+  at one count, and the slow-node test is off. The CPU peer's service is
+  taken as unchanged by a growth (the cores a growth adds are not
+  credited), so when the CPU peer is the slower one growth stops early,
+  never late.
+- **Placement:** when a segment spans several nodes, mscouple places every
+  rank itself: a hostfile with one rank per line (Open MPI `--map-by seq`,
+  which replaces any `--map-by` on your line; binding options stay), the GPU
+  peer's ranks first, one per GPU of each node, then the CPU peer's on the
+  cores left, node by node. Each GPU rank takes the GPU of its ordinal among
+  the GPU ranks on its node (the driver appends `d <ordinal>` to the
+  `-k on ...` keywords), so the device does not depend on how mpirun numbers
+  the node-local ranks, and `g N` only needs to be at least 1. The base
+  node's `CUDA_VISIBLE_DEVICES` is not forwarded to other nodes; every ssh
+  check of a new GPU node also counts the GPUs a session there sees.
+- **Releases** keep the nodes the next GPU count runs on; a satellite of
+  several nodes gives up those it no longer needs (`scontrol update`), and
+  they may be offered again.
+- **MPI:** with more than one GPU rank, Kokkos uses GPU-aware MPI when the
+  library reports it (Open MPI's `MPIX_Query_cuda_support`) and turns it off
+  otherwise; an MPI that cannot report it needs `-pk kokkos gpu/aware off`
+  on the GPU peer's line.
+
+Without a batch system, and with `--no-grow`, the run keeps the GPUs of
+its node. A job of several nodes needs the SLURM pool, which names them.
 
 ## What happens during a run
 

@@ -8,6 +8,11 @@ The line is the MPMD mpirun command a user would type for the two coupled
 scripts, with `mpirun` replaced by `python -m mscouple`. The malleable peer is
 the one written `-np auto`; without `auto`, it is the first peer that does not
 request a GPU (`-k on ... g N`, `-sf gpu`, `-pk gpu`), starting at its `-np`.
+When the peer written `-np auto` requests a GPU, that peer grows instead, by
+whole GPU nodes like the base node, one rank per GPU (GPU-node growth); the
+other peer then runs on CPU ranks: written `-np auto` as well, it takes the
+cores of the nodes the GPU peer runs on (all but the GPU ranks' and the
+manager's), written `-np N`, it keeps N ranks.
 The executable of each app context selects the LAMMPS build: the driver loads
 the shared library `liblammps.so` found beside it. Peer names come from the
 script names (`in.md` -> md). Everything else is passed through unchanged:
@@ -183,9 +188,16 @@ def parse(argv):
         raise SystemExit("expected two app contexts separated by ':'\n\n" + usage())
     peers = [parse_block(b, k) for k, b in enumerate(blocks)]
     autos = [p for p in peers if p["auto"]]
-    if len(autos) > 1:
+    gpu_autos = [p for p in autos if p["gpu"]]
+    if len(autos) > 1 and not (len(gpu_autos) == 1 and len(autos) == 2):
         raise SystemExit("only one peer can be -np auto; the other keeps its rank count")
-    if autos:
+    if gpu_autos:
+        # GPU-node growth: the GPU peer grows by GPU nodes, the other runs on their cores
+        malleable = gpu_autos[0]
+        if any(p["gpu"] for p in peers if p is not malleable):
+            raise SystemExit("with -np auto on a GPU peer, the other peer must run on CPU ranks: it takes the "
+                             "cores of the GPU nodes")
+    elif autos:
         malleable = autos[0]
     else:
         cpu_only = [p for p in peers if not p["gpu"]]
@@ -195,7 +207,9 @@ def parse(argv):
     taken = set()
     for p in peers:
         p["malleable"] = p is malleable
-        if not p["malleable"] and p["ranks"] is None:
+        if gpu_autos and not p["malleable"] and p["auto"]:
+            p["follows"] = True       # the CPU peer of GPU-node growth: the cores of the nodes in use
+        elif not p["malleable"] and p["ranks"] is None:
             raise SystemExit("the fixed peer needs an explicit -np N")
         p["name"] = peer_name(script_name(p["args"]), taken)
         taken.add(p["name"])

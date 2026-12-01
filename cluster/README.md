@@ -22,6 +22,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `e3_replay.py` | The controller of an E3 auto run replayed offline: exactly (every recorded consult through a given code, compared with the run's decision) or in a closed loop (the code's own path and wall time on the run's telemetry, counts it never ran modelled). |
 | `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
+| `job_e4.slurm`, `e4.sh` | E4, GPU-node growth (2026-12-01): `example_couette` with MD on the GPUs of one V100 node and DPD on its cores; `plain` (the ordinary launch, the sizing run) and `auto` (MD grows by whole idle GPU nodes, DPD takes their cores), `results/e4_<job id>/` (section 9). |
 
 Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
@@ -762,6 +763,19 @@ and the run grew as an ordinary automatic run: resubmit when the node is
 free. R2 tests the other branch: the 7543 nodes slow the network, which only
 a step that misses its prediction shows (`comm excess:`).
 
+R2 ran as job 21798574 (23 Nov, harness 0f2fac9a, so without the wait;
+typed `E3_FIRST_NODES=node01611,node0612`, so the gate admitted node0612
+alone, which was idle). 62 -> 126 onto node0612; `comm excess:` at the
+consult that verified the growth (16.6 ms against 13.9 ms predicted;
+node0612's Comm 5.37 ms against the base node's 4.12, 7.5% of the cycle
+against the 7% bound); replaced by node0425 (8358) after the pool's 21 s
+spacing and a 17.5 s grant, node0611 passed over with its class; the
+check upheld the blame (13.5 against 16.6 ms on matched windows); then 242
+and 286 ranks on node0446 (EPYC 9654); 490 s against 1,288 s for its
+ordinary launch, 2.63x. In the paper as Section 6.6 (REALLOCATION.md,
+Status 2026-11-23). R1 (node0422, the pair-interaction test) has not run
+with this revision; the commands above stand for it.
+
 The baseline takes about 21 minutes (1,301 and 1,293 s in the fifteenth and
 sixteenth jobs; about 43 before 2026-10-26, when MD exchanged every 10
 steps, the cadence of the replay and emulation figures below). The auto
@@ -1142,4 +1156,63 @@ saved account on the copy:
 ```bash
 rsync -a <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/queue_<date> cluster/results/   # desktop
 python3 cluster/queue_report.py cluster/results/queue_<date> cluster/results/e3_<J>                # desktop
+```
+
+## 9. E4: GPU-node growth (V100)
+
+The second arrangement (2026-12-01; mscouple/README.md, "Growing a GPU peer
+over GPU nodes"): `example_couette` as written, with MD on the GPUs of one
+V100 node under Kokkos, one rank per GPU, and DPD on the node's cores. The
+user's line has `-np auto` on both peers; mscouple grows MD by whole idle
+GPU nodes like the base node, and each node it adds brings its cores to
+DPD. Nothing of this has run yet: `in.md` under Kokkos on several GPUs, the
+per-rank placement over several nodes (`--map-by seq`) and the device each
+rank opens are first seen in these jobs.
+
+Site facts first, on the login node (one Slurm call a minute): the V100
+nodes' cores, GPUs and gres type, and their CPU types.
+
+```bash
+sinfo -p work1 -N -h -o '%N %c %G %t %f' | grep -i v100
+```
+
+Set `job_e4.slurm`'s `--ntasks-per-node` (every core) and
+`--gpus-per-node=<type>:<count>` (every GPU of the node) to what that shows,
+and pin one CPU type with `--constraint` (or `--exclude` the others), as the
+A100 jobs pin theirs. A satellite takes only nodes with the base node's GPU
+type and as many GPUs as the job holds per node, so a job holding one GPU of
+a two-GPU node finds no node to grow into.
+
+Build the Volta library once (any node, no GPU needed), then the sizing job,
+the ordinary launch alone at the scripts' own 10,000 exchanges:
+
+```bash
+sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=VOLTA70 cluster/job_build.slurm   # lammps/build_kk_volta70
+sbatch cluster/job_e4.slurm                                                  # E4_RUNS=plain
+```
+
+Copy it back and read `plain/md.log` and `plain/dpd.log` (loop times per
+exchange), `plain/coupling.log` (each rank's cores, `--display bind`) and
+`gpus.txt` (the devices, whether Open MPI and UCX carry CUDA). Growth has
+something to gain only when MD is the slower peer there; `md.log` must show
+`hybrid/overlay/kk` and a `kokkos_device` neighbor list. If `gpus.txt`
+shows no CUDA support and the MD peer of the auto run crashes in its first
+exchange of atoms between GPU ranks, add `-pk kokkos gpu/aware off` to
+`E4_KOKKOS` (e4.sh).
+
+The experiment, the auto run then the ordinary launch on the same node:
+
+```bash
+sbatch --time=01:30:00 --export=ALL,E4_RUNS="auto plain" cluster/job_e4.slurm
+```
+
+In `auto/manager.log` the `segment` lines name both counts (`md ranks 4,
+...; dpd ranks 75, 2 node(s)`), `hosts.segNN` lists the host of every rank
+in order (one line each), each segment's `md.driver.log` names the GPU of
+every rank (`GPU of each rank: its ordinal on its host`), and each grow
+line names the GPUs and slots a satellite brought. Results come back as
+E3's do:
+
+```bash
+rsync -a --exclude '*.restart' <user>@slogin.palmetto.clemson.edu:<repo>/cluster/results/e4_<J> cluster/results/
 ```
