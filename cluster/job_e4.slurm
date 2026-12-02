@@ -12,7 +12,7 @@
 #
 #   sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=VOLTA70 cluster/job_build.slurm   # lammps/build_kk_volta70, once
 #   sbatch cluster/job_e4.slurm                                                  # plain (sizing)
-#   sbatch --time=01:20:00 --constraint=sphase13b \
+#   sbatch --time=01:20:00 --constraint="chip_type_6148g&gpu_interconnect_pcie" \
 #       --export=ALL,E4_RUNS="auto plain",E4_EXCHANGES=50000,E4_BOUND_MS=40 cluster/job_e4.slurm   # the experiment
 #
 # The experiment needs E3's 50,000 exchanges: a growth must repay the time the
@@ -51,12 +51,15 @@
 #SBATCH --output=e4-%j.out
 # Satellites are submitted to this job's partition.
 #SBATCH --partition=work1
-# One node class: both E4 base nodes so far (node0026, node0125) were sphase13b
-# (Xeon 6148G, two V100-PCIE-16GB). Without a pin the gres request also fits
-# the 6248 / V100-32GB nodes and the 4-, 8- and 16-GPU V100 nodes. Given on
-# the experiment's sbatch line (--constraint=sphase13b); drop it there if
-# the site refuses it.
-##SBATCH --constraint=sphase13b
+# One node class: both E4 base nodes so far (node0026, node0125) were Xeon
+# 6148G nodes with two V100-PCIE-16GB (phases 13b and 13c). Without a pin the
+# gres request also fits the 6248 / V100-32GB nodes and the 4-, 8- and 16-GPU
+# V100 nodes. Palmetto 2 refuses phase features ("Phases cannot be requested"),
+# so the pin names the CPU and the GPU link: chip_type_6148g alone also admits
+# the 4-GPU NVLink nodes of phase 13a. Given on the experiment's sbatch line;
+# without it, auto and plain still share one base node, and satellites still
+# come from the base node's class first.
+##SBATCH --constraint=chip_type_6148g&gpu_interconnect_pcie
 ##SBATCH --account=CHANGE_ME
 
 set -euo pipefail

@@ -1167,7 +1167,11 @@ user's line has `-np auto` on both peers; mscouple grows MD by whole idle
 GPU nodes like the base node, and each node it adds brings its cores to
 DPD. Nothing of this has run yet: `in.md` under Kokkos on several GPUs, the
 per-rank placement over several nodes (`--map-by seq`) and the device each
-rank opens are first seen in these jobs.
+rank opens are first seen in these jobs. Job 22045171 decided and acquired
+the first growth, but Open MPI 5.0.1 aborted the two-node launch ("double
+free" under `--map-by seq` with two app contexts); since 2026-12-02 that
+launch runs both peers as one app context (REALLOCATION.md, Status
+2026-12-02).
 
 Site facts first, on the login node (one Slurm call a minute): the V100
 nodes' cores, GPUs and gres type, and their CPU types.
@@ -1216,11 +1220,15 @@ NUMA 1, in plain and auto alike (`--map-by slot` fills package 0 first).
 
 The experiment, the auto run then the ordinary launch on the same node, at
 E3's 50,000 exchanges, pinned to the class of the first two base nodes
-(sphase13b: Xeon 6148G, two V100-PCIE-16GB; drop the constraint if the site
-refuses it):
+(Xeon 6148G, two V100-PCIE-16GB). Palmetto 2 refuses phase features
+(`--constraint=sphase13b`: "Phases cannot be requested on Palmetto 2"), so
+the pin names the CPU type and the GPU link; `chip_type_6148g` alone would
+also admit the 4-GPU NVLink nodes of phase 13a. If the site refuses the
+pair, drop the constraint: auto and plain still share one base node, and
+satellites still come from the base node's class first.
 
 ```bash
-sbatch --time=01:20:00 --constraint=sphase13b \
+sbatch --time=01:20:00 --constraint="chip_type_6148g&gpu_interconnect_pcie" \
     --export=ALL,E4_RUNS="auto plain",E4_EXCHANGES=50000,E4_BOUND_MS=40 cluster/job_e4.slurm
 ```
 

@@ -214,6 +214,54 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-02, E4 job 22045171: the first growth decided, its launch aborted by mpirun
+
+Job 22045171 (revision 13409aea plus the uncommitted edits of 2026-12-01,
+`E4_RUNS="auto plain"`, 50,000 exchanges, pinned by
+`--constraint="chip_type_6148g&gpu_interconnect_pcie"` after the site
+refused `sphase13b`, "Phases cannot be requested on Palmetto 2"; base
+node0026 and satellite node0035, both sphase13b).
+
+- **Growth decided and acquired as designed.** After the null relaunch
+  (state identical) the first consult chose 2 -> 4 GPUs: predicted saving
+  50.0% (lower bound 48.5%), expected gain 616 s over 49,427 exchanges
+  against 13.8 s of transition plus 180 s of deferred saving. The GPU
+  satellite started 5.2 s after sbatch on node0035, ssh worked (1.2 s)
+  and the session there saw 2 GPUs; ready after 6.5 s.
+- **The two-node launch failed in mpirun itself.** `mpirun --hostfile
+  hosts.seg02 --map-by seq ... -np 4 ... : -np 75 ...` exited with
+  SIGABRT after 1.7 s, its only output "free(): double free detected in
+  tcache 2", no rank started. Reproduced on the desktop's Open MPI
+  5.0.10 with `bash` as the program: `--map-by seq` with two app contexts
+  aborts the same way, `--map-by rankfile` with two app contexts
+  segfaults, and both map correctly with one app context.
+- **The run recovered as designed:** the manager cancelled the
+  satellite, relaunched from seg01's checkpoint at 2 GPUs and held there
+  with growth off (no launch over satellites had reached a coupled
+  window). Auto 1,230 s against plain 1,208 s (+1.8%); MD 2 ranks busy
+  100%, DPD waited 64%.
+- **Fix (uncommitted, unrun on the cluster):** the multi-node launch is
+  now one app context: `mpirun --hostfile hosts.segNN --map-by seq ...
+  -np <g+c> python driver.py --mpmd segNN/mpmd.json`. The table lists
+  each peer's rank count and driver arguments in world-rank order (the
+  placement's order); `driver.mpmd_argv` picks the row by world rank and
+  `split_by_app(color)` splits by the row. MUI needs no app numbers: it
+  pairs the peers by the hash of the interface's domain
+  (`lammps/src/mui/communication/comm_mpi.h:119`). Checked on the desktop
+  with a probe program that calls these two functions under that exact
+  launch (rows, peer communicators, local ranks 0-5, one core each).
+  Every other launch line is byte-identical to 13409aea's (a scratch
+  comparison of Manager.command: classic batch and hostfile, GPU growth on
+  one node). Differing app-context options of the two peers now turn
+  growth off at the start, with a log line.
+- **Node pin.** `--constraint="chip_type_6148g&gpu_interconnect_pcie"`
+  in place of the refused phase works (cluster/README.md section 9).
+
+Open (the next job, the same line): the one-app launch over two nodes
+under PRRTE 5.0.1 (its `--display bind`), devices in the satellite's ssh
+session, GPU-aware MPI between nodes, and MD's measured service at 4 GPUs
+against the predicted 12.5 ms per exchange.
+
 ## Status 2026-12-01 (later), the first E4 jobs: no growth at 10,000 exchanges
 
 Two jobs of revision 13409aea (code_md5.txt matches the repository), both
@@ -252,7 +300,10 @@ claims, 50 confirmed, 5 corrected, 1 undecidable, none refuted).
   exchanges at 24 ms; at 50,000 the first consult predicts 595 s. The
   experiment line in cluster/README.md section 9 omitted E4_EXCHANGES
   (mine); it now carries E3's 50,000, E4_BOUND_MS=40, --time=01:20:00 and
-  --constraint=sphase13b.
+  a node-class pin. Palmetto 2 refused `--constraint=sphase13b` ("Phases
+  cannot be requested on Palmetto 2", 2026-12-02); the pin is now
+  `chip_type_6148g&gpu_interconnect_pcie` (6148G with two PCIe V100s,
+  phases 13b and 13c).
 - **Cost at a fixed count.** Auto 253.7 s, 4.1% over plain: the null
   relaunch 3.6 s and about 26 ms between 41-exchange run chunks (6.7 s).
 - **Physics.** Thermo stable; MD's E_pair and Press differ between runs by
@@ -320,8 +371,11 @@ old code paths unchanged):
   order, the GPU peer's app context first, one rank per GPU of each node,
   then the CPU peer's ranks on the cores left; Open MPI maps it with
   `--map-by seq` (the user's `--map-by` is dropped for that launch,
-  binding kept). On one node the old by-slot launch is used with the GPU
-  peer first. The base node's CUDA_VISIBLE_DEVICES is no longer forwarded.
+  binding kept). Since 2026-12-02 that launch is one app context
+  (`driver.py --mpmd <seg>/mpmd.json`: each rank takes its peer's
+  arguments by world rank and splits the world by the table's row), since
+  PRRTE aborts the two-app form (Status 2026-12-02). On one node the old
+  by-slot launch is used with the GPU peer first. The base node's CUDA_VISIBLE_DEVICES is no longer forwarded.
 - **Device** (`driver.py --device-per-host`): each GPU rank appends
   `d <ordinal among the peer's ranks on its host>` to `-k on ...`, so the
   device does not depend on how mpirun numbers node-local ranks across two

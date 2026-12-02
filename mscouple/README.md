@@ -327,7 +327,11 @@ python -m mscouple --bind-to core \
   rank itself: a hostfile with one rank per line (Open MPI `--map-by seq`,
   which replaces any `--map-by` on your line; binding options stay), the GPU
   peer's ranks first, one per GPU of each node, then the CPU peer's on the
-  cores left, node by node. Each GPU rank takes the GPU of its ordinal among
+  cores left, node by node. That launch runs both peers as one app context
+  (Open MPI 5 aborts a two-app launch under `--map-by seq`): every rank
+  starts the driver with a table of both peers' arguments and takes its
+  peer's row by its rank. App-context options (between `-np` and the
+  executable) must then be the same for both peers, or growth stays off. Each GPU rank takes the GPU of its ordinal among
   the GPU ranks on its node (the driver appends `d <ordinal>` to the
   `-k on ...` keywords), so the device does not depend on how mpirun numbers
   the node-local ranks, and `g N` only needs to be at least 1. The base

@@ -1439,6 +1439,13 @@ class Manager:
                                  f"nvidia-smi)")
             self.pool = (elastic.pool(say=self.say, run_dir=self.run_dir, gpus=self.gpus_per_node)
                          if grow and slots["source"] == "slurm" else None)
+            opts = [p.get("app_opts", []) for p in self.peers]
+            if self.pool and opts[0] != opts[1]:
+                # a launch over several nodes runs both peers as one app context (command)
+                self.say(f"elastic: growth off: a launch over several nodes runs both peers as one app context, "
+                         f"and their app-context options differ ({' '.join(opts[0]) or 'none'} against "
+                         f"{' '.join(opts[1]) or 'none'}); move them before the first -np to grow")
+                self.pool = None
         else:
             self.pool = (elastic.pool(say=self.say, run_dir=self.run_dir)
                          if grow and slots["source"] == "slurm" else None)
@@ -1760,38 +1767,55 @@ class Manager:
     def command(self, segment, resume_from, launch_opts=()):
         seg_dir = self.seg_dir(segment)
         seg_dir.mkdir(parents=True, exist_ok=True)
-        if self.gpu_growth and "seq" in launch_opts:
-            # GPU-node growth over several nodes: the hostfile places every rank (placement), so the
-            # user's own mapping directives go
-            cmd = ["mpirun", *launch_opts, *without_mapping(self.mpirun_opts)]
-        else:
-            cmd = ["mpirun", *launch_opts, *self.mpirun_opts]
         # The fixed (accelerator) peer goes first, so it takes the first slot of
         # the first node, which holds the GPU of a single-GPU batch job. In
         # GPU-node growth the GPU peer is the malleable one and goes first.
-        for k, peer in enumerate(self.peers if self.gpu_growth else reversed(self.peers)):
-            name = peer["name"]
+        order = self.peers if self.gpu_growth else list(reversed(self.peers))
+        if self.gpu_growth and "seq" in launch_opts:
+            # GPU-node growth over several nodes: the hostfile places every rank (placement), so the
+            # user's own mapping directives go, and both peers run as ONE app context. Open MPI 5's
+            # PRRTE aborts an MPMD launch under --map-by seq ("free(): double free detected in
+            # tcache 2", job 22045171, 5.0.1; 5.0.10 on the desktop alike) and segfaults under
+            # --map-by rankfile; one app context maps correctly under either. Every rank runs the
+            # driver with --mpmd: it takes the arguments of its peer from the table by its world
+            # rank and splits the world by the table's row instead of MPI_APPNUM (MUI pairs the
+            # peers by the hash of the interface's domain, not by app). World ranks keep the order
+            # of the two app contexts, the order the placement lists.
+            table = [dict(peer=peer["name"], ranks=self.ranks[peer["name"]],
+                          argv=self.driver_argv(peer, segment, resume_from, seg_dir)) for peer in order]
+            path = seg_dir / "mpmd.json"
+            write_json_atomic(path, table)
+            return ["mpirun", *launch_opts, *without_mapping(self.mpirun_opts), "-np",
+                    str(sum(row["ranks"] for row in table)), *order[0].get("app_opts", []),
+                    self.python, str(DRIVER), "--mpmd", str(path)]
+        cmd = ["mpirun", *launch_opts, *self.mpirun_opts]
+        for k, peer in enumerate(order):
             if k:
                 cmd.append(":")
-            cmd += ["-np", str(self.ranks[name]), *peer.get("app_opts", []), self.python, str(DRIVER),
-                    "--peer", name, "--run-dir", str(self.run_dir), "--segment", str(segment),
-                    "--window", str(self.window)]
-            if self.gpu_growth and name == self.cpu:
-                cmd += ["--device-per-host"]      # each GPU rank takes the GPU of its ordinal on its node
-            chunk = self.uncoupled_chunk(name)
-            if chunk:
-                cmd += ["--uncoupled-chunk", str(chunk)]
-            if peer.get("lib"):
-                cmd += ["--lib", peer["lib"]]
-            if resume_from is not None:
-                cmd += ["--resume", str(self.seg_dir(resume_from) / f"{name}.checkpoint.json")]
-            cmd += ["--workdir", str(seg_dir), "--"]
-            lammps_args = list(peer["args"])
-            lammps_args[script_index(lammps_args) + 1] = str(script_path(peer, self.workdir))
-            if "-log" not in lammps_args and "-l" not in lammps_args:
-                lammps_args = ["-log", f"{name}.log"] + lammps_args
-            cmd += lammps_args
+            cmd += ["-np", str(self.ranks[peer["name"]]), *peer.get("app_opts", []), self.python, str(DRIVER),
+                    *self.driver_argv(peer, segment, resume_from, seg_dir)]
         return cmd
+
+    def driver_argv(self, peer, segment, resume_from, seg_dir):
+        """The driver's arguments for one peer of a segment: its options, `--`, the LAMMPS options."""
+        name = peer["name"]
+        cmd = ["--peer", name, "--run-dir", str(self.run_dir), "--segment", str(segment),
+               "--window", str(self.window)]
+        if self.gpu_growth and name == self.cpu:
+            cmd += ["--device-per-host"]      # each GPU rank takes the GPU of its ordinal on its node
+        chunk = self.uncoupled_chunk(name)
+        if chunk:
+            cmd += ["--uncoupled-chunk", str(chunk)]
+        if peer.get("lib"):
+            cmd += ["--lib", peer["lib"]]
+        if resume_from is not None:
+            cmd += ["--resume", str(self.seg_dir(resume_from) / f"{name}.checkpoint.json")]
+        cmd += ["--workdir", str(seg_dir), "--"]
+        lammps_args = list(peer["args"])
+        lammps_args[script_index(lammps_args) + 1] = str(script_path(peer, self.workdir))
+        if "-log" not in lammps_args and "-l" not in lammps_args:
+            lammps_args = ["-log", f"{name}.log"] + lammps_args
+        return cmd + lammps_args
 
     def uncoupled_chunk(self, name):
         """Steps per chunk of a peer's uncoupled runs: one telemetry window at its coupling cadence.

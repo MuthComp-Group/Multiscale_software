@@ -100,7 +100,12 @@ What the driver adds to a plain `lmp -in SCRIPT`:
 
 Standard library plus the `lammps` and `mpi4py` modules. Two peers launched as
 one MPMD `mpirun` are split by MPI_APPNUM, the same way `mui::mpi_split_by_app`
-splits the executables.
+splits the executables. GPU-node growth over several nodes launches both as
+one app context instead (Open MPI 5 aborts an MPMD launch under --map-by
+seq): every rank runs `driver.py --mpmd TABLE`, takes its peer's arguments
+from the table by its world rank (mpmd_argv) and splits the world by the
+table's row. MUI pairs the peers by the hash of the interface's domain, so
+it does not need the app numbers.
 """
 
 import time
@@ -1773,17 +1778,46 @@ def open_lammps(lib, cmdargs, comm):
         core.CDLL = original
 
 
-def split_by_app():
+def split_by_app(color=None):
+    """This peer's communicator: the world split by MPI_APPNUM, or by `color` (mpmd_argv's row)."""
     from mpi4py import MPI
     world = MPI.COMM_WORLD
-    appnum = world.Get_attr(MPI.APPNUM)
-    if appnum is None:
-        appnum = 0
-    return world.Split(appnum, world.Get_rank())
+    if color is None:
+        color = world.Get_attr(MPI.APPNUM)
+    if color is None:
+        color = 0
+    return world.Split(color, world.Get_rank())
+
+
+def mpmd_argv(path):
+    """(driver arguments, peer index) of this rank in a launch of both peers as one app context.
+
+    The manager launches GPU-node growth over several nodes as one app
+    context (Open MPI 5's --map-by seq aborts an MPMD launch): `path` is a
+    JSON list of {peer, ranks, argv}, one row per peer in world-rank order.
+    This rank takes the row its world rank falls in; the row's index splits
+    the world in place of MPI_APPNUM (split_by_app).
+    """
+    from mpi4py import MPI
+    world = MPI.COMM_WORLD
+    with open(path) as f:
+        table = json.load(f)
+    total = sum(int(row["ranks"]) for row in table)
+    if total != world.Get_size():
+        raise SystemExit(f"{path}: {total} ranks in the table, {world.Get_size()} launched")
+    rank, start = world.Get_rank(), 0
+    for index, row in enumerate(table):
+        start += int(row["ranks"])
+        if rank < start:
+            return list(row["argv"]), index
+    raise SystemExit(f"{path}: no row for rank {rank}")
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    color = None
+    if argv[:1] == ["--mpmd"] and len(argv) == 2:
+        argv, color = mpmd_argv(argv[1])     # both peers as one app context (manager.command)
     if "--" not in argv:
         raise SystemExit("usage: driver.py [driver options] -- <LAMMPS options> -in SCRIPT")
     split = argv.index("--")
@@ -1802,7 +1836,7 @@ def main(argv=None):
                         help="Kokkos: each rank takes the GPU of its ordinal among this peer's ranks on its "
                              "host (GPU-node growth)")
     args = parser.parse_args(argv[:split])
-    comm = split_by_app()
+    comm = split_by_app(color)
     driver = Driver(args, argv[split + 1:], comm)
     code = 0
     try:
