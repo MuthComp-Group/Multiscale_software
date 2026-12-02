@@ -3367,7 +3367,9 @@ class Manager:
         for name, tail in self.tails_of(segment).items():
             if tail.cycle_sum <= 0:
                 continue
-            busy = tail.busy_sum / tail.cycle_sum
+            # the slowest rank's solver plus the slowest rank's MUI work, which may be two ranks: at most
+            # the whole cycle (E4: the two GPU ranks of the bottleneck peer summed to 101%)
+            busy = min(tail.busy_sum / tail.cycle_sum, 1.0)
             self.say(f"{name} ({self.ranks[name]} ranks): busy {100 * busy:.0f}% of the cycle, "
                      f"waiting {100 * (1 - busy):.0f}% for its peer")
         if self.last_decision:

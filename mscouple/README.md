@@ -314,8 +314,15 @@ python -m mscouple --bind-to core \
   asynchronously: its service is modelled as `a/n + b`, from ideal scaling
   at one count, and the slow-node test is off. The CPU peer's service is
   taken as unchanged by a growth (the cores a growth adds are not
-  credited), so when the CPU peer is the slower one growth stops early,
-  never late.
+  credited), so the balance with it, when the model gives one, stops
+  growth early, never late. In `decisions.jsonl` the `cpu_*` fields
+  describe the malleable GPU peer and the `gpu_*` fields the CPU peer.
+- **Run length:** a growth beyond the nodes held must repay the wait for
+  a satellite, priced at the pool's bound until the run has measured one
+  acquisition: on Palmetto 2 about 6 min (the scheduler's grace period,
+  the start file and the ssh check every GPU satellite gets). A shorter
+  run never grows: `example_couette` at 24 ms per exchange on two V100s
+  needed about 16,800 exchanges, while its scripts run 10,000.
 - **Placement:** when a segment spans several nodes, mscouple places every
   rank itself: a hostfile with one rank per line (Open MPI `--map-by seq`,
   which replaces any `--map-by` on your line; binding options stay), the GPU

@@ -12,7 +12,14 @@
 #
 #   sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=VOLTA70 cluster/job_build.slurm   # lammps/build_kk_volta70, once
 #   sbatch cluster/job_e4.slurm                                                  # plain (sizing)
-#   sbatch --export=ALL,E4_RUNS="auto plain" cluster/job_e4.slurm                # the experiment
+#   sbatch --time=01:20:00 --constraint=sphase13b \
+#       --export=ALL,E4_RUNS="auto plain",E4_EXCHANGES=50000,E4_BOUND_MS=40 cluster/job_e4.slurm   # the experiment
+#
+# The experiment needs E3's 50,000 exchanges: a growth must repay the time the
+# satellite acquisition may take, about 6 min on Palmetto 2 until a run has
+# measured one (the scheduler's grace period and the ssh checks), and at the
+# scripts' 10,000 exchanges the whole run lasts about 4 min (job 22036826
+# held at 2 GPUs at every consult; growth needs about 16,800 exchanges).
 #
 # Afterwards, on the copy: cluster/results/e4_<job id>/ (e4.log, gpus.txt, plain/, auto/manager.log).
 #
@@ -33,14 +40,23 @@
 #SBATCH --gpus-per-node=v100:2
 #SBATCH --mem=64G
 # plain at 10,000 exchanges is bounded at 100 ms per exchange plus 10 min
-# (E4_BOUND_MS); "auto plain" at 10,000 needs two such bounds.
+# (E4_BOUND_MS) and takes about 4 min (24.4 ms per exchange on two V100s).
+# The experiment at 50,000 exchanges with E4_BOUND_MS=40 bounds each run at
+# 2,600 s and takes 36-46 min; its worst case (setup, auto at its bound plus
+# the 2 min kill-after, the satellites' record, plain) is about 76 min, hence
+# --time=01:20:00 on its line.
 #SBATCH --time=01:00:00
 # Owner jobs preempt work1 jobs, which Slurm requeues by default.
 #SBATCH --no-requeue
 #SBATCH --output=e4-%j.out
 # Satellites are submitted to this job's partition.
 #SBATCH --partition=work1
-##SBATCH --constraint=CHANGE_ME
+# One node class: both E4 base nodes so far (node0026, node0125) were sphase13b
+# (Xeon 6148G, two V100-PCIE-16GB). Without a pin the gres request also fits
+# the 6248 / V100-32GB nodes and the 4-, 8- and 16-GPU V100 nodes. Given on
+# the experiment's sbatch line (--constraint=sphase13b); drop it there if
+# the site refuses it.
+##SBATCH --constraint=sphase13b
 ##SBATCH --account=CHANGE_ME
 
 set -euo pipefail

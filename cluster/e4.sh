@@ -113,7 +113,15 @@ lib_provenance mscouple/*.py mscouple/src/* "${source_dir#"${repo_root}/"}"/in.*
     echo "## nvidia-smi topo -m"; nvidia-smi topo -m 2>&1 || true
     echo "## CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-}"
     echo "## ompi_info: CUDA support"; ompi_info --parsable --all 2>/dev/null | grep -i -E "cuda_support|mpi_built_with_cuda" || true
-    echo "## ucx_info -d: CUDA transports"; ucx_info -d 2>/dev/null | grep -i -E "Transport: *(cuda|gdr)" | sort -u || true
+    # job 22036826's gpus.txt listed no CUDA transport and could not tell that from a failed ucx_info or
+    # from another UCX than Open MPI's: the version, every transport, and the libraries Open MPI loads
+    echo "## ucx_info -v (on PATH)"; ucx_info -v 2>&1 | head -3 || true
+    echo "## ucx_info -d: transports"; ucx_info -d 2>&1 | grep -i -E "Transport:" | sort -u || true
+    echo "## the UCX Open MPI loads (its pml ucx component, else libmpi)"
+    ompi_prefix="$(dirname "$(dirname "$(command -v mpirun)")")"
+    for lib in $(find "${ompi_prefix}/lib" -maxdepth 3 \( -name 'mca_pml_ucx.so' -o -name 'libmpi.so' \) 2>/dev/null); do
+        echo "# ${lib}"; ldd "${lib}" 2>/dev/null | grep -E "libuc[pst]" || true
+    done
 } > "${out_dir}/gpus.txt" 2>&1
 # the partition's GPU nodes now (cores, GPUs, state, features): what growth could find
 if [[ -n "${SLURM_JOB_PARTITION:-}" ]]; then
@@ -129,6 +137,12 @@ log "E4: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${ru
     "manager core reserved ${reserve}; plain runs ${n_gpus} md GPU ranks and ${cpu_ranks} dpd ranks; each run bounded" \
     "at ${bound} s"
 log "gpu ${gpu_lmp} ${kokkos_opts[*]}; cpu ${cpu_lmp}"
+if [[ " ${runs} " == *" auto "* ]] && (( exchanges < 50000 )); then
+    # job 22036826: at 10,000 exchanges (about 4 min) every consult held, since a growth must repay
+    # the acquisition bound (about 6 min on Palmetto 2 until the run measures one)
+    log "note: auto at ${exchanges} exchanges may never grow (it needed about 16,800 at 24 ms per exchange);" \
+        "E4_EXCHANGES=50000 is E3's length"
+fi
 case "$(mpirun --version 2>/dev/null | head -1)" in
     *"Open MPI) 4."*) bindings=(--report-bindings) ;;
     *"Open MPI)"*)    bindings=(--display bind) ;;

@@ -214,6 +214,65 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-01 (later), the first E4 jobs: no growth at 10,000 exchanges
+
+Two jobs of revision 13409aea (code_md5.txt matches the repository), both
+on sphase13b nodes (Xeon 6148G, two V100-PCIE-16GB, 40 cores), the scripts
+as written at their 10,000 exchanges: 22033096 (`plain`, node0026) and
+22036826 (`auto plain`, node0125). Read by an analysis workflow (five
+analysts, each checked by an independent verifier, and a critic; 54
+claims, 50 confirmed, 5 corrected, 1 undecidable, none refuted).
+
+- **Sizing.** The ordinary launch, MD on the two GPUs and DPD on 37
+  cores: 244.0 s and 243.7 s (the two nodes agree within 0.15%). Monitor
+  medians of the auto run: MD 24.4 ms per exchange, DPD 8.3 ms; MD is the
+  slower peer by 2.9x, DPD waits 66%. The start (2 GPUs) lies below the
+  balance the controller estimates (balance_pick 6). On the GPUs, 53% of
+  MD's step is Modify, host work around the four dynamic groups of in.md
+  (1.2% on 62 CPU ranks in 21547233); Pair, Bond and Comm take 2.1 ms per
+  step. MD's scaling over GPUs is unmeasured.
+- **What one node could test worked.** Roles and counts (md malleable at
+  2, dpd 37, manager on core 39), the GPU peer's app context first with
+  --device-per-host on it alone, disjoint cores, d 0 / d 1 (MD timings
+  equal to plain's, where the local rank picks the device), Kokkos device
+  neighbor lists, GPU-aware MPI on within the node, the null relaunch and
+  resume of a two-rank Kokkos peer (state identical), 10,000 exchanges on
+  both sides, rc 0, no error or NaN, zero dangerous builds. The controller
+  ignored MD's Timer categories (floor source prior). The pool read type
+  v100 and offered 25, then 22, idle 2xV100 nodes on both fabrics.
+  The exact replay of the auto run reproduces 38 of 38 consults; replays
+  of 21547233 and 21798574 print identical text under 13409aea and
+  02ff4e3f.
+- **No growth, by the rule.** Every consult picked 4 GPUs and held: the
+  first predicted 111.9 s of gain (9,269 exchanges at 12.08 ms saved,
+  the ideal prior) against 194.0 s required, a 14.0 s relaunch bound plus
+  180 s of saving the 360 s acquisition bound would defer (320 s grace,
+  start file and ssh check, which every GPU satellite gets). The whole
+  run lasts about 4 min, less than that bound: growth needs about 16,800
+  exchanges at 24 ms; at 50,000 the first consult predicts 595 s. The
+  experiment line in cluster/README.md section 9 omitted E4_EXCHANGES
+  (mine); it now carries E3's 50,000, E4_BOUND_MS=40, --time=01:20:00 and
+  --constraint=sphase13b.
+- **Cost at a fixed count.** Auto 253.7 s, 4.1% over plain: the null
+  relaunch 3.6 s and about 26 ms between 41-exchange run chunks (6.7 s).
+- **Physics.** Thermo stable; MD's E_pair and Press differ between runs by
+  2-5% from different GPU minimizations (Temp within 0.2%), so runs are
+  compared statistically.
+- **Binding.** --map-by slot puts both MD ranks on package 0 while GPU1
+  sits on NUMA 1, in plain and auto alike; the cost is unmeasured
+  (0-2.4%), left as is so the two stay comparable.
+- **Changed after the jobs.** cluster/e4.sh records the UCX Open MPI loads
+  and all its transports (gpus.txt listed no CUDA transport for the UCX on
+  the path, which could not be told from a failed query) and notes an auto
+  run too short to grow; the end summary caps a peer's busy share at 100%
+  (it printed 101%: the two GPU ranks' maxima summed over the mean cycle).
+
+Open (the next job, cluster/README.md section 9): the multi-node path,
+--map-by seq with two app contexts and --bind-to core under PRRTE, devices
+in a satellite's ssh session, GPU-aware MPI between nodes, a GPU
+satellite's start-up, and MD's measured service at 4 GPUs against the
+prior's 12.1 ms.
+
 ## Status 2026-12-01, GPU-node growth (second arrangement), unrun
 
 Owner, 2026-11-30/12-01: one case (CPU MD, GPU DPD) is not enough; add MD
@@ -251,7 +310,8 @@ old code paths unchanged):
   class first; a satellite asks `--gpus-per-node=<type>:<G>` and every
   core; GPUs are counted held and reachable; a GRES pending reason is a
   limit; every GPU satellite's first host gets the ssh check, which also
-  counts the GPUs a session sees (fewer than G: growth off); releases keep
+  counts the GPUs a session sees (1 to G-1: growth off; none listed is
+  logged and left to the launch, whose device check stops it); releases keep
   the GPUs the next count needs, and a satellite of several nodes gives up
   the nodes it no longer needs (`release_hosts(offer_again=True)`, not
   blacklisted).
@@ -273,9 +333,15 @@ old code paths unchanged):
   excess is not tested; the manager passes no slow_hosts. The partner
   model is the existing one (positive g1 only, floor at the smallest
   partner service measured): the cores a growth adds to the CPU peer are
-  not credited, so the balance cap stops growth early, never late, when
-  DPD is the slower peer. Everything else (gates, trust region, balance
-  cap, verification, bans, probe) is count-agnostic and unchanged.
+  not credited, so a balance cap, set against the CPU peer's current
+  service, stops growth early, never late. Where the GPU peer's fitted
+  floor b reaches the CPU peer's service there is no balance and only the
+  gain gate stops growth; the trust region's reach n C/G then grows as
+  the CPU peer gets faster, so a late step may ask for many nodes at once
+  (a watch item for long runs, critic of 2026-12-01). In decisions.jsonl
+  the cpu_* fields describe the malleable GPU peer and gpu_* the CPU
+  peer. Everything else (gates, trust region, balance cap, verification,
+  bans, probe) is count-agnostic and unchanged.
 
 Validation (no run, no unit test, owner rules): py_compile; exact and
 closed-loop replays of jobs 21546926, 21547233, 21547245 and 21798574

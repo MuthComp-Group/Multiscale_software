@@ -1200,11 +1200,41 @@ shows no CUDA support and the MD peer of the auto run crashes in its first
 exchange of atoms between GPU ranks, add `-pk kokkos gpu/aware off` to
 `E4_KOKKOS` (e4.sh).
 
-The experiment, the auto run then the ordinary launch on the same node:
+The sizing, job 22033096 (node0026, 1 Dec 2026): plain 244.0 s for 10,000
+exchanges (MD loop 24.0 ms per exchange). Job 22036826 (node0125)
+reproduced it within 0.15%, and its auto run's telemetry gives the two
+services: MD on two V100s 24.4 ms per exchange, DPD on 37 cores 8.3 ms, so
+MD is the slower peer by 2.9x and DPD waits 66% of the cycle. Its auto run held at 2 GPUs (above) and
+took 253.7 s, 4.1% over plain: the null relaunch 3.6 s and about 26 ms
+between 41-exchange run chunks. On the GPUs, 53% of MD's step is Modify,
+host work around the four dynamic groups of `in.md` (1.2% on 62 CPU
+ranks), so MD may scale poorly over GPUs; the first growth's verification
+measures it. Both MD ranks are bound to package 0 while GPU1 sits on
+NUMA 1, in plain and auto alike (`--map-by slot` fills package 0 first).
+`gpus.txt` lists no CUDA transport for the UCX on the path; since
+2026-12-01 e4.sh records the UCX Open MPI loads and all its transports.
+
+The experiment, the auto run then the ordinary launch on the same node, at
+E3's 50,000 exchanges, pinned to the class of the first two base nodes
+(sphase13b: Xeon 6148G, two V100-PCIE-16GB; drop the constraint if the site
+refuses it):
 
 ```bash
-sbatch --time=01:30:00 --export=ALL,E4_RUNS="auto plain" cluster/job_e4.slurm
+sbatch --time=01:20:00 --constraint=sphase13b \
+    --export=ALL,E4_RUNS="auto plain",E4_EXCHANGES=50000,E4_BOUND_MS=40 cluster/job_e4.slurm
 ```
+
+It must be that long. Until a run has measured one acquisition, mscouple
+prices a satellite at the pool's bound, about 6 min on Palmetto 2 (the
+scheduler's grace period, the start file and the ssh check, which a GPU
+satellite always gets), and a growth must repay that wait and the
+relaunch. Job 22036826 ran the line above at the scripts' 10,000 exchanges,
+about 4 min, and held at 2 GPUs at every consult: 2 -> 4 GPUs was predicted
+to gain at most 112 s against 194 s needed (14 s relaunch plus 180 s of
+saving the 360 s wait would defer). Growth needs about 16,800 exchanges at
+24 ms per exchange; at 50,000 the first consult predicts about 595 s. Each
+run is bounded at 2,600 s (E4_BOUND_MS=40); the job takes 36-46 min, about
+76 min at worst.
 
 In `auto/manager.log` the `segment` lines name both counts (`md ranks 4,
 ...; dpd ranks 75, 2 node(s)`), `hosts.segNN` lists the host of every rank
