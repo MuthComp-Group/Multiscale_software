@@ -312,7 +312,10 @@ python -m mscouple --bind-to core \
   and undone when it did not make the run faster. The GPU peer's LAMMPS
   timer categories (Pair, Comm) are not read, since CUDA kernels run
   asynchronously: its service is modelled as `a/n + b`, from ideal scaling
-  at one count, and the slow-node test is off. The CPU peer's service is
+  at one count, and the slow-node test is off. One step goes at most to
+  twice the largest GPU count measured (not to the count that would match
+  the CPU peer under perfect scaling): `a/n + b` cannot see the
+  communication that grows with the node count. The CPU peer's service is
   taken as unchanged by a growth (the cores a growth adds are not
   credited), so the balance with it, when the model gives one, stops
   growth early, never late. In `decisions.jsonl` the `cpu_*` fields

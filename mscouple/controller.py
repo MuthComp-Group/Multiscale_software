@@ -337,7 +337,11 @@ count lies at or beyond it, so a step there stops short of the balance point
 by what the floor holds back and never overshoots it (from 62 ranks at 54 ms
 against an accelerator at 13.7 ms, 245 rather than 124). It applies inside
 the slots held (held slots are free) and above them (since 2026-10-20; one
-whole node per boundary applied above them before).
+whole node per boundary applied above them before). In GPU-node growth
+(``accelerated``) the region stays at TRUST_FACTOR x the largest count
+observed (owner, 2026-12-02): the GPU peer is modelled by a/n + b alone,
+and E4 job 22056047's step to n C/G (4 -> 20 GPUs) slowed the cycle by
+102%.
 The transition cost is, in
 order, "measured" (the largest ``cost_s`` of the manager's ``transition``
 events in ``segments.jsonl`` for the path the boundary takes: the current
@@ -3324,7 +3328,11 @@ class Controller:
         balance = self._balance(op, n, cpu_fit)
         if balance is not None:
             record["balance_pick"] = balance
-        reach = self._reach(op, n)
+        # GPU-node growth keeps the trust region's TRUST_FACTOR x the largest count measured: the GPU
+        # peer's model is a/n + b alone (its Timer categories are unread), and its service need not
+        # fall beyond the counts measured (E4 job 22056047: 4 -> 20 GPUs at n C/G, md's comm 4.8 ->
+        # 10 ms over 10 nodes, the cycle +102%, reverted)
+        reach = None if self.accelerated else self._reach(op, n)
         if reach is not None and reach > TRUST_FACTOR * max(observed):
             record["reach"] = reach
         pool = self._pool(n, held, reachable, candidates, observed, reach)
@@ -3362,7 +3370,9 @@ class Controller:
         if (home is not None and home != n and home not in pool and self.min_ranks <= home <= reachable
                 and not self.is_banned(home)):
             pool = sorted(pool + [home])           # the count a probe left, grid-good or not
-        prefix = "CPU-bound at any allocation; " if state["cpu_bound"] else ""
+        # the malleable peer stays the slower at any count: the CPU peer, or in GPU-node growth the GPU one
+        bound = "GPU-bound" if self.accelerated else "CPU-bound"
+        prefix = f"{bound} at any allocation; " if state["cpu_bound"] else ""
         if not pool:
             if failed:
                 return revert()

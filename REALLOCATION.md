@@ -214,6 +214,61 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-02 (later), E4 job 22056047: growth over GPU nodes, 1.21x
+
+Job 22056047 (e1907a61, the one-app-context launch; `E4_RUNS="auto
+plain"`, 50,000 exchanges, no constraint: the pin was refused this time
+as an invalid feature specification; base node0156 and every satellite
+node were sphase13b, 2x V100-PCIE-16GB).
+
+- **Result:** auto 1,019 s against plain 1,232 s (1.21x). Path 2 -> 4
+  -> 20 (reverted) -> 4 -> 6 GPUs, held at 6 (3 nodes, dpd 112 ranks) for
+  the last 44,000 exchanges. MD busy 98%, dpd waited 79%: MD-bound
+  throughout, as at 2 GPUs.
+- **The multi-node path works.** Four launches over 2, 10, 2 and 3 nodes,
+  each one app context under `--map-by seq`: every rank on its own core
+  (398 of 398 at 10 nodes), each host's GPU ranks on devices 0 and 1,
+  transitions 7.7-10.5 s. The three satellites started 15-20 s after
+  sbatch.
+- **MD's own scaling over V100s is poor:** md solver 24.3 / 20.7 /
+  17.9 ms per exchange at 2 / 4 / 6 GPUs (1.36x for 3x the GPUs), 22.9 ms
+  at 20. Host Modify (in.md's dynamic groups) falls 12.2 -> 8.0 -> 6.3
+  -> 5.3 ms, Pair stays ~4.3-4.8 ms, and Comm grows with the node count
+  (2.1 ms on one node, 3.7-4.8 on 2-3, 10.0 on 10). The balance (dpd at
+  ~3 ms) is out of reach at any count.
+- **The 4 -> 20 step and its revert.** From 2 and 4 GPUs the a/n+b fit
+  put MD's floor above dpd's service ("bound at any allocation"), so the
+  pick was the largest count the step rule allows, 4 x T/G = 20 (8
+  nodes in one satellite, predicted 17.8 ms). Measured: cycle +102%
+  (bound 13.6%), reverted after 9 windows. Two causes: MD's solver at 20
+  (22.9 ms, Comm 10 ms) was no faster than at 4, and dpd's coupling work
+  rose from 0.2 ms to 23-55 ms per exchange (mean mode's two
+  MPI_Allreduce and one MPI_Bcast over 378 ranks on 10 nodes, fix_mui.cpp
+  push_mean_fields / apply_mean_sample), varying window to window; no
+  host stands out in the per-host times. Cost of the detour about 30 s.
+  Whether that collective cost comes from the rank count, the node count
+  or one node is not separable from this run.
+- **4 -> 6** was predicted at 2.9% (the fit now carried the 20 point) and
+  gave 15% (21.5 -> 18.2 ms per exchange); the model then held at 6.
+- **Placement:** on every node both GPU ranks sit on socket 0 (cores 0
+  and 2) while GPU 1 hangs off socket 1 (nvidia-smi topo). Plain launches
+  the same way.
+- **Step cap (owner 2026-12-02, uncommitted):** in GPU-node growth a step
+  reaches at most TRUST_FACTOR (2) x the largest count measured; the
+  zero-floor reach n C/G no longer extends it (controller.py, consult:
+  `reach = None` when `accelerated`). The GPU peer's a/n + b model cannot
+  see the comm that grows with the node count. Exact replay of 22056047:
+  the seg02 consult picks 4 -> 8 (predicted gain 96.6 s) instead of 20;
+  its other 101 consults as before; all E3 replays and the other two E4
+  jobs identical.
+- **Log label (uncommitted):** in GPU-node growth the consult prefix read
+  "CPU-bound at any allocation" for the GPU peer; it now reads
+  "GPU-bound" there (controller.py, consult). The decision records'
+  `cpu_active_ms` / `gpu_active_ms` keep their names: in this mode they are
+  the malleable (MD) and the fixed (dpd) peer. Replays: 5 E3 identical,
+  E4 22036826 and 22045171 identical, 22056047 101 of 102 consults as the
+  run (1 the same decision with other numbers).
+
 ## Status 2026-12-02, E4 job 22045171: the first growth decided, its launch aborted by mpirun
 
 Job 22045171 (revision 13409aea plus the uncommitted edits of 2026-12-01,
