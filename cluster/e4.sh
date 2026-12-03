@@ -6,6 +6,10 @@
 # whole idle GPU nodes like it, whose cores go to the DPD peer. The scripts are
 # copied into the result directory with only their production run line scaled
 # (inputs/, inputs.diff) and the data they read linked, as in E3.
+# E4_INPUTS=example_couette_wide runs the wide case the same way (owner,
+# 2026-12-03): example_couette's 51,000 atoms leave two V100s short of force
+# work, so more GPUs do not shorten MD there (jobs 22056047, 22088625); the
+# wide MD has 1,275,000.
 #
 #   plain   the ordinary launch on the base node, without mscouple (run_plain,
 #           lib.sh): MD on the node's GPUs, one rank each (GPU app context
@@ -137,7 +141,7 @@ log "E4: inputs ${source_dir} at ${exchanges} exchanges (inputs.diff); runs ${ru
     "manager core reserved ${reserve}; plain runs ${n_gpus} md GPU ranks and ${cpu_ranks} dpd ranks; each run bounded" \
     "at ${bound} s"
 log "gpu ${gpu_lmp} ${kokkos_opts[*]}; cpu ${cpu_lmp}"
-if [[ " ${runs} " == *" auto "* ]] && (( exchanges < 50000 )); then
+if [[ " ${runs} " == *" auto "* && "$(basename "${source_dir}")" == example_couette ]] && (( exchanges < 50000 )); then
     # job 22036826: at 10,000 exchanges (about 4 min) every consult held, since a growth must repay
     # the acquisition bound (about 6 min on Palmetto 2 until the run measures one)
     log "note: auto at ${exchanges} exchanges may never grow (it needed about 16,800 at 24 ms per exchange);" \

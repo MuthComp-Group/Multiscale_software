@@ -240,6 +240,35 @@ pool matches GPU type and count, not the node type.
   against plain's 22.4 (+3%, ~33 s over 48,800 exchanges), three
   transitions 16 s (3.4, 8.8, 3.8), the detour ~3 s at the slower pace,
   the null relaunch segment the rest.
+- **Why more GPUs do not shorten MD (analysis 2026-12-03, no code):** per
+  exchange at 2 -> 4 GPUs, 22056047: Modify 12.4 -> 8.0, Pair 6.0 -> 4.7,
+  Comm 2.1 -> 4.8, rest 3.7 -> 3.1 (24.2 -> 20.6 ms); 22088625: Modify
+  10.5 -> 7.5, Pair 5.5 -> 4.6, Comm 2.6 -> 9.8, rest 3.8 -> 3.8 (22.5 ->
+  25.6 ms). Modify is mostly the device-host copies of in.md's four
+  dynamic groups: `ModifyKokkos::post_force` wraps every GROUP fix in
+  sync(Host, ALL_MASK) / modified(Host, ALL_MASK) on every step
+  (lammps/src/KOKKOS/modify_kokkos.cpp:365-373), though the group acts
+  every 100 (inference: no run without the groups; the time follows the
+  atoms per rank with ghosts, 46.7k / 27.8k / 21.6k at 2 / 4 / 6). The
+  force work of 51,000 atoms does not fill two V100s, and each node added
+  adds communication. Not the allocator's to fix. Options put to the
+  owner: the wide case (1,275,000 atoms) as the GPU case; a two-line
+  LAMMPS change skipping the GROUP sync on steps the group does not act
+  (same results; also changes E3's GPU dpd, six groups every 10); or this
+  case as the try-verify-undo example.
+- **Owner, 2026-12-03: the wide case is the GPU case.**
+  `E4_INPUTS=example_couette_wide` (e4.sh took it already), 20,000
+  exchanges, `E4_BOUND_MS=150`, `--time=02:10:00`, pinned by the single
+  feature `gpu_interconnect_pcie` (the 103 two-GPU V100 nodes and none of
+  the 4-, 8- and 16-GPU ones); the line is in cluster/README.md section 9
+  and job_e4.slurm. Not measured yet. Estimate from example_couette's
+  per-atom times (65 ns of force work per owned atom and step, 38.5 ns of
+  Modify per atom with ghosts): MD 70-80 ms per exchange at 2 GPUs, about
+  40 / 24 / 14 at 4 / 8 / 16, dpd 9 ms on 37 cores (kept there by
+  `partner_kept`), so the balance lies near 30 GPUs and the step cap gives
+  2 -> 4 -> 8 -> 16. Seven idle two-GPU nodes are needed for 16 GPUs; the
+  five E4 jobs found 28, 22, 63, 56 and 0 idle at their starts. e4.sh's
+  short-run note now applies to example_couette only.
 - **dpd sized by need (owner 2026-12-03, uncommitted):** a change of the
   GPU count keeps dpd's count while the decision's model has MD still the
   slower there; at the balance dpd takes the cores as before

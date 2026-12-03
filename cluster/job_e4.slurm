@@ -21,6 +21,16 @@
 # scripts' 10,000 exchanges the whole run lasts about 4 min (job 22036826
 # held at 2 GPUs at every consult; growth needs about 16,800 exchanges).
 #
+# The wide case (owner, 2026-12-03; cluster/README.md, section 9): 1,275,000
+# MD atoms, an exchange every MD step, 20,000 exchanges (the length the paper
+# compares E3's wide runs over). Nothing of it is measured on GPUs yet; from example_couette's per-atom
+# times MD on two V100s is put at 70-80 ms per exchange (plain about 25 min).
+# E4_BOUND_MS=150 bounds each run at 3,600 s, so the job's worst case is
+# about 125 min.
+#
+#   sbatch --time=02:10:00 --constraint=gpu_interconnect_pcie \
+#       --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=150 cluster/job_e4.slurm
+#
 # Afterwards, on the copy: cluster/results/e4_<job id>/ (e4.log, gpus.txt, plain/, auto/manager.log).
 #
 # Submit from the repository root. The values below are Palmetto 2's and must

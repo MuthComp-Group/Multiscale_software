@@ -1244,6 +1244,51 @@ saving the 360 s wait would defer). Growth needs about 16,800 exchanges at
 run is bounded at 2,600 s (E4_BOUND_MS=40); the job takes 36-46 min, about
 76 min at worst.
 
+**The wide case as the GPU case (owner, 2026-12-03).** `example_couette`
+gives GPU-node growth nothing to gain: jobs 22056047 and 22088625 took MD
+from 2 to 4 GPUs for 24.2 -> 20.6 and 22.5 -> 25.6 ms per exchange (1.21x
+and 0.95x against plain). Its 51,000 atoms leave two V100s short of force
+work (Pair about 5 ms per exchange at any count), half of MD's step is the
+device-host copies of `in.md`'s four dynamic groups (LAMMPS syncs every
+per-atom array around each GROUP fix on every step,
+`lammps/src/KOKKOS/modify_kokkos.cpp`), and every node added adds
+communication (REALLOCATION.md, Status 2026-12-03). `example_couette_wide`
+(section 8; MD replicated 5 x 5 to 1,275,000 atoms, an exchange every MD
+step, the same DPD) gives each GPU 25 times the atoms. Nothing of it is
+measured on GPUs. Scaled from `example_couette`'s per-atom times, MD on two
+V100s takes 70-80 ms per exchange (about 40 ms of force work, 30 of the
+dynamic groups' copies) against DPD's 9 ms on 37 cores, and about 40, 24
+and 14 ms at 4, 8 and 16 GPUs; the two-GPU peak is about 0.7 million atoms
+per V100, a few GB of its 16.
+
+First count the idle nodes a growth could take (one Slurm call): 16 GPUs
+need seven besides the base node, 8 GPUs three.
+
+```bash
+sinfo -p work1 -N -h -o '%N %G %t' | grep 'v100:2' | grep -c idle
+```
+
+Then the auto run and the ordinary launch on one base node, 20,000
+exchanges (the length the paper compares E3's wide runs over):
+
+```bash
+sbatch --time=02:10:00 --constraint=gpu_interconnect_pcie \
+    --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=150 cluster/job_e4.slurm
+```
+
+`gpu_interconnect_pcie` is carried by the 103 two-GPU V100 nodes (6148G
+with 16 GB cards, 6248G with 32 GB) and by none of the 4-, 8- and 16-GPU
+V100 nodes, so the base node is one a satellite can match (job 22088625's
+base was the 8-GPU node nodeau03, its satellite a 6148G node). If the site
+refuses the constraint, drop it. Each run is bounded at 3,600 s
+(`E4_BOUND_MS=150`: an MD up to twice the estimate still finishes); the
+ordinary launch is put at about 25 min and the auto run at 8-12 min when
+the nodes are there, so the job takes about 45 min and 125 min at worst.
+The first lines to read: `plain/md.log`'s loop time (MD on two V100s),
+`auto/manager.log`'s `segment` lines (expected 2 -> 4 -> 8 -> 16 GPUs, DPD
+staying at 37 ranks on the base node while MD is the slower peer) and each
+growth's verification.
+
 In `auto/manager.log` the `segment` lines name both counts (`md ranks 4,
 ...; dpd ranks 75, 2 node(s)`), `hosts.segNN` lists the host of every rank
 in order (one line each), each segment's `md.driver.log` names the GPU of
