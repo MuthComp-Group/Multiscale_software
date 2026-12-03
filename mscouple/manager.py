@@ -1371,9 +1371,10 @@ class Manager:
     # and grows by whole GPU nodes; the other peer runs on CPU ranks (setup_gpu_growth)
     gpu_growth = False
     gpus_per_node = 0             # GPUs the job holds on each node, one GPU rank each
-    partner_auto = False          # the CPU peer was written -np auto: the cores of the nodes in use
+    partner_auto = False          # the CPU peer was written -np auto: up to the cores of the nodes in use
     partner_fixed = None          # its -np N otherwise
     partner_at = None             # GPU count -> the CPU peer's count launched with it (partner_count)
+    partner_keep = None           # a decision's {at, ranks, why}: the CPU peer's count kept (partner_kept)
     partner_geometry = None       # the CPU peer's (box lengths, cutoff, pins, periodicity, dimension)
     launch_placement = None       # the host of every rank of the latest launch (placement)
 
@@ -1534,7 +1535,8 @@ class Manager:
             self.say(f"allocation: {where}; GPU-node growth: {self.gpus_per_node} GPU(s) per node, one {self.cpu} "
                      f"rank each; {self.cpu} rank ceiling {self.max_ranks}; starting {self.cpu} ranks "
                      f"{self.ranks[self.cpu]}; {self.acc} ranks {self.ranks[self.acc]} ("
-                     + ("the cores of the nodes in use" if self.partner_auto else "fixed")
+                     + (f"the cores of the nodes in use; kept while {self.cpu} stays the slower"
+                        if self.partner_auto else "fixed")
                      + f"); window {self.window} cycles; run directory {self.run_dir}")
         else:
             self.say(f"allocation: {where}; {self.acc} ranks {self.acc_ranks} (fixed); "
@@ -1635,7 +1637,11 @@ class Manager:
         count runs on but the GPU ranks' and the manager's, lowered to the
         best count its processor grid allows once its box is known
         (partner_geometry: from its first segment's status, so the first
-        segment and the null relaunch keep the cores' count). A GPU count
+        segment and the null relaunch keep the cores' count). A change of
+        the GPU count whose decision has the GPU peer still the slower at the
+        new count keeps the CPU peer's count instead, when it fits
+        (partner_kept, owner 2026-12-03): cores it does not need buy nothing
+        and spread its collectives and halo over more nodes. A GPU count
         launched before keeps the count it ran with while the nodes still
         hold it, so one GPU count stands for one allocation throughout the
         run, as the controller's model takes it.
@@ -1646,10 +1652,50 @@ class Manager:
         known = (self.partner_at or {}).get(int(count))
         if known is not None and known <= capacity:
             return known
-        value = self.partner_grid_count(capacity) if self.partner_geometry is not None else capacity
+        keep = self.partner_keep
+        if keep is not None and keep["at"] == int(count) and keep["ranks"] <= capacity:
+            value = keep["ranks"]
+            self.say(f"{self.acc} keeps its {value} ranks at {count} {self.cpu} ranks ({keep['why']}); "
+                     f"{capacity - value} of the cores beside the GPU ranks stay free")
+        else:
+            value = self.partner_grid_count(capacity) if self.partner_geometry is not None else capacity
         if self.partner_at is not None:
             self.partner_at[int(count)] = value
         return value
+
+    def partner_kept(self, result, choice):
+        """{at, ranks, why}: the CPU peer keeps the count it runs at when the GPU count changes to `choice`,
+        else None (GPU-node growth, the CPU peer written -np auto).
+
+        Kept when the decision's own model has the GPU peer still the slower
+        at `choice`: the slower at any allocation (cpu_bound); else `choice`
+        below the balance count (balance_pick: the first count at which the
+        GPU peer's predicted service reaches the CPU peer's measured one);
+        else, for a fit that gives no balance count (three counts showing a
+        rollover), a predicted cycle at its pick (at or above `choice`) longer
+        than the CPU peer's measured service. That service is measured at the
+        CPU peer's current count, and the model credits a growth's cores to
+        it nowhere, so the decision is the same whichever count it gets. At or
+        past the balance the CPU peer takes the cores (partner_count).
+        """
+        if not (self.gpu_growth and self.partner_auto) or choice == self.ranks[self.cpu]:
+            return None
+        rec = result.get("record") or {}
+        balance, pick = rec.get("balance_pick"), rec.get("pick")
+        t_pick, service = rec.get("t_pick_ms"), rec.get("gpu_active_ms")
+        if result.get("cpu_bound"):
+            why = f"the model has {self.cpu} the slower at any count"
+        elif _number(balance):
+            if choice >= balance:
+                return None
+            why = f"the model has {self.cpu} the slower below the balance point {balance}"
+        elif (_number(pick) and _number(t_pick) and _number(service) and choice <= pick
+              and t_pick > service):
+            why = (f"the model predicts {t_pick:.2f} ms per exchange at {pick}, against {service:.2f} ms "
+                   f"of {self.acc}'s service")
+        else:
+            return None
+        return dict(at=int(choice), ranks=int(self.acc_ranks), why=why)
 
     def partner_grid_count(self, capacity):
         """The largest count up to capacity whose processor grid suits the CPU peer's box (grid.candidates)."""
@@ -4215,8 +4261,10 @@ class Manager:
                     if entry["segment"] == resume_from:
                         entry["next_ranks"] = lowered
             if self.gpu_growth:
-                # the CPU peer runs on the cores of the nodes this GPU count runs on (partner_count)
+                # the CPU peer runs on the cores of the nodes this GPU count runs on, or keeps its count
+                # when the decision has the GPU peer still the slower (partner_count, partner_kept)
                 self.ranks[self.acc] = self.acc_ranks = self.partner_count(self.ranks[self.cpu])
+                self.partner_keep = None
             stop_at = None
             next_ranks = dict(self.ranks)
             is_null = safety = False
@@ -4503,6 +4551,7 @@ class Manager:
                     stop_at = stop
                     next_ranks[self.cpu] = choice
                     self.replacing = replacing
+                    self.partner_keep = self.partner_kept(result, choice)
                     planned = dict(choice=result["choice"], predicted_ms=result.get("predicted_ms"))
                     write_control(self.run_dir, stop_at)
                     self.say(f"window {windows}, cycle {cycle}: {reason}; stop at cycle {stop_at} ({detail}), "

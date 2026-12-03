@@ -10,9 +10,10 @@ the one written `-np auto`; without `auto`, it is the first peer that does not
 request a GPU (`-k on ... g N`, `-sf gpu`, `-pk gpu`), starting at its `-np`.
 When the peer written `-np auto` requests a GPU, that peer grows instead, by
 whole GPU nodes like the base node, one rank per GPU (GPU-node growth); the
-other peer then runs on CPU ranks: written `-np auto` as well, it takes the
-cores of the nodes the GPU peer runs on (all but the GPU ranks' and the
-manager's), written `-np N`, it keeps N ranks.
+other peer then runs on CPU ranks: written `-np auto` as well, it takes up to
+the cores of the nodes the GPU peer runs on (all but the GPU ranks' and the
+manager's), keeping its count while the GPU peer stays the slower; written
+`-np N`, it keeps N ranks.
 The executable of each app context selects the LAMMPS build: the driver loads
 the shared library `liblammps.so` found beside it. Peer names come from the
 script names (`in.md` -> md). Everything else is passed through unchanged:
@@ -208,7 +209,7 @@ def parse(argv):
     for p in peers:
         p["malleable"] = p is malleable
         if gpu_autos and not p["malleable"] and p["auto"]:
-            p["follows"] = True       # the CPU peer of GPU-node growth: the cores of the nodes in use
+            p["follows"] = True       # the CPU peer of GPU-node growth: up to the cores of the nodes in use
         elif not p["malleable"] and p["ranks"] is None:
             raise SystemExit("the fixed peer needs an explicit -np N")
         p["name"] = peer_name(script_name(p["args"]), taken)

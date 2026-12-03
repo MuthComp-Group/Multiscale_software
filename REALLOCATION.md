@@ -214,6 +214,42 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-03, E4 job 22088625: 2 -> 4 GPUs slower over mixed nodes, 0.95x
+
+Job 22088625 (d24b7759, with the step cap; `E4_RUNS="auto plain"`,
+50,000 exchanges, unpinned). The base landed on nodeau03, an 8-GPU
+V100-SXM2-32GB node (the job held 2 of its GPUs and 40 cores, ~3.6 GHz);
+the one satellite was node1414, sphase13b (6148G, 2x V100-PCIE-16GB): the
+pool matches GPU type and count, not the node type.
+
+- **Result:** auto 1,184 s against plain 1,123 s (0.95x). Path 2 -> 4
+  (reverted) -> 2. MD-bound throughout: dpd busy 44% at 37 ranks.
+- **No idle node like the base for 13 min:** the ceiling stayed at 2
+  until 11:27, when node1414 was offered; the satellite ran 16 s after
+  sbatch.
+- **2 -> 4 slowed the cycle by 13.4%** (predicted -50%), reverted after
+  9 windows. MD's own communication: md solver 22.5 -> 25.6 ms per
+  exchange, Comm 2.6 -> 9.8 ms (both hosts alike), Pair 5.5 -> 4.6, Modify
+  10.5 -> 7.5. In 22056047 (all sphase13b) the same step gave Comm 3.7-4.8
+  ms and a gain. Whether the node mix or the network path made the
+  difference is not separable from one run.
+- **The extra dpd ranks were not the cause:** dpd at 75 ranks over two
+  nodes halved its solver (9.1 -> 4.4 ms), its coupling work stayed
+  0.3 ms; it waited longer.
+- **Where the 61 s went:** the 2-GPU segments ran 23.1 ms per exchange
+  against plain's 22.4 (+3%, ~33 s over 48,800 exchanges), three
+  transitions 16 s (3.4, 8.8, 3.8), the detour ~3 s at the slower pace,
+  the null relaunch segment the rest.
+- **dpd sized by need (owner 2026-12-03, uncommitted):** a change of the
+  GPU count keeps dpd's count while the decision's model has MD still the
+  slower there; at the balance dpd takes the cores as before
+  (`Manager.partner_kept`, applied by `partner_count`; the controller is
+  unchanged, so the replays are too). On the recorded decisions it keeps
+  dpd at every growth: 22045171 and 22088625 2 -> 4 (balance 6 and 5),
+  22056047 2 -> 4 (balance 6), 4 -> 20 (MD slower at any count) and 4 -> 6
+  (rollover fit, 20.84 ms predicted against dpd's 4.30 ms). It would not
+  have saved this job's step: MD's own Comm made 4 GPUs slower.
+
 ## Status 2026-12-02 (later), E4 job 22056047: growth over GPU nodes, 1.21x
 
 Job 22056047 (e1907a61, the one-app-context launch; `E4_RUNS="auto
@@ -406,7 +442,12 @@ old code paths unchanged):
 - **CPU peer's count** (`Manager.partner_count`): every core of the nodes
   the GPU count runs on but the GPU ranks' and the manager's, the largest
   grid-good count for its box once that is known (so the first segment
-  and the null relaunch keep the raw count), remembered per GPU count so
+  and the null relaunch keep the raw count). Since 2026-12-03 (owner) a
+  change of the GPU count keeps the CPU peer's count instead while the
+  decision's model has the GPU peer still the slower at the new count
+  (`Manager.partner_kept`: `cpu_bound`, else the count below
+  `balance_pick`, else for a rollover fit the predicted cycle at the pick
+  above the CPU peer's measured service). Remembered per GPU count so
   one GPU count stands for one allocation (the controller keys its
   operating points by the malleable count alone). Recomputed at every
   launch; recorded in run.json (`gpu_growth.partner_at`) for continuation.

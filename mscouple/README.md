@@ -297,14 +297,17 @@ python -m mscouple --bind-to core \
   node with two V100s, `--gpus-per-node=v100:2 --ntasks-per-node=40`). Nodes
   with more GPUs than the job holds on its node are not used, so a growth
   never strands a GPU.
-- **The CPU peer:** written `-np auto`, it runs on the cores of the nodes
-  the GPU count runs on, all but one per GPU rank and the manager's core,
-  so every node a growth adds also brings it cores. From the first change
-  of the GPU count on, its count is the largest at or below those cores
-  that its processor grid suits (its box is known from its first status);
-  a GPU count launched before keeps the CPU count it ran with. Written
-  `-np N`, it keeps N ranks, which must fit beside the GPU ranks on the
-  job's own nodes.
+- **The CPU peer:** written `-np auto`, it starts on the cores of the
+  base node, all but one per GPU rank and the manager's core. A change of
+  the GPU count keeps its count while the decision's model has the GPU
+  peer still the slower at the new count (below the balance with the CPU
+  peer, or slower at any count): cores it does not need buy nothing and
+  would spread its collectives and halo over more nodes. At the balance it
+  takes the cores of the nodes the GPU count runs on, the largest count at
+  or below them that its processor grid suits (its box is known from its
+  first status). A GPU count launched before keeps the CPU count it ran
+  with. Written `-np N`, it keeps N ranks, which must fit beside the GPU
+  ranks on the job's own nodes.
 - **Decision:** the controller decides the GPU count as it decides a CPU
   count: a change must be predicted faster by more than the noise and
   repay its transition and the acquisition over the exchanges left;
