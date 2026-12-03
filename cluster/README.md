@@ -1254,12 +1254,18 @@ per-atom array around each GROUP fix on every step,
 `lammps/src/KOKKOS/modify_kokkos.cpp`), and every node added adds
 communication (REALLOCATION.md, Status 2026-12-03). `example_couette_wide`
 (section 8; MD replicated 5 x 5 to 1,275,000 atoms, an exchange every MD
-step, the same DPD) gives each GPU 25 times the atoms. Nothing of it is
-measured on GPUs. Scaled from `example_couette`'s per-atom times, MD on two
-V100s takes 70-80 ms per exchange (about 40 ms of force work, 30 of the
-dynamic groups' copies) against DPD's 9 ms on 37 cores, and about 40, 24
-and 14 ms at 4, 8 and 16 GPUs; the two-GPU peak is about 0.7 million atoms
-per V100, a few GB of its 16.
+step, the same DPD) gives each GPU 25 times the atoms. The ordinary launch
+is measured (job 22092456, 1,699 s): MD on two V100s takes 84 ms per
+exchange (Modify 48, Pair 25, Bond 8) against DPD's 9 ms on 37 cores.
+More GPUs are not measured: scaled by the atoms per GPU, about 42, 22 and
+12 ms at 4, 8 and 16 GPUs, and the controller put the balance at 19. That
+job's auto run stopped after 47 s on a false alarm of the null-relaunch
+check (the manager read `md.log` before LAMMPS had flushed it; fixed in
+`manager.py` the same day, REALLOCATION.md), so a growth run is still
+owed. Under mscouple the two-GPU pace is about 20% behind the ordinary
+launch here: LAMMPS/Kokkos spends 0.2 s at the end and start of every
+`run` chunk of this many atoms, once per telemetry window of about 1 s;
+the share should fall as GPUs are added.
 
 First count the idle nodes a growth could take (one Slurm call): 16 GPUs
 need seven besides the base node, 8 GPUs three.
@@ -1281,13 +1287,40 @@ with 16 GB cards, 6248G with 32 GB) and by none of the 4-, 8- and 16-GPU
 V100 nodes, so the base node is one a satellite can match (job 22088625's
 base was the 8-GPU node nodeau03, its satellite a 6148G node). If the site
 refuses the constraint, drop it. Each run is bounded at 3,600 s
-(`E4_BOUND_MS=150`: an MD up to twice the estimate still finishes); the
-ordinary launch is put at about 25 min and the auto run at 8-12 min when
-the nodes are there, so the job takes about 45 min and 125 min at worst.
+(`E4_BOUND_MS=150`); the ordinary launch takes 28 min and the auto run
+is put at 8-12 min when the nodes are there (about 35 min when none is:
+the two-GPU pace above), so the job takes 40-65 min.
 The first lines to read: `plain/md.log`'s loop time (MD on two V100s),
 `auto/manager.log`'s `segment` lines (expected 2 -> 4 -> 8 -> 16 GPUs, DPD
 staying at 37 ranks on the base node while MD is the slower peer) and each
 growth's verification.
+
+**When no V100 node is idle: the P100 nodes (prepared 2026-12-03, not
+run).** At the six E4 job starts of 1-3 December the idle two-GPU V100
+nodes numbered 28, 22, 63, 56, 0 and 1. Of the 60 two-GPU P100 nodes
+(phases 11 and 12: 28-core E5-2680v4, FDR), 55 to 60 were idle every time.
+The case runs there unchanged once a Pascal build exists; the scripts pick
+`lammps/build_kk_pascal60` from the GPU's compute capability (6.0). The
+build needs no GPU:
+
+```bash
+sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=PASCAL60 cluster/job_build.slurm
+sinfo -p work1 -N -h -o '%N %G %t' | grep 'p100:2' | grep -c idle
+sbatch --gpus-per-node=p100:2 --ntasks-per-node=28 --time=02:50:00 \
+    --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=200 cluster/job_e4.slurm
+```
+
+The options on the command line replace the job script's V100 values: two
+GPUs and 28 cores per node, so DPD starts on 25 ranks. Nothing is measured
+on these nodes. A P100 is put at about 1.5 times a V100's time for the
+force work and the host copies at about the same, so MD on two P100s at
+roughly 110-130 ms per exchange and the ordinary launch at about 40 min;
+`E4_BOUND_MS=200` bounds each run at 4,600 s. The first job there also
+tests what no job has yet: the Pascal build, Open MPI between these FDR
+nodes, and 0.64 million atoms on a P100. The job script's `--mem=64G`
+stays; the P100 nodes' memory is not recorded here (`sinfo -p work1 -N -h
+-o '%N %c %m %G' | grep p100:2 | head -3` prints it in MB), and sbatch
+refuses at once when no node has it.
 
 In `auto/manager.log` the `segment` lines name both counts (`md ranks 4,
 ...; dpd ranks 75, 2 node(s)`), `hosts.segNN` lists the host of every rank

@@ -39,8 +39,8 @@
 set -euo pipefail
 
 # The Kokkos target: the GPU the runs use (Palmetto 2's A100, compute
-# capability 8.0). Another type: --export=ALL,KOKKOS_ARCH=<arch> (VOLTA70,
-# TURING75, AMPERE86, ADA89, HOPPER90).
+# capability 8.0). Another type: --export=ALL,KOKKOS_ARCH=<arch> (PASCAL60,
+# VOLTA70, TURING75, AMPERE86, ADA89, HOPPER90).
 export KOKKOS_ARCH="${KOKKOS_ARCH:-AMPERE80}"
 
 cd "${SLURM_SUBMIT_DIR:-.}"

@@ -23,13 +23,21 @@
 #
 # The wide case (owner, 2026-12-03; cluster/README.md, section 9): 1,275,000
 # MD atoms, an exchange every MD step, 20,000 exchanges (the length the paper
-# compares E3's wide runs over). Nothing of it is measured on GPUs yet; from example_couette's per-atom
-# times MD on two V100s is put at 70-80 ms per exchange (plain about 25 min).
-# E4_BOUND_MS=150 bounds each run at 3,600 s, so the job's worst case is
-# about 125 min.
+# compares E3's wide runs over). The ordinary launch takes 84 ms per exchange
+# on two V100s (job 22092456, 28 min). E4_BOUND_MS=150 bounds each run at
+# 3,600 s. Growth to 16 GPUs needs seven idle two-GPU nodes besides this one.
 #
 #   sbatch --time=02:10:00 --constraint=gpu_interconnect_pcie \
 #       --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=150 cluster/job_e4.slurm
+#
+# When no V100 node is idle, the same case on the two-GPU P100 nodes (28
+# cores; cluster/README.md, section 9; not run yet): the options on the
+# command line replace the V100 values below, and the Pascal build is made
+# once, on any node.
+#
+#   sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=PASCAL60 cluster/job_build.slurm   # lammps/build_kk_pascal60
+#   sbatch --gpus-per-node=p100:2 --ntasks-per-node=28 --time=02:50:00 \
+#       --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=200 cluster/job_e4.slurm
 #
 # Afterwards, on the copy: cluster/results/e4_<job id>/ (e4.log, gpus.txt, plain/, auto/manager.log).
 #

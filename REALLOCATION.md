@@ -214,6 +214,58 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-03 (later), E4 job 22092456: the wide case's first job; auto stopped by a race in the null-relaunch check
+
+Job 22092456 (109f3c6e; `E4_INPUTS=example_couette_wide`, 20,000
+exchanges, `E4_RUNS="auto plain"`, pinned `gpu_interconnect_pcie`; base
+node0146, sphase13b).
+
+- **Result:** auto stopped after 47 s (rc 1, "null relaunch check
+  failed"), a false alarm; plain finished in 1,699 s. No growth evidence
+  yet.
+- **Cause, a race in the manager:** the check ran at the first poll with
+  a telemetry window of both peers and a status of one. dpd's status was
+  there (14:32:28.02); MD returned from its first chunk 0.18 s after its
+  last exchange (status 28.19), and LAMMPS flushes the log only when the
+  run returns, so at the check (28.16) md.log had no thermo row: "no
+  thermo rows to compare for md". On the finished logs the comparison
+  passes for both peers (state identical at step 222, Press differs as
+  expected). The race existed since the check was written; the cases
+  before returned within milliseconds of the last exchange.
+- **Fix (uncommitted):** the check waits until both drivers have written
+  a status in the relaunched segment (`Manager._run`,
+  `if not all(statuses.values()): continue`), as `measure_transition`
+  already did. No test changed: the emulator writes both statuses
+  together.
+- **The ordinary launch, the baseline:** MD 84.1 ms per exchange (one MD
+  step) on 2 V100s: Modify 48.1 (57%), Pair 25.4, Bond 8.1, Comm 1.7,
+  Neigh 0.6. dpd needs about 9 ms on 37 ranks (Pair 6.4, Comm 1.3). The
+  estimate was 70-80 and 9. The last consult before the stop: MD 90.4 ms
+  against dpd 9.6, `balance_pick` 19.
+- **The chunk pause is large here:** 0.20 s per window outside LAMMPS's
+  loop time (ten 20-step chunks: 91.1 ms per exchange by the telemetry,
+  81.1 by the loop times); the one window at the derived 11 cycles ran
+  103.4 ms. At 2 GPUs auto paces about 20% behind the ordinary launch.
+  By reading the code, not measured apart: `ModifyKokkos::post_run`
+  wraps every fix in sync/modified, the next run uploads every field,
+  `Domain::box_too_small_check` walks the bonds on the host, and each
+  chunk's last step tallies energy and virial. All follow the atoms per
+  rank, so the share should fall as GPUs are added while the window
+  stays about 1 s (about 10% / 5% / 3% at 4 / 8 / 16; unmeasured). Not
+  addressed; a window derived from the measured pause is the option.
+- **Idle nodes:** 1 idle two-GPU V100 node at the start (35 allocated,
+  67 mixed): this job could have reached 4 GPUs at most. Later that day
+  none was idle (owner).
+- **P100 nodes as the fallback (prepared, not run, owner undecided):** at
+  the six E4 job starts the idle two-GPU V100 nodes numbered 28, 22, 63,
+  56, 0, 1, the idle two-GPU P100 nodes 58, 60, 58, 58, 55, 57 of 60
+  (phases 11 and 12: 28-core E5-2680v4, FDR). The scripts now map compute
+  capability 6.0 to `build_kk_pascal60` (lib.sh, size.sh, check.sh,
+  remake_cluster.sh); the build and job lines are in cluster/README.md
+  section 9. Unmeasured there: the Pascal build, MPI between these nodes,
+  the timings (MD put at 110-130 ms per exchange on two P100s, dpd on 25
+  ranks).
+
 ## Status 2026-12-03, E4 job 22088625: 2 -> 4 GPUs slower over mixed nodes, 0.95x
 
 Job 22088625 (d24b7759, with the step cap; `E4_RUNS="auto plain"`,

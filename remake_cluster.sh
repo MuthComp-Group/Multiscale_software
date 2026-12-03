@@ -48,6 +48,7 @@ if [[ -z "${KOKKOS_ARCH:-}" && "${SKIP_GPU:-0}" != "1" ]]; then
     compute_cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null \
                    | head -1 | tr -d ' ' || true)"
     case "${compute_cap}" in
+        6.0) KOKKOS_ARCH=PASCAL60 ;;   6.1) KOKKOS_ARCH=PASCAL61 ;;
         7.0) KOKKOS_ARCH=VOLTA70 ;;   7.5) KOKKOS_ARCH=TURING75 ;;
         8.0) KOKKOS_ARCH=AMPERE80 ;;  8.6) KOKKOS_ARCH=AMPERE86 ;;
         8.9) KOKKOS_ARCH=ADA89 ;;     9.0) KOKKOS_ARCH=HOPPER90 ;;

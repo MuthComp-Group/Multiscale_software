@@ -3402,7 +3402,10 @@ class Manager:
         return True
 
     def verify_null_relaunch(self, previous, current):
-        """The relaunched segment must start from the exact thermodynamic state the previous one left."""
+        """The relaunched segment must start from the exact thermodynamic state the previous one left.
+
+        Called once both drivers have written a status in `current`: a peer's first run chunk
+        has then returned, and LAMMPS flushed the log that holds its first thermo row."""
         ok = True
         for name in (self.cpu, self.acc):
             ck = read_json(self.seg_dir(previous) / f"{name}.checkpoint.json") or {}
@@ -4382,6 +4385,13 @@ class Manager:
                                                                       self.edge_rows(segment), launch_path,
                                                                       previous_exit_wall, launch_key=launch_key)
                     if not null_checked:
+                        if not all(statuses.values()):
+                            # LAMMPS flushes a peer's log when a run returns, and its driver writes the
+                            # status after that: until both statuses exist, a log may lack the first
+                            # thermo row of the relaunch (E4 22092456: 1.275 M atoms on two GPUs return
+                            # from the chunk 0.18 s after its last exchange, and the check read the log
+                            # in between)
+                            continue
                         ok = self.verify_null_relaunch(verify_null_from, segment)
                         self.record(event="null_relaunch", previous=verify_null_from, segment=segment, passed=ok)
                         if not ok:

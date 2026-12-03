@@ -62,6 +62,7 @@ trap 'python "${repo_root}/cluster/size_report.py" "${size_dir}" > "${size_dir}/
 # --- the two executables: CPU build, and the Kokkos build for this GPU -------
 cpu_lmp="${repo_root}/lammps/build/lmp"
 case "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ' || true)" in
+    6.0) arch=pascal60 ;;   6.1) arch=pascal61 ;;
     7.0) arch=volta70 ;;   7.5) arch=turing75 ;;
     8.0) arch=ampere80 ;;  8.6) arch=ampere86 ;;
     8.9) arch=ada89 ;;     9.0) arch=hopper90 ;;
