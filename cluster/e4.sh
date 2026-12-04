@@ -56,7 +56,7 @@ source_dir="$(cd "${E4_INPUTS:-${repo_root}/example_couette}" && pwd)"
 (( n_gpus >= 1 )) || { log "no GPU in this job (CUDA_VISIBLE_DEVICES, nvidia-smi): E4 needs a GPU node"; exit 1; }
 read -r -a kokkos_opts <<< "${E4_KOKKOS:--k on g ${n_gpus} t 1 -sf kk -pk kokkos newton on neigh half}"
 
-job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc.json gpus.txt gpu_nodes.txt
+job_files=(env.txt code_md5.txt git_diff.txt slurm_env.txt scontrol.txt alloc.json gpus.txt gpus.strace gpu_nodes.txt
            settings.json satellite_nodes.txt satellites.txt inputs.diff)
 lib_keep_earlier "${job_files[@]}"
 
@@ -128,11 +128,13 @@ cuda_starts=1
         echo "# ${lib}"; ldd "${lib}" 2>/dev/null | grep -E "libuc[pst]" || true
     done
     # whether CUDA starts here at all (job 22095741: nvidia-smi listed both P100s of node0005, and
-    # every launch failed in Kokkos's first CUDA call)
-    lib_cuda_probe || cuda_starts=0
+    # every launch failed in Kokkos's first CUDA call); gpus.strace is the trace of a failed start
+    lib_cuda_probe "${out_dir}/gpus.strace" || cuda_starts=0
 } > "${out_dir}/gpus.txt" 2>&1
-(( cuda_starts )) || log "warning: a CUDA start test failed on $(hostname -s) (the end of gpus.txt): the GPU peer" \
-    "may not start on this node; cluster/job_gpu_probe.slurm probes other nodes"
+# the log names the tests and CUDA's return codes: job 22098545's said only that a test had failed
+(( cuda_starts )) || log "warning: a CUDA start test failed on $(hostname -s):" \
+    "$(lib_cuda_probe_results "${out_dir}/gpus.txt") (the record: the end of gpus.txt). The GPU peer may not start" \
+    "on this node; cluster/job_gpu_probe.slurm probes other nodes"
 # the partition's GPU nodes now (cores, GPUs, state, features): what growth could find
 if [[ -n "${SLURM_JOB_PARTITION:-}" ]]; then
     slurm_gap

@@ -214,6 +214,150 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-03 (late night), E4 job 22102926: the wide case grows 2 -> 4 -> 8 -> 16 GPUs, 3.66x
+
+Job 22102926 (9dcecd86; the wide case's V100 line with `--time=02:00:00`;
+base node0092, sphase13b, two V100-PCIE-16GB; started 21:52). The first
+growth run of the GPU case.
+
+- **Result:** auto 457.5 s, plain 1,674.1 s (first launch to last exit):
+  3.66x. Both rc 0.
+- **Path:** 2 GPUs (400 exchanges, the null relaunch at 222) -> 4 (1,031)
+  -> 8 (2,576) -> 16 (15,993 of the 20,000), each step at the 2x cap.
+  16 GPUs ran from 205 s into the run. dpd kept its 37 ranks on the base
+  node at every step (md the slower below the balance); the satellites'
+  266 other cores stayed free.
+- **Satellites:** three requests of one, two and four whole idle nodes
+  (node0093; node0097, node0113; node0143, node0174, node0766, node1415),
+  started 3.1, 3.1 and 23.1 s after sbatch and ready (ssh, locked memory,
+  both GPUs seen) after 4.6, 4.1 and 24.2 s. The second and third waited
+  33 and 29 s for the scheduler's minute.
+- **Predictions against measurements:** 97.4 -> 46.8 -> 26.5 -> 15.1 ms
+  per exchange (telemetry). 2 -> 4 predicted -50.0%, measured -52.6%;
+  4 -> 8 -45.5% and -43.8%; 8 -> 16 -39.6% and -43.1%. MD's fit ends at
+  a/n + b with a = 169.8 ms and b = 4.4 ms.
+- **Where growth ended:** at the pool, not at the balance. The seven nodes
+  were every idle two-GPU V100 node of the partition (six idle in the
+  job's sinfo at 21:54; the seventh, node0174, was still in use then),
+  and the ceiling stayed 16 at every later consult. At 16 GPUs md is
+  still the slower peer: dpd waits 41% of the cycle, and the fit puts the
+  balance at 43-44 GPUs, 22 nodes (the estimate of 19 before the run had
+  no floor b). The run therefore shows growth to the nodes there are, not
+  the stop at the balance.
+- **Checks:** the null relaunch passed for both peers (state identical at
+  step 222; the wait of 7ea3d99e); 20,000 exchanges over the five
+  segments; 1,275,000 MD atoms in each, grids 2x1x1, 2x1x1, 2x2x1, 4x2x1,
+  4x4x1; one rank per GPU, devices 0-1 on every host, 53 distinct cores at
+  16 GPUs; no error in any coupling log, the warnings being the ordinary
+  launch's plus `read_restart`'s note of the changed processor count; no
+  dangerous build, no lost atom. Exact replay with the local package (the
+  job's md5 sums): 53 consults, 51 identical, 2 the same decision with
+  `deferred_s` differing in the fifth digit, none otherwise.
+- **Physics against the ordinary launch:** the thermo rows of both peers
+  follow it within about 0.1% wherever compared (step 20,000: MD
+  temperature 241.24 against 241.16, dpd 0.6258 against 0.6289), and so do
+  the velocity profiles (the dpd layer next to the moving wall 0.33 +- 0.05
+  in both over the last ten blocks). The auto run's profile files lack the
+  blocks of steps 1,000 and 2,000: a relaunch restarts the time averages
+  (cluster/README.md), and the relaunches at 222, 400 and 1,431 fell
+  inside those blocks' averaging spans.
+- **The pause at chunk ends, now measured at every count:** telemetry cycle
+  against LAMMPS's loop time per exchange: 2 GPUs 88.9 against 80.4 ms
+  (20-cycle window) and 97.4 against 81.4 (11 cycles); 4 GPUs 46.8 against
+  42.7; 8 GPUs 26.5 against 24.9; 16 GPUs 15.1 against 14.5. Per window
+  0.17, 0.09, 0.06 and 0.035 s; of the pace 9-16%, 9%, 6% and 4% (the guess
+  was 10, 5 and 3% at 4, 8 and 16). The ordinary launch's loop takes 82.9
+  ms, so at 2 GPUs auto paces 7-17% behind it. Over this run the pauses
+  sum to about 22 s of the 458.
+- **The base node's GPU ranks are the slowest:** md solver time per
+  exchange by host at 16 GPUs: node0092 14.0 ms, the seven satellites
+  12.3-12.8 (at 8 GPUs 24.4 against 22.6-22.7, at 4 GPUs 43.7 against
+  41.6). Every rank advances at the slowest one's pace. node0092 also runs
+  the 37 dpd ranks: its cores ran at 3.06 GHz under that load against 3.68
+  GHz idle (node_load.jsonl), and a satellite has two busy cores. Whether
+  the clock or the shared memory makes the 11% is not separated (the
+  sampler runs on the base node only).
+- **Where the 458 s went:** 65 s at 2 GPUs (start-up 19 s, the null
+  relaunch, the first satellite), 59 s at 4, 80 s at 8, 253 s at 16. The
+  four relaunches cost 9.0, 10.2, 11.6 and 11.4 s. The two waits for the
+  scheduler's minute held the run 62 s at the lower count, about 27 s of
+  wall time. At the measured pace, 20,000 exchanges on 16 GPUs from the
+  start would take about 320 s with the start-up (not run).
+- **The baseline repeats:** plain 1,674 s here and 1,699 s in job 22092456
+  (node0146), 1.5% apart; MD loop 82.9 ms per exchange (Modify 46.8, Pair
+  25.6, Bond 8.1, Comm 1.7).
+- **A control for the P100 fault:** this job's start test (the 9dcecd86
+  version) passed on node0092: cuInit 0, a context on each V100,
+  cudaGetDeviceCount 0, cuInit after MPI_Init 0, with the modules, the
+  kernel (4.18.0-553.150.1.el8_10, booted the same day) and the driver
+  version (580.178.04) of node0039, where cuInit returns 999. The modules
+  alone are therefore not the cause; what differs is the P100 nodes'
+  set-up. (Seen here and not there: nvidia_peermem loaded, nvidia_uvm with
+  4 users at rest against 2, 214-324 MiB in use per GPU against 13-21.)
+- **Open:** one run; a repeat needs seven idle two-GPU V100 nodes again.
+  Owner: whether the paper's GPU case reports this run, and the items held
+  before (the window derived from the measured pause, partly used nodes
+  with free GPUs, a real CUDA start test in the pool's check, P100
+  hardware for the paper).
+
+## Status 2026-12-03 (night), E4 job 22098545: a second P100 node fails, in the driver library alone
+
+Job 22098545 (9dcecd86, the P100 line again with node0005 and node0017
+excluded; base node0039, two Tesla P100-PCIE-12GB).
+
+- **Result:** nothing measured. auto rc 1 after two launches, plain rc 1;
+  all three launches ended in the Kokkos error of node0005
+  (`cudaGetDeviceCount(&count) error( cudaErrorUnknown)`).
+- **Where it fails:** in the driver library alone. The start test that
+  e4.sh ran on node0039 before the runs (the end of `gpus.txt`): `cuInit(0)`
+  of libcuda.so.1 in a bare Python process returns 999
+  (CUDA_ERROR_UNKNOWN); `cudaGetDeviceCount` of the toolkit's
+  libcudart.so.12 returns 999; `cuInit` in a process MPI has initialized
+  returns 999. The fault is therefore below Kokkos, LAMMPS, MPI and the
+  toolkit runtime, and two P100 nodes of two show it: not one bad node, and
+  `--exclude` does not help.
+- **What the record rules out:** a missing nvidia-uvm, my guess for
+  node0005 (the module is loaded, 2 users, and /dev/nvidia-uvm exists,
+  open to all, made at the node's boot on 2026-08-07); an exclusive or
+  prohibited compute mode (Default on both GPUs); another process on the
+  GPUs (none listed); an MPS pipe directory (none).
+- **What it does not tell:** why cuInit fails (the kernel log would; the
+  record did not read it), and which libcuda.so.1 the loader took: the test
+  ran with the job's modules loaded (gcc/12.3.0 cuda/12.3.0 openmpi/5.0.1).
+  The system's is the only one known on the path (the toolkit's stub is
+  named libcuda.so and returns another code, 34), but that is an argument,
+  not a reading.
+- **Other P100 nodes:** node0051, node0159 and node0217 were in use by
+  others at both starts; whether with their GPUs is not in the records (the
+  probe job lists the GPUs in use per node).
+- **Hints in the records at hand, none of them proof:** the P100 nodes run
+  another system image than the V100 nodes (node0005 and node0039: UCX
+  1.15.0 from /lib64 without knem or xpmem, and Open MPI warns that
+  /dev/knem is missing; node0146: UCX 1.18.0 with both), with the same
+  driver version (580.178.04, which also runs CUDA on the desktop's RTX
+  4090 and on every V100 node used). At each of the eight E4 job starts of
+  1-3 December, 55 to 60 of the 60 P100 nodes were idle and none of the 99
+  two-GPU A100 nodes was.
+- **Probe (uncommitted):** result lines now start with the test's name
+  (`driver:`, `no modules:`, `runtime:`, `after MPI_Init:`) and name CUDA's
+  return code; e4.log's warning and the probe job's result line repeat them
+  (`lib_cuda_probe_results`), so that the log alone tells the layer. New in
+  the record: the library the driver test loaded; `no modules:`, cuInit in
+  an empty environment with the system's python (the node without this
+  job's modules); the kernel's device numbers (a stale device file shows as
+  another major number), the kernel module's version line, nvidia-modprobe,
+  the driver's processes this user can see and the kernel log where
+  readable; a failed driver test runs once more under strace (`gpus.strace`,
+  or `<node>_<job>.strace` beside a probe record): the device files it
+  opened and the calls that failed. Checked on the desktop GPU only, the
+  failing path with the GPU hidden (`CUDA_VISIBLE_DEVICES=`).
+- **Next:** the probe job on node0039 and one more P100 node; with
+  `no modules:` failing too, a report to the cluster's support (the record
+  and the trace). No P100 job before that is resolved.
+- **Idle nodes at this start (19:14):** two-GPU V100 0 (68 mixed, 35
+  allocated; the counts at the earlier starts were 28, 22, 63, 56, 0, 1
+  and 0); two-GPU P100 56 of 60.
+
 ## Status 2026-12-03 (evening), E4 job 22095741: the first P100 job; CUDA does not start on node0005
 
 Job 22095741 (7ea3d99e; the wide case's line with `--gpus-per-node=p100:2
@@ -237,7 +381,7 @@ Tesla P100-PCIE-12GB).
   which `nvidia-smi` does not use), of every P100 node, or of this stack on
   them. node0005 is the first P100 node in Slurm's order and was in use by
   others at three of the six earlier job starts.
-- **Probe (uncommitted):** `lib_cuda_probe` (cluster/lib.sh) records the
+- **Probe (9dcecd86):** `lib_cuda_probe` (cluster/lib.sh) records the
   GPUs' modes, the device files and kernel modules, the driver library
   alone (cuInit, a context per device), the toolkit runtime
   (cudaGetDeviceCount) and the driver library after MPI_Init; e4.sh appends

@@ -25,7 +25,8 @@
 # MD atoms, an exchange every MD step, 20,000 exchanges (the length the paper
 # compares E3's wide runs over). The ordinary launch takes 84 ms per exchange
 # on two V100s (job 22092456, 28 min). E4_BOUND_MS=150 bounds each run at
-# 3,600 s. Growth to 16 GPUs needs seven idle two-GPU nodes besides this one.
+# 3,600 s. Growth to 16 GPUs needs seven idle two-GPU nodes besides this one
+# (job 22102926 had them: 2 -> 4 -> 8 -> 16 GPUs, 458 s against 1,674 s).
 #
 #   sbatch --time=02:10:00 --constraint=gpu_interconnect_pcie \
 #       --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=150 cluster/job_e4.slurm
@@ -33,8 +34,10 @@
 # When no V100 node is idle, the same case on the two-GPU P100 nodes (28
 # cores; cluster/README.md, section 9): the options on the command line
 # replace the V100 values below, and the Pascal build is made once, on any
-# node. The first job there, 22095741, measured nothing: CUDA did not start
-# on its node, node0005 (cluster/job_gpu_probe.slurm probes a node).
+# node. Both jobs there so far, 22095741 (node0005) and 22098545 (node0039),
+# measured nothing: CUDA did not start on the node (the end of gpus.txt has
+# the record; cluster/job_gpu_probe.slurm probes a node). Not before that
+# is resolved.
 #
 #   sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=PASCAL60 cluster/job_build.slurm   # lammps/build_kk_pascal60
 #   sbatch --gpus-per-node=p100:2 --ntasks-per-node=28 --time=02:50:00 \

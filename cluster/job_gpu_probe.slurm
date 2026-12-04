@@ -11,11 +11,14 @@
 #   sbatch --gpus-per-node=v100:2 cluster/job_gpu_probe.slurm    # a control on a type that runs; may wait for free GPUs
 #
 # Each job writes cluster/results/gpu_probe/<node>_<job id>.txt: lib_cuda_probe
-# (cluster/lib.sh: the GPUs' modes, device files, kernel modules, the driver
-# library alone, the toolkit runtime, the driver library after MPI_Init), then
-# Kokkos through the library as mscouple opens it (cluster/check_build.sh) and
-# the executable with one rank per GPU on an empty input, as the ordinary
-# launch starts it. The last line is the result, repeated in gpuprobe.log:
+# (cluster/lib.sh: the GPUs' modes, device files, the kernel's device numbers
+# and modules, the driver library alone, the toolkit runtime, the driver
+# library after MPI_Init), then Kokkos through the library as mscouple opens
+# it (cluster/check_build.sh) and the executable with one rank per GPU on an
+# empty input, as the ordinary launch starts it. When the driver library
+# fails, <node>_<job id>.strace beside the record is the system-call trace of
+# that start. The last line is the result, with each test's CUDA return code,
+# repeated in gpuprobe.log:
 #
 #   cat cluster/results/gpu_probe/gpuprobe.log
 #
@@ -56,14 +59,14 @@ failed=()
     echo "# $(date -Is) job ${SLURM_JOB_ID:-none} on ${host}; build ${build};" \
          "git $(git -C "${repo_root}" rev-parse --short HEAD 2>/dev/null || echo none)"
     nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv,noheader 2>&1 || true
-    lib_cuda_probe || failed+=("the driver or the runtime")
+    lib_cuda_probe "${record%.txt}.strace" || failed+=("the driver or the runtime")
     echo "## Kokkos through the library, as mscouple opens it, on one GPU (cluster/check_build.sh)"
     timeout 300 bash cluster/check_build.sh "${build}" -k on g 1 t 1 -sf kk || failed+=("Kokkos through the library")
     echo "## the executable as the ordinary launch starts it: one rank per GPU, an empty input"
     timeout 300 mpirun "${mpi_opts[@]}" -np "${n_gpus}" "${gpu_lmp}" -k on g "${n_gpus}" t 1 -sf kk \
         -log none -in /dev/null || failed+=("the executable on ${n_gpus} GPU(s)")
     if (( ${#failed[@]} )); then
-        echo "result: FAILED on ${host}: $(IFS=,; echo "${failed[*]}")"
+        echo "result: FAILED on ${host}: $(IFS=,; echo "${failed[*]}") [$(lib_cuda_probe_results "${record}")]"
     else
         echo "result: CUDA starts on ${host}: every test passed"
     fi

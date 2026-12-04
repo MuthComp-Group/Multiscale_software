@@ -23,7 +23,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 | `job_e4.slurm`, `e4.sh` | E4, GPU-node growth (2026-12-01): `example_couette` with MD on the GPUs of one V100 node and DPD on its cores; `plain` (the ordinary launch, the sizing run) and `auto` (MD grows by whole idle GPU nodes, DPD takes their cores), `results/e4_<job id>/` (section 9). |
-| `job_gpu_probe.slurm` | Whether CUDA starts on one named GPU node, layer by layer (2026-12-03): device files and kernel modules, the driver library alone, the toolkit runtime, Kokkos through the library and the executable (`lib_cuda_probe` in `lib.sh`, also appended to every E4 job's `gpus.txt`); `results/gpu_probe/<node>_<job id>.txt`, one result line per node in `gpuprobe.log` (section 9). |
+| `job_gpu_probe.slurm` | Whether CUDA starts on one named GPU node, layer by layer (2026-12-03): device files, the kernel's device numbers and modules, the driver library alone (with a system-call trace when it fails), the toolkit runtime, Kokkos through the library and the executable (`lib_cuda_probe` in `lib.sh`, also appended to every E4 job's `gpus.txt`); `results/gpu_probe/<node>_<job id>.txt`, one result line per node in `gpuprobe.log` (section 9). |
 
 Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
@@ -1258,15 +1258,19 @@ communication (REALLOCATION.md, Status 2026-12-03). `example_couette_wide`
 step, the same DPD) gives each GPU 25 times the atoms. The ordinary launch
 is measured (job 22092456, 1,699 s): MD on two V100s takes 84 ms per
 exchange (Modify 48, Pair 25, Bond 8) against DPD's 9 ms on 37 cores.
-More GPUs are not measured: scaled by the atoms per GPU, about 42, 22 and
-12 ms at 4, 8 and 16 GPUs, and the controller put the balance at 19. That
-job's auto run stopped after 47 s on a false alarm of the null-relaunch
-check (the manager read `md.log` before LAMMPS had flushed it; fixed in
-`manager.py` the same day, REALLOCATION.md), so a growth run is still
-owed. Under mscouple the two-GPU pace is about 20% behind the ordinary
-launch here: LAMMPS/Kokkos spends 0.2 s at the end and start of every
-`run` chunk of this many atoms, once per telemetry window of about 1 s;
-the share should fall as GPUs are added.
+That job's auto run stopped after 47 s on a false alarm of the
+null-relaunch check (the manager read `md.log` before LAMMPS had flushed
+it; fixed in `manager.py` the same day, REALLOCATION.md). The growth run
+is job 22102926 (3 Dec, base node0092): 2 -> 4 -> 8 -> 16 GPUs over seven
+satellite nodes, every idle two-GPU V100 node at the time, in 458 s
+against the ordinary launch's 1,674 s on the same node, 3.66x. MD took
+97, 47, 26.5 and 15.1 ms per exchange at 2, 4, 8 and 16 GPUs, each step
+within 4 points of its prediction; DPD kept its 37 ranks and still waited
+41% of the cycle at 16 GPUs, the balance lying near 44 GPUs. Under
+mscouple the pace is behind LAMMPS's own loop by what LAMMPS/Kokkos spends
+at the end and start of every `run` chunk of this many atoms, once per
+telemetry window of about 1 s: 0.17 s per window at 2 GPUs (9-16% of the
+pace), 0.035 s at 16 (4%).
 
 First count the idle nodes a growth could take (one Slurm call): 16 GPUs
 need seven besides the base node, 8 GPUs three.
@@ -1289,15 +1293,15 @@ V100 nodes, so the base node is one a satellite can match (job 22088625's
 base was the 8-GPU node nodeau03, its satellite a 6148G node). If the site
 refuses the constraint, drop it. Each run is bounded at 3,600 s
 (`E4_BOUND_MS=150`); the ordinary launch takes 28 min and the auto run
-is put at 8-12 min when the nodes are there (about 35 min when none is:
-the two-GPU pace above), so the job takes 40-65 min.
+took 7.6 min with seven nodes there (about 35 min when none is: the
+two-GPU pace above), so the job takes 40-65 min (job 22102926: 42).
 The first lines to read: `plain/md.log`'s loop time (MD on two V100s),
-`auto/manager.log`'s `segment` lines (expected 2 -> 4 -> 8 -> 16 GPUs, DPD
-staying at 37 ranks on the base node while MD is the slower peer) and each
-growth's verification.
+`auto/manager.log`'s `segment` lines (job 22102926: 2 -> 4 -> 8 -> 16 GPUs,
+DPD staying at 37 ranks on the base node while MD is the slower peer) and
+each growth's verification.
 
-**When no V100 node is idle: the P100 nodes (prepared 2026-12-03; the
-first job, 22095741, failed at CUDA start, below).** At the six E4 job starts of 1-3 December the idle two-GPU V100
+**When no V100 node is idle: the P100 nodes (prepared 2026-12-03; both
+jobs so far, 22095741 and 22098545, failed at CUDA start, below).** At the six E4 job starts of 1-3 December the idle two-GPU V100
 nodes numbered 28, 22, 63, 56, 0 and 1. Of the 60 two-GPU P100 nodes
 (phases 11 and 12: 28-core E5-2680v4, FDR), 55 to 60 were idle every time.
 The case runs there unchanged once a Pascal build exists; the scripts pick
@@ -1325,24 +1329,41 @@ Job 22095741 (7ea3d99e, base node0005) measured nothing: the Pascal build
 loaded, `nvidia-smi` listed both P100s (driver 580.178.04, the V100 nodes'
 version), and both runs failed within a second in Kokkos's first CUDA call
 (`cudaGetDeviceCount(&count) error( cudaErrorUnknown)`), the ordinary
-launch as well as mscouple. The job's records cannot tell a fault of that
-node from one of every P100 node or of this stack on them. The probe job
-tells them apart in a few minutes, one node per job: the device files and
-kernel modules, the driver library alone, the toolkit runtime, then Kokkos
-through the library and through the executable (`lib_cuda_probe` in
-lib.sh, which every E4 job now also appends to `gpus.txt`):
+launch as well as mscouple. Job 22098545 (9dcecd86, base node0039) failed
+the same way, and the CUDA start test that every E4 job now runs placed
+the fault in the driver library alone: `cuInit` of libcuda.so.1 in a bare
+Python process returns 999 (CUDA_ERROR_UNKNOWN), with nvidia-uvm loaded,
+its device file present and both GPUs in the default compute mode. Two
+P100 nodes of two: not a fault of one node, and `--exclude` does not help.
+The same test passes on the V100 node0092 (job 22102926) with the same
+modules, kernel and driver version, so the modules alone are not the
+cause.
+That test's record is the end of `gpus.txt` (`lib_cuda_probe` in lib.sh):
+the device files, the kernel's device numbers and modules, then four tests
+whose result lines start with `driver:` (the driver library alone),
+`no modules:` (the same call in an empty environment with the system's
+python), `runtime:` (the toolkit runtime of the Kokkos build) and
+`after MPI_Init:`; since 2026-12-03 (night) e4.log repeats those lines in
+its warning, and a failed driver test leaves a system-call trace,
+`gpus.strace`. The probe job writes the same record for one named node in
+a few minutes and adds Kokkos through the library and through the
+executable:
 
 ```bash
-for n in node0005 node0009 node0017; do sbatch --nodelist=$n cluster/job_gpu_probe.slurm; done
-cat cluster/results/gpu_probe/gpuprobe.log        # one result line per node
+for n in node0039 node0009; do sbatch --nodelist=$n cluster/job_gpu_probe.slurm; done
+cat cluster/results/gpu_probe/gpuprobe.log        # one result line per node, with CUDA's return codes
 ```
 
-When only node0005 fails, the E4 line above runs with `--exclude=node0005`
-added; mscouple may still take node0005 as a satellite while it is idle (its
-check of a new GPU node asks `nvidia-smi`, which passes there): the grown
-launch then fails once, the manager bars the node its log names and goes on
-with the others. When every probed node fails at the driver library, the
-P100 nodes need the cluster's support first.
+When `driver:` and `no modules:` both fail, the fault is below this
+software and its modules (the node's driver set-up: a CUDA program of any
+kind fails there) and the P100 nodes need the cluster's support, with the
+record and the trace as the report. When `no modules:` passes and
+`driver:` fails, it is this job's environment; when `driver:` passes and
+`runtime:` fails, the toolkit module on these nodes. Until then no P100
+job can run. mscouple's own check of a new GPU
+node asks `nvidia-smi`, which passes on such a node: a grown launch onto
+one fails once, the manager bars the node its log names and goes on with
+the others.
 
 In `auto/manager.log` the `segment` lines name both counts (`md ranks 4,
 ...; dpd ranks 75, 2 node(s)`), `hosts.segNN` lists the host of every rank

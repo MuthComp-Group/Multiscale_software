@@ -129,18 +129,28 @@ lib_provenance() {
     fi
 }
 
-# lib_cuda_probe: whether a process on this node can start CUDA, layer by layer.
-# nvidia-smi listing the GPUs does not say: on node0005 (E4 job 22095741, two
-# P100s) it listed both, and every launch then failed in Kokkos's first CUDA
-# call (cudaGetDeviceCount: unknown error). The record: the GPUs' modes and the
-# processes on them; the device files and kernel modules (CUDA needs nvidia-uvm,
-# which nvidia-smi does not); the driver library alone (cuInit, then a context
-# on each visible device); the toolkit runtime the Kokkos build links
-# (cudaGetDeviceCount); and the driver library in a process MPI has
-# initialized, as every rank is. Each test is its own process, bounded at two
-# minutes. Prints the record and returns 1 when a test failed; after lib_init.
+# lib_cuda_probe [TRACE]: whether a process on this node can start CUDA, layer
+# by layer. nvidia-smi listing the GPUs does not say: on node0005 (E4 job
+# 22095741, two P100s) it listed both, and every launch then failed in
+# Kokkos's first CUDA call (cudaGetDeviceCount: unknown error); a second P100
+# node, node0039 (job 22098545), failed a test of this probe and both its
+# runs. The record: the GPUs' modes and the processes on them; the device
+# files, the kernel's device numbers and modules (CUDA needs nvidia-uvm, which
+# nvidia-smi does not), the driver's processes this user can see and what the
+# kernel log says of the driver; then four tests, each its own process bounded
+# at two minutes, whose result lines start with the test's name and give
+# CUDA's return code (0 is success): driver (the driver library alone: cuInit,
+# then a context on each visible device), no modules (cuInit again in an empty
+# environment with the system's python: the node without this job's modules),
+# runtime (the toolkit runtime the Kokkos build links: cudaGetDeviceCount) and
+# after MPI_Init (the driver library in a process MPI has initialized, as
+# every rank is). When the driver test fails, the same start runs once more
+# under strace: the driver's files and devices and the calls on them that
+# failed, the whole trace kept in TRACE if given. Prints the record and
+# returns 1 when a test failed; after lib_init.
+# lib_cuda_probe_results FILE puts a record's result lines on one line.
 lib_cuda_probe() {
-    local status=0 cudart
+    local status=0 driver=0 cudart kernel_log trace system_python clean
     echo "## $(hostname -s): kernel $(uname -r), up since $(uptime -s 2>/dev/null || echo unknown)"
     echo "## GPUs: index, name, compute mode, persistence mode, memory used, memory total"
     nvidia-smi --query-gpu=index,name,compute_mode,persistence_mode,memory.used,memory.total \
@@ -149,25 +159,51 @@ lib_cuda_probe() {
     nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader 2>&1 || true
     echo "## device files"
     ls -l /dev/nvidia* 2>&1 || true
+    echo "## the kernel's device numbers (a device file with another major number is stale)"
+    grep -i nvidia /proc/devices 2>&1 || true
     echo "## kernel modules: name, users"
     awk '$1 ~ /^nvidia/ {print $1, $3}' /proc/modules 2>&1 || true
+    cat /proc/driver/nvidia/version 2>&1 || true
+    echo "## nvidia-modprobe, which the driver library runs to load nvidia-uvm and make its device file"
+    ls -l "$(command -v nvidia-modprobe 2>/dev/null || echo /usr/bin/nvidia-modprobe)" 2>&1 || true
+    echo "## the kernel log on the driver (often closed to users)"
+    if kernel_log="$(dmesg 2>&1)"; then
+        grep -i -E 'nvrm|nvidia|uvm|xid' <<< "${kernel_log}" | tail -n 20 | grep . \
+            || echo "readable; no line names the driver"
+    else
+        echo "not readable: $(tail -n 1 <<< "${kernel_log}")"
+    fi
     echo "## CUDA_* in the environment, and an MPS pipe directory if there is one"
     env | grep -E '^CUDA_' || true
     ls -ld "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}" 2>/dev/null || true
-    echo "## the driver library alone: cuInit, then a context on each visible device (0 is success)"
-    timeout 120 python - <<'PY' || status=1
-import ctypes, sys
+    echo "## processes of the driver's daemons and of CUDA that this user can see: user, pid, age, command"
+    ps -eo user:12,pid,etime,args 2>/dev/null \
+        | awk '$4 !~ /^\[/ && tolower($0) ~ /nvidia|cuda|mps|xorg|dcgm|hostengine/ && $0 !~ /awk|ps -eo/' \
+        | cut -c1-160 | head -n 12 || true
+    echo "## driver: the driver library alone: cuInit, then a context on each visible device"
+    lib_cuda_test driver python - <<'PY' || driver=1
+import ctypes, os, sys
 try:
     cu = ctypes.CDLL("libcuda.so.1")
 except OSError as error:
-    sys.exit(f"libcuda.so.1 does not load: {error}")
+    sys.exit(f"driver: libcuda.so.1 does not load: {error}")
+with open("/proc/self/maps") as maps:
+    path = next((line.split()[-1] for line in maps if "libcuda.so" in line), "unknown")
+print(f"loaded {path} ({os.path.basename(os.path.realpath(path))})", flush=True)
+
+def named(rc):
+    text = ctypes.c_char_p()
+    if hasattr(cu, "cuGetErrorName"):
+        cu.cuGetErrorName(rc, ctypes.byref(text))
+    return f"{rc} ({text.value.decode()})" if text.value else str(rc)
+
 rc = cu.cuInit(0)
-print(f"cuInit -> {rc}" + ("" if rc == 0 else " (999 is CUDA_ERROR_UNKNOWN)"), flush=True)
+print(f"driver: cuInit -> {named(rc)}", flush=True)
 if rc:
     sys.exit(1)
 count = ctypes.c_int(0)
 rc = cu.cuDeviceGetCount(ctypes.byref(count))
-print(f"cuDeviceGetCount -> {rc}: {count.value} device(s)", flush=True)
+print(f"driver: cuDeviceGetCount -> {named(rc)}: {count.value} device(s)", flush=True)
 bad = rc != 0
 create, destroy = getattr(cu, "cuCtxCreate_v2", None), getattr(cu, "cuCtxDestroy_v2", None)
 for k in range(count.value if rc == 0 and create and destroy else 0):
@@ -175,35 +211,90 @@ for k in range(count.value if rc == 0 and create and destroy else 0):
     cu.cuDeviceGet(ctypes.byref(device), k)
     cu.cuDeviceGetName(name, len(name), device)
     rc = create(ctypes.byref(context), 0, device)
-    print(f"device {k} ({name.value.decode(errors='replace')}): cuCtxCreate -> {rc}", flush=True)
+    print(f"driver: device {k} ({name.value.decode(errors='replace')}): cuCtxCreate -> {named(rc)}", flush=True)
     if rc == 0:
         destroy(context)
     bad = bad or rc != 0
 sys.exit(1 if bad else 0)
 PY
-    echo "## the toolkit runtime of the Kokkos build: cudaGetDeviceCount, Kokkos's first CUDA call"
+    if (( driver )); then
+        status=1
+        if command -v strace > /dev/null 2>&1; then
+            echo "## that start again under strace: the driver's files and devices, and the calls on them that failed"
+            trace="${1:-$(mktemp)}"
+            timeout 120 strace -f -y -e trace=%file,ioctl -o "${trace}" \
+                python -c 'import ctypes; ctypes.CDLL("libcuda.so.1").cuInit(0)' > /dev/null 2>&1 || true
+            awk '/ioctl\(/ { if ($0 ~ /nvidia/ && $0 ~ / = -1 /) print; next }
+                 /\+\+\+ (exited|killed)/ { print; next }
+                 /nvidia|modprobe/ && !(/ENOENT/ && /\.so/) && !/application-profile/' "${trace}" 2>&1 \
+                | sed -E 's/AT_FDCWD<[^>]*>/AT_FDCWD/' | tail -n 60 || true
+            echo "## ioctl calls per device in that start"
+            grep -a -o 'ioctl([0-9]*<[^>]*nvidia[^>]*>' "${trace}" 2> /dev/null | sed -E 's/^[^<]*<//; s/>$//' \
+                | sort | uniq -c || true
+            [[ -n "${1:-}" ]] || rm -f "${trace}"
+        else
+            echo "## strace is not on this node: no trace of the failed start"
+        fi
+    fi
+    echo "## no modules: cuInit in an empty environment with the system's python (the node without this job's modules)"
+    clean=(env -i)
+    [[ -z "${CUDA_VISIBLE_DEVICES+set}" ]] || clean+=("CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}")
+    system_python=/usr/bin/python3
+    [[ -x "${system_python}" ]] || system_python=/usr/libexec/platform-python
+    lib_cuda_test "no modules" "${clean[@]}" "${system_python}" - <<'PY' || status=1
+import ctypes, sys
+try:
+    cu = ctypes.CDLL("libcuda.so.1")
+except OSError as error:
+    sys.exit(f"no modules: libcuda.so.1 does not load: {error}")
+rc = cu.cuInit(0)
+print(f"no modules: cuInit -> {rc}", flush=True)
+sys.exit(1 if rc else 0)
+PY
     cudart="$(ldd "$(dirname "${gpu_lmp}")/liblammps.so" 2>/dev/null | awk '/libcudart/ && !seen++ {print $3}' || true)"
     [[ -f "${cudart}" ]] || cudart=libcudart.so
-    timeout 120 python - "${cudart}" <<'PY' || status=1
+    echo "## runtime: the toolkit runtime of the Kokkos build (${cudart}): cudaGetDeviceCount, Kokkos's first CUDA call"
+    lib_cuda_test runtime python - "${cudart}" <<'PY' || status=1
 import ctypes, sys
 try:
     runtime = ctypes.CDLL(sys.argv[1])
 except OSError as error:
-    sys.exit(f"{sys.argv[1]} does not load: {error}")
+    sys.exit(f"runtime: {sys.argv[1]} does not load: {error}")
 runtime.cudaGetErrorString.restype = ctypes.c_char_p
 count = ctypes.c_int(0)
 rc = runtime.cudaGetDeviceCount(ctypes.byref(count))
-print(f"{sys.argv[1]}: cudaGetDeviceCount -> {rc} ({runtime.cudaGetErrorString(rc).decode()}): "
+print(f"runtime: cudaGetDeviceCount -> {rc} ({runtime.cudaGetErrorString(rc).decode()}): "
       f"{count.value} device(s)", flush=True)
 sys.exit(1 if rc else 0)
 PY
-    echo "## the driver library in a process MPI has initialized, as every rank is: cuInit"
-    timeout 120 mpirun -np 1 python -c 'from mpi4py import MPI
+    echo "## after MPI_Init: the driver library in a process MPI has initialized, as every rank is: cuInit"
+    lib_cuda_test "after MPI_Init" mpirun -np 1 python -c 'from mpi4py import MPI
 import ctypes, sys
 rc = ctypes.CDLL("libcuda.so.1").cuInit(0)
-print("cuInit ->", rc, flush=True)
-sys.exit(1 if rc else 0)' 2>&1 || status=1
+print(f"after MPI_Init: cuInit -> {rc}", flush=True)
+sys.exit(1 if rc else 0)' || status=1
     return "${status}"
+}
+
+# lib_cuda_test NAME COMMAND...: one test of lib_cuda_probe, bounded at two
+# minutes, its script on standard input if it has one. Prints the test's output;
+# a test that fails without a result line of its own (a timeout, a crash, a
+# launcher that could not start it) gets one, so that every failure is named.
+lib_cuda_test() {
+    local name="$1" out rc=0
+    shift
+    out="$(timeout 120 "$@" 2>&1)" || rc=$?
+    [[ -z "${out}" ]] || echo "${out}"
+    (( rc )) || return 0
+    grep -q "^${name}: " <<< "${out}" \
+        || echo "${name}: no result, exit ${rc}$( (( rc != 124 )) || echo ' (timed out)')"
+    return 1
+}
+
+# lib_cuda_probe_results FILE: the tests' result lines of the record
+# lib_cuda_probe wrote into FILE, on one line (for a log)
+lib_cuda_probe_results() {
+    grep -a -E '^(driver|no modules|runtime|after MPI_Init): ' "$1" 2> /dev/null | paste -sd ';' - | sed 's/;/; /g' || true
 }
 
 # lib_keep_earlier FILE...: the named files an earlier job wrote into out_dir
