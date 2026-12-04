@@ -129,6 +129,83 @@ lib_provenance() {
     fi
 }
 
+# lib_cuda_probe: whether a process on this node can start CUDA, layer by layer.
+# nvidia-smi listing the GPUs does not say: on node0005 (E4 job 22095741, two
+# P100s) it listed both, and every launch then failed in Kokkos's first CUDA
+# call (cudaGetDeviceCount: unknown error). The record: the GPUs' modes and the
+# processes on them; the device files and kernel modules (CUDA needs nvidia-uvm,
+# which nvidia-smi does not); the driver library alone (cuInit, then a context
+# on each visible device); the toolkit runtime the Kokkos build links
+# (cudaGetDeviceCount); and the driver library in a process MPI has
+# initialized, as every rank is. Each test is its own process, bounded at two
+# minutes. Prints the record and returns 1 when a test failed; after lib_init.
+lib_cuda_probe() {
+    local status=0 cudart
+    echo "## $(hostname -s): kernel $(uname -r), up since $(uptime -s 2>/dev/null || echo unknown)"
+    echo "## GPUs: index, name, compute mode, persistence mode, memory used, memory total"
+    nvidia-smi --query-gpu=index,name,compute_mode,persistence_mode,memory.used,memory.total \
+        --format=csv,noheader 2>&1 || true
+    echo "## compute processes on them: GPU, pid, memory"
+    nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader 2>&1 || true
+    echo "## device files"
+    ls -l /dev/nvidia* 2>&1 || true
+    echo "## kernel modules: name, users"
+    awk '$1 ~ /^nvidia/ {print $1, $3}' /proc/modules 2>&1 || true
+    echo "## CUDA_* in the environment, and an MPS pipe directory if there is one"
+    env | grep -E '^CUDA_' || true
+    ls -ld "${CUDA_MPS_PIPE_DIRECTORY:-/tmp/nvidia-mps}" 2>/dev/null || true
+    echo "## the driver library alone: cuInit, then a context on each visible device (0 is success)"
+    timeout 120 python - <<'PY' || status=1
+import ctypes, sys
+try:
+    cu = ctypes.CDLL("libcuda.so.1")
+except OSError as error:
+    sys.exit(f"libcuda.so.1 does not load: {error}")
+rc = cu.cuInit(0)
+print(f"cuInit -> {rc}" + ("" if rc == 0 else " (999 is CUDA_ERROR_UNKNOWN)"), flush=True)
+if rc:
+    sys.exit(1)
+count = ctypes.c_int(0)
+rc = cu.cuDeviceGetCount(ctypes.byref(count))
+print(f"cuDeviceGetCount -> {rc}: {count.value} device(s)", flush=True)
+bad = rc != 0
+create, destroy = getattr(cu, "cuCtxCreate_v2", None), getattr(cu, "cuCtxDestroy_v2", None)
+for k in range(count.value if rc == 0 and create and destroy else 0):
+    device, name, context = ctypes.c_int(0), ctypes.create_string_buffer(128), ctypes.c_void_p()
+    cu.cuDeviceGet(ctypes.byref(device), k)
+    cu.cuDeviceGetName(name, len(name), device)
+    rc = create(ctypes.byref(context), 0, device)
+    print(f"device {k} ({name.value.decode(errors='replace')}): cuCtxCreate -> {rc}", flush=True)
+    if rc == 0:
+        destroy(context)
+    bad = bad or rc != 0
+sys.exit(1 if bad else 0)
+PY
+    echo "## the toolkit runtime of the Kokkos build: cudaGetDeviceCount, Kokkos's first CUDA call"
+    cudart="$(ldd "$(dirname "${gpu_lmp}")/liblammps.so" 2>/dev/null | awk '/libcudart/ && !seen++ {print $3}' || true)"
+    [[ -f "${cudart}" ]] || cudart=libcudart.so
+    timeout 120 python - "${cudart}" <<'PY' || status=1
+import ctypes, sys
+try:
+    runtime = ctypes.CDLL(sys.argv[1])
+except OSError as error:
+    sys.exit(f"{sys.argv[1]} does not load: {error}")
+runtime.cudaGetErrorString.restype = ctypes.c_char_p
+count = ctypes.c_int(0)
+rc = runtime.cudaGetDeviceCount(ctypes.byref(count))
+print(f"{sys.argv[1]}: cudaGetDeviceCount -> {rc} ({runtime.cudaGetErrorString(rc).decode()}): "
+      f"{count.value} device(s)", flush=True)
+sys.exit(1 if rc else 0)
+PY
+    echo "## the driver library in a process MPI has initialized, as every rank is: cuInit"
+    timeout 120 mpirun -np 1 python -c 'from mpi4py import MPI
+import ctypes, sys
+rc = ctypes.CDLL("libcuda.so.1").cuInit(0)
+print("cuInit ->", rc, flush=True)
+sys.exit(1 if rc else 0)' 2>&1 || status=1
+    return "${status}"
+}
+
 # lib_keep_earlier FILE...: the named files an earlier job wrote into out_dir
 # (its provenance, settings and report) move to out_dir/earlier<k>/, k counting
 # up, so a resubmission into the same directory keeps the record of the runs

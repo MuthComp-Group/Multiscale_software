@@ -214,6 +214,47 @@ light seed (a move about 0.3-0.5% slower) are the rule's. Nothing below is
 supported by a run unless the evidence register names the run directory.
 Desktop results hold for the desktop only.
 
+## Status 2026-12-03 (evening), E4 job 22095741: the first P100 job; CUDA does not start on node0005
+
+Job 22095741 (7ea3d99e; the wide case's line with `--gpus-per-node=p100:2
+--ntasks-per-node=28`, `E4_BOUND_MS=200`; base node0005, sphase11, two
+Tesla P100-PCIE-12GB).
+
+- **Result:** nothing measured. auto rc 1 after two launches, plain rc 1;
+  each launch ended within a second.
+- **What failed:** Kokkos's first CUDA call in both MD ranks,
+  `cudaGetDeviceCount(&count) error( cudaErrorUnknown): unknown error`
+  (Kokkos_Core.cpp:134), in the ordinary launch as in mscouple's. The
+  manager did as designed: one relaunch from the start of the run, then
+  the stop. dpd had started normally (5 x 5 x 1 grid on 25 ranks).
+- **What the records rule out:** the build (`build_kk_pascal60` loaded,
+  LAMMPS started), the GPUs' visibility (`nvidia-smi` listed both,
+  `CUDA_VISIBLE_DEVICES=0,1`), a driver too old for the toolkit (580.178.04,
+  the version on every V100 node the same code ran on), the Slurm request
+  (28 cores, 64 GB, both GPUs granted).
+- **What they cannot tell:** a fault of node0005 (the usual cause of this
+  error with `nvidia-smi` working is the nvidia-uvm module or device file,
+  which `nvidia-smi` does not use), of every P100 node, or of this stack on
+  them. node0005 is the first P100 node in Slurm's order and was in use by
+  others at three of the six earlier job starts.
+- **Probe (uncommitted):** `lib_cuda_probe` (cluster/lib.sh) records the
+  GPUs' modes, the device files and kernel modules, the driver library
+  alone (cuInit, a context per device), the toolkit runtime
+  (cudaGetDeviceCount) and the driver library after MPI_Init; e4.sh appends
+  it to `gpus.txt` and warns in e4.log when a test fails.
+  `cluster/job_gpu_probe.slurm` runs it on one named node and adds Kokkos
+  through the library (check_build.sh) and through the executable; it also
+  lists the GPUs in use per node (`gres_used_<job>.txt`). Checked on the
+  desktop GPU only (every test passes there).
+- **Growth onto such a node:** the pool's check of a GPU satellite counts
+  the GPUs `nvidia-smi -L` lists, so node0005 would pass it; the grown
+  launch would fail, its log would name the node (`prterun noticed that
+  process rank ... on node node0005 exited on signal 6`), and
+  `retry_segment` would bar it and return to the count before (one strike;
+  the second disables growth). Not changed.
+- **Idle nodes at this start (16:56):** two-GPU V100 0 (30 allocated, 73
+  mixed); two-GPU P100 56 of 60.
+
 ## Status 2026-12-03 (later), E4 job 22092456: the wide case's first job; auto stopped by a race in the null-relaunch check
 
 Job 22092456 (109f3c6e; `E4_INPUTS=example_couette_wide`, 20,000
@@ -232,7 +273,7 @@ node0146, sphase13b).
   passes for both peers (state identical at step 222, Press differs as
   expected). The race existed since the check was written; the cases
   before returned within milliseconds of the last exchange.
-- **Fix (uncommitted):** the check waits until both drivers have written
+- **Fix (7ea3d99e):** the check waits until both drivers have written
   a status in the relaunched segment (`Manager._run`,
   `if not all(statuses.values()): continue`), as `measure_transition`
   already did. No test changed: the emulator writes both statuses

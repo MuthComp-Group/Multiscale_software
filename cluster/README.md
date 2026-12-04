@@ -23,6 +23,7 @@ Build LAMMPS for mscouple on a SLURM cluster and run the Gate A cluster checks
 | `queue_survey.sh`, `queue_report.py` | The queue wait of the static jobs E3's growth stands in for: from the login node, probe jobs asking what those static jobs would (one node, and the nodes for the auto run's last count as a heterogeneous job) and exiting when they start; then each probe's wait and the time to solution of auto against each static job, `results/queue_<date>/`. |
 | `lib.sh` | What `e0.sh` and `e1.sh` use beside `size.sh`'s parts: executables, provenance, Slurm call spacing, a node-load sampler, one mscouple run with its bound. |
 | `job_e4.slurm`, `e4.sh` | E4, GPU-node growth (2026-12-01): `example_couette` with MD on the GPUs of one V100 node and DPD on its cores; `plain` (the ordinary launch, the sizing run) and `auto` (MD grows by whole idle GPU nodes, DPD takes their cores), `results/e4_<job id>/` (section 9). |
+| `job_gpu_probe.slurm` | Whether CUDA starts on one named GPU node, layer by layer (2026-12-03): device files and kernel modules, the driver library alone, the toolkit runtime, Kokkos through the library and the executable (`lib_cuda_probe` in `lib.sh`, also appended to every E4 job's `gpus.txt`); `results/gpu_probe/<node>_<job id>.txt`, one result line per node in `gpuprobe.log` (section 9). |
 
 Palmetto 2 rules behind these steps:
 - Login nodes are for editing, git, `module`, `sinfo`, `sacctmgr` and `sbatch`.
@@ -1295,8 +1296,8 @@ The first lines to read: `plain/md.log`'s loop time (MD on two V100s),
 staying at 37 ranks on the base node while MD is the slower peer) and each
 growth's verification.
 
-**When no V100 node is idle: the P100 nodes (prepared 2026-12-03, not
-run).** At the six E4 job starts of 1-3 December the idle two-GPU V100
+**When no V100 node is idle: the P100 nodes (prepared 2026-12-03; the
+first job, 22095741, failed at CUDA start, below).** At the six E4 job starts of 1-3 December the idle two-GPU V100
 nodes numbered 28, 22, 63, 56, 0 and 1. Of the 60 two-GPU P100 nodes
 (phases 11 and 12: 28-core E5-2680v4, FDR), 55 to 60 were idle every time.
 The case runs there unchanged once a Pascal build exists; the scripts pick
@@ -1318,9 +1319,30 @@ roughly 110-130 ms per exchange and the ordinary launch at about 40 min;
 `E4_BOUND_MS=200` bounds each run at 4,600 s. The first job there also
 tests what no job has yet: the Pascal build, Open MPI between these FDR
 nodes, and 0.64 million atoms on a P100. The job script's `--mem=64G`
-stays; the P100 nodes' memory is not recorded here (`sinfo -p work1 -N -h
--o '%N %c %m %G' | grep p100:2 | head -3` prints it in MB), and sbatch
-refuses at once when no node has it.
+stays (node0005 granted it).
+
+Job 22095741 (7ea3d99e, base node0005) measured nothing: the Pascal build
+loaded, `nvidia-smi` listed both P100s (driver 580.178.04, the V100 nodes'
+version), and both runs failed within a second in Kokkos's first CUDA call
+(`cudaGetDeviceCount(&count) error( cudaErrorUnknown)`), the ordinary
+launch as well as mscouple. The job's records cannot tell a fault of that
+node from one of every P100 node or of this stack on them. The probe job
+tells them apart in a few minutes, one node per job: the device files and
+kernel modules, the driver library alone, the toolkit runtime, then Kokkos
+through the library and through the executable (`lib_cuda_probe` in
+lib.sh, which every E4 job now also appends to `gpus.txt`):
+
+```bash
+for n in node0005 node0009 node0017; do sbatch --nodelist=$n cluster/job_gpu_probe.slurm; done
+cat cluster/results/gpu_probe/gpuprobe.log        # one result line per node
+```
+
+When only node0005 fails, the E4 line above runs with `--exclude=node0005`
+added; mscouple may still take node0005 as a satellite while it is idle (its
+check of a new GPU node asks `nvidia-smi`, which passes there): the grown
+launch then fails once, the manager bars the node its log names and goes on
+with the others. When every probed node fails at the driver library, the
+P100 nodes need the cluster's support first.
 
 In `auto/manager.log` the `segment` lines name both counts (`md ranks 4,
 ...; dpd ranks 75, 2 node(s)`), `hosts.segNN` lists the host of every rank

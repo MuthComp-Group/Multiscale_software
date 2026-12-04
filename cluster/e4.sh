@@ -112,6 +112,7 @@ lib_provenance mscouple/*.py mscouple/src/* "${source_dir#"${repo_root}/"}"/in.*
     cluster/lib.sh cluster/e4.sh cluster/job_e4.slurm
 # what the GPU ranks see and whether MPI can pass device memory (Kokkos asks MPIX_Query_cuda_support
 # only with more than one GPU rank; a library that cannot answer needs -pk kokkos gpu/aware off)
+cuda_starts=1
 {
     echo "## nvidia-smi -L"; nvidia-smi -L 2>&1 || true
     echo "## nvidia-smi topo -m"; nvidia-smi topo -m 2>&1 || true
@@ -126,7 +127,12 @@ lib_provenance mscouple/*.py mscouple/src/* "${source_dir#"${repo_root}/"}"/in.*
     for lib in $(find "${ompi_prefix}/lib" -maxdepth 3 \( -name 'mca_pml_ucx.so' -o -name 'libmpi.so' \) 2>/dev/null); do
         echo "# ${lib}"; ldd "${lib}" 2>/dev/null | grep -E "libuc[pst]" || true
     done
+    # whether CUDA starts here at all (job 22095741: nvidia-smi listed both P100s of node0005, and
+    # every launch failed in Kokkos's first CUDA call)
+    lib_cuda_probe || cuda_starts=0
 } > "${out_dir}/gpus.txt" 2>&1
+(( cuda_starts )) || log "warning: a CUDA start test failed on $(hostname -s) (the end of gpus.txt): the GPU peer" \
+    "may not start on this node; cluster/job_gpu_probe.slurm probes other nodes"
 # the partition's GPU nodes now (cores, GPUs, state, features): what growth could find
 if [[ -n "${SLURM_JOB_PARTITION:-}" ]]; then
     slurm_gap

@@ -31,9 +31,10 @@
 #       --export=ALL,E4_INPUTS=example_couette_wide,E4_RUNS="auto plain",E4_EXCHANGES=20000,E4_BOUND_MS=150 cluster/job_e4.slurm
 #
 # When no V100 node is idle, the same case on the two-GPU P100 nodes (28
-# cores; cluster/README.md, section 9; not run yet): the options on the
-# command line replace the V100 values below, and the Pascal build is made
-# once, on any node.
+# cores; cluster/README.md, section 9): the options on the command line
+# replace the V100 values below, and the Pascal build is made once, on any
+# node. The first job there, 22095741, measured nothing: CUDA did not start
+# on its node, node0005 (cluster/job_gpu_probe.slurm probes a node).
 #
 #   sbatch --export=ALL,SKIP_CPU=1,KOKKOS_ARCH=PASCAL60 cluster/job_build.slurm   # lammps/build_kk_pascal60
 #   sbatch --gpus-per-node=p100:2 --ntasks-per-node=28 --time=02:50:00 \
